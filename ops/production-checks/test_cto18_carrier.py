@@ -219,7 +219,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_checks_job_and_pre_carrier_step_timeouts(self):
         checks = WORKFLOW.read_text().split("\n  checks:\n", 1)[1]
-        self.assertRegex(checks, r"(?m)^    timeout-minutes: 31$")
+        self.assertRegex(checks, r"(?m)^    timeout-minutes: 45$")
         for step, minutes in (
             (r"uses: actions/checkout@[^\n]+", 2),
             ("name: Reverify admission before production authentication", 1),
@@ -234,6 +234,12 @@ class ProbeTests(unittest.TestCase):
                 self.assertRegex(
                     checks, rf"(?m)^      - {step}\n        timeout-minutes: {minutes}$"
                 )
+        self.assertRegex(
+            checks,
+            r"(?m)^      - name: Run exactly one checked execution\n"
+            r"        id: carrier\n"
+            r"        timeout-minutes: 28$",
+        )
 
     def test_registry_login_guard_allows_only_the_entra_token(self):
         block = WORKFLOW.read_text().split("<<'DOCKER_OIDC_ONLY'\n", 1)[1]
@@ -756,8 +762,8 @@ class FakeAzureTests(unittest.TestCase):
             carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
         self.assertEqual(getattr(raised.exception, "command_class", None), "readback")
         self.assertEqual(self.state()["starts"], 1)
-        self.assertEqual(self.now, 240)
-        self.assertEqual(self.state()["log_reads"], 48)
+        self.assertEqual(self.now, 900)
+        self.assertEqual(self.state()["log_reads"], 180)
 
     def test_transient_logs_error_retries_then_succeeds(self):
         subject = self.configure("logs_transient")
@@ -766,7 +772,7 @@ class FakeAzureTests(unittest.TestCase):
         self.assertEqual(self.state()["starts"], 1)
         self.assertEqual(self.state()["log_reads"], 3)
         self.assertEqual(self.state()["stops"], [])
-        self.assertLess(self.now, 240)
+        self.assertLess(self.now, 900)
 
     def test_persistent_list_error_retries_until_list_budget(self):
         subject = self.configure("list_error")
@@ -814,12 +820,40 @@ class FakeAzureTests(unittest.TestCase):
         self.assertNotIn(carrier.PRODUCTION.job + "-fake", text)
         self.assertEqual(self.state()["starts"], 1)
 
-    def test_partial_logs_fail_closed_after_four_minutes(self):
+    def test_partial_logs_fail_closed_after_readback_budget(self):
         subject = self.configure(lines=markers()[:-1])
         with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
             carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
-        self.assertEqual(self.now, 240)
-        self.assertEqual(self.state()["log_reads"], 48)
+        self.assertEqual(self.now, 900)
+        self.assertEqual(self.state()["log_reads"], 180)
+        self.assertEqual(self.state()["starts"], 1)
+
+    def test_late_burst_completes_before_new_deadline(self):
+        subject = self.configure("logs_late")
+        receipt = carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        contract.verify_receipt(receipt, MASTER, 42)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertGreater(self.now, 240)
+        self.assertLess(self.now, 900)
+        self.assertEqual(self.state()["log_reads"], 51)
+
+    def test_split_burst_across_polls_then_passes(self):
+        subject = self.configure("logs_split")
+        receipt = carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        contract.verify_receipt(receipt, MASTER, 42)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.state()["log_reads"], 4)
+        self.assertLess(self.now, 900)
+
+    def test_extra_and_duplicate_logs_fail_closed(self):
+        for scenario in ("logs_extra", "logs_duplicate"):
+            with self.subTest(scenario=scenario):
+                subject = self.configure(scenario)
+                with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+                    carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+                self.assertEqual(self.state()["starts"], 1)
+                self.assertEqual(self.now, 900)
+                self.assertEqual(self.state()["log_reads"], 180)
 
     def test_staging_rehearsal_payload_template_timeout_and_finished_logs(self):
         target = staging_rehearsal.staging_target(SimpleNamespace(**STAGING_ARGS))

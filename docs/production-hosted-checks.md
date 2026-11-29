@@ -119,12 +119,16 @@ reconciliation result in `ops/production-checks/incident-clearances.json` on
 each cleared run. Keep sensitive diagnostics out of the record.
 
 Log Analytics readback polls the exact execution and container for 18 rows ending
-in `RUN_DONE=1`, for up to 240 seconds. A transient `azure_command_failed` on that
-readback is retried inside the same 240-second budget; a persistent failure still
-stops with `azure_command_failed` once the budget is spent. The final execution
-list uses the same rule inside its existing 60-second budget. Incomplete, malformed,
-duplicate and error markers fail validation. Log and execution queries use bounded
-same-host HTTPS pagination. Logs and Azure diagnostics stay private. A final
+in `RUN_DONE=1`, for up to 900 seconds. Each successful poll replaces the prior
+row set so late or split ingestion still becomes one complete burst before the
+deadline. A transient `azure_command_failed` on that readback is retried inside
+the same 900-second budget; a persistent failure still stops with
+`azure_command_failed` once the budget is spent. The final execution list uses
+the same rule inside its existing 60-second budget. While the budget remains, a
+short burst keeps polling. After the budget is spent, a burst that is still
+short, or that has extras, duplicates, or malformed markers, fails validation
+exactly as before. Log and execution queries use bounded same-host HTTPS
+pagination. Logs and Azure diagnostics stay private. A final
 `azure_command_failed` stop names only the command class (for example `readback`
 or `list`) with no ids, names, or CLI diagnostics.
 
@@ -133,10 +137,11 @@ admission, package verification, Azure login, ACR login, pull, probe and the fin
 admission check get 2 + 1 + 1 + 2 + 2 + 4 + 2 + 1 minutes, respectively. The carrier
 budget includes 15 + 15 seconds for selector and template reads, 60 + 15 + 60 for
 preflight, 15 for the fresh-master lookup, 300 for start and poll, 60 for stop and
-confirmation plus up to 18 for the last status read and sleep, 240 for log readback,
-60 for the final execution list and 15 for the template recheck. The job budgets
-900 + 873 = 1,773 seconds through the carrier, leaving 87 seconds in the 31-minute
-job for receipt upload and job overhead.
+confirmation plus up to 18 for the last status read and sleep, 900 for log readback,
+60 for the final execution list and 15 for the template recheck. The carrier step
+timeout is 28 minutes (above the 1,533-second carrier worst case). The job budgets
+900 + 1,533 = 2,433 seconds through the carrier, leaving 267 seconds in the
+45-minute job for receipt upload and job overhead.
 
 ## Staging rehearsal after push
 

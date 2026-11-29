@@ -501,7 +501,13 @@ class Carrier:
             f"| where ContainerGroupName_s matches regex '^{name}(-[a-z0-9]+)?$' "
             "| order by TimeGenerated asc | project log=Log_s"
         )
-        deadline = self.clock() + 240
+        # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
+        # prior 240s budget after Succeeded, and there is no free retry on the
+        # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
+        # query replaces lines so late/split rows coalesce. Fail closed if still
+        # short/extra at the deadline (parse_markers unchanged). #1021 retries
+        # stay inside this same budget.
+        deadline = self.clock() + 900
         lines = []
         azure_failure = None
         while self.clock() < deadline:
