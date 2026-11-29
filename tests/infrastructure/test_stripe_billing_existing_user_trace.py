@@ -26,6 +26,16 @@ ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 11, 16, tzinfo=timezone.utc)
 
 
+def _node_name(node: ast.stmt) -> str | None:
+    if (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        return node.targets[0].id
+    return getattr(node, "name", None)
+
+
 def load(path: str, names: Iterable[str], namespace: dict[str, Any], scope=None):
     tree = ast.parse((ROOT / path).read_text())
     body = tree.body
@@ -35,7 +45,7 @@ def load(path: str, names: Iterable[str], namespace: dict[str, Any], scope=None)
         )
     selected = []
     for name in names:
-        matches = [n for n in body if getattr(n, "name", None) == name]
+        matches = [n for n in body if _node_name(n) == name]
         assert len(matches) == 1, f"source contract changed: {path}:{name}"
         node = copy.deepcopy(matches[0])
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -295,7 +305,11 @@ def deliver_failed_invoice(namespace, config, practice):
         return callback(*args)
 
     namespace["run_in_threadpool"] = threadpool
-    load("app/routes/webhooks.py", ("stripe_webhook",), namespace)
+    load(
+        "app/routes/webhooks.py",
+        "MAX_WEBHOOK_BODY_BYTES WebhookBodyTooLarge InvalidContentLength _read_bounded_body stripe_webhook".split(),
+        namespace,
+    )
     event = {
         "id": "evt_test_synthetic",
         "type": "invoice.payment_failed",
@@ -313,11 +327,11 @@ def deliver_failed_invoice(namespace, config, practice):
         },
     }
 
-    async def body():
-        return json.dumps(event).encode()
+    async def stream():
+        yield json.dumps(event).encode()
 
     return asyncio.run(
-        namespace["stripe_webhook"](SimpleNamespace(body=body, headers={}), Mock())
+        namespace["stripe_webhook"](SimpleNamespace(stream=stream, headers={}), Mock())
     )
 
 
