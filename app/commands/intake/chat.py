@@ -4,7 +4,11 @@ from app import log
 from app.jobs.intake.summarize import queue as queue_intake_summarization
 from app.services.external_webhook_inbox import provider_log_ref
 
-from app.models.intake.intake import Intake, IntakeSchemaQuestion
+from app.models.intake.intake import (
+    Intake,
+    IntakeSchemaQuestion,
+    ensure_intake_answer_bounded,
+)
 
 
 class IntakeAnswerConflict(ValueError):
@@ -28,6 +32,7 @@ def perform(
 
     # Validate just in case. We never expect this to fail.
     validate_question_structure(intake)
+    ensure_intake_answer_bounded(user_chat_input)
 
     current_question = intake.next_unanswered_question()
     if user_chat_input and expected_question is not None:
