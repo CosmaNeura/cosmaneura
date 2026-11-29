@@ -252,6 +252,17 @@ elif args[:3] == ["rest", "--method", "post"]:
     extra: dict[str, Any] = {}
     if scenario == "logs_delayed" and state["log_reads"] <= 2:
         lines = lines[: state["log_reads"] * 5]
+    # Late burst: stay short until past the old 240s budget, then complete
+    # before the 480s deadline (fake clock advances 5s per incomplete poll).
+    if scenario == "logs_late" and state["log_reads"] <= 50:
+        lines = lines[:-1]
+    # Split across polls: first half for early polls, full burst later.
+    if scenario == "logs_split" and state["log_reads"] <= 3:
+        lines = lines[:9]
+    if scenario == "logs_extra":
+        lines = list(lines) + ["RUN_DONE=1"]
+    if scenario == "logs_duplicate":
+        lines = list(lines) + [lines[-1]]
     if scenario in {"log_pages", "foreign_log_page"}:
         lines = lines[:9]
         host = "api.loganalytics.io" if scenario == "log_pages" else "unused.invalid"

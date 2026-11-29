@@ -42,7 +42,7 @@ jobs:
         needs.authorize-production.outputs.sha == github.sha
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 31
+    timeout-minutes: 35
     environment: production
     permissions:
       actions: read

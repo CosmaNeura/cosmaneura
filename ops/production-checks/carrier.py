@@ -501,7 +501,12 @@ class Carrier:
             f"| where ContainerGroupName_s matches regex '^{name}(-[a-z0-9]+)?$' "
             "| order by TimeGenerated asc | project log=Log_s"
         )
-        deadline = self.clock() + 240
+        # 480s: run 46269609905 exhausted the prior 240s budget with an
+        # incomplete burst after a Succeeded execution. Poll until the full
+        # 18-line burst ending RUN_DONE=1 is present; each successful query
+        # replaces lines so late and split rows coalesce. Fail closed if still
+        # short/extra at the deadline (parse_markers unchanged).
+        deadline = self.clock() + 480
         lines = []
         azure_failure = None
         while self.clock() < deadline:
