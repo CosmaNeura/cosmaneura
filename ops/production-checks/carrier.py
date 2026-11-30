@@ -26,6 +26,7 @@ from contract import (
     receipt_header,
     require,
     sha256,
+    short_run_stop_code,
     verify_package,
 )
 
@@ -504,9 +505,10 @@ class Carrier:
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
         # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
-        # query replaces lines so late/split rows coalesce. Fail closed if still
-        # short/extra at the deadline (parse_markers unchanged). #1021 retries
-        # stay inside this same budget.
+        # query replaces lines so late/split rows coalesce. If RUN_DONE arrives
+        # with fewer than 18 rows, fail fast with the runner error token (or
+        # short_run_done). Extra/duplicate bursts still wait out the budget and
+        # fail closed via parse_markers. #1021 retries stay inside this budget.
         deadline = self.clock() + 900
         lines = []
         azure_failure = None
@@ -529,8 +531,11 @@ class Carrier:
                 "analytics_response",
             )
             lines = [row[0] for row in table["rows"]]
-            if len(lines) == 18 and lines[-1] == "RUN_DONE=1":
-                break
+            if lines and lines[-1] == "RUN_DONE=1":
+                if len(lines) == 18:
+                    break
+                if len(lines) < 18:
+                    raise Stop(short_run_stop_code(lines))
             self.sleep(min(5, max(0, deadline - self.clock())))
         if azure_failure is not None:
             raise azure_failure

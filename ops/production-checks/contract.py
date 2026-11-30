@@ -39,9 +39,32 @@ class Stop(Exception):
     """Only source-defined diagnostic codes may be passed to this exception."""
 
 
+# Carrier fail-fast when RUN_DONE arrives before the exact-18 contract is met
+# and no runner error marker supplies a CODES token.
+SHORT_RUN_DONE = "short_run_done"
+ERROR_MARKER_PREFIXES = ("RUN_ERROR=", "PRECHECK_REFUSED=", "ACCESS_ERROR=")
+
+
 def require(condition, code):
     if not condition:
         raise Stop(code)
+
+
+def short_run_stop_code(lines):
+    """Fixed Stop token for a short stream that already ends at RUN_DONE.
+
+    Prefer the first runner error marker whose value is in runner.CODES.
+    Otherwise return SHORT_RUN_DONE. Never echoes log text beyond the token.
+    """
+    for line in lines:
+        if type(line) is not str:
+            continue
+        for prefix in ERROR_MARKER_PREFIXES:
+            if line.startswith(prefix):
+                code = line[len(prefix) :]
+                if code in runner.CODES:
+                    return code
+    return SHORT_RUN_DONE
 
 
 def sha256(data):
