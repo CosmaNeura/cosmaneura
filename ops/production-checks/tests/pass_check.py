@@ -13,10 +13,20 @@ LABELS = ("doctors_active", "doctors_total", "practices_total", "practices_baa_c
           "practice_members_active", "pilot_grants_active")
 EXACT_ONCE = ("RUNNER_SHA_OK=1", "RUN_START=1", "BUNDLE_VERIFIED=97", "ACCESS_LOCK_TIMEOUT_MS=4000",
               "ACCESS_ROWS=9", "RUN_DONE=1")
+SEQ_PREFIX = re.compile(r"^[0-9]{1,2}:(.+)$")
+
+
+def payloads(lines):
+    """Strip optional leading sequence indexes so verdict sees bare KEY=VALUE markers."""
+    out = []
+    for line in lines:
+        match = SEQ_PREFIX.fullmatch(line)
+        out.append(match.group(1) if match else line)
+    return out
 
 
 def verdict(lines, expect_g2=EXPECT_G2):
-    lines = [l for l in lines if l]
+    lines = [l for l in payloads(lines) if l]
     for m in EXACT_ONCE:
         if lines.count(m) != 1:
             return "STOP", "missing_or_repeated:" + m.split("=")[0]

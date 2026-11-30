@@ -35,7 +35,7 @@ STAGING_ARGS = {
 }
 
 
-def markers():
+def bare_markers():
     bits = {"prefer": 0, "ca_file": 0}
     return [
         "RUNNER_SHA_OK=1",
@@ -50,6 +50,11 @@ def markers():
         "ACCESS_ROWS=9",
         "RUN_DONE=1",
     ]
+
+
+def markers():
+    """Sequenced Log Analytics rows as the runner/bootstrap emit them."""
+    return [f"{index}:{line}" for index, line in enumerate(bare_markers())]
 
 
 class ProbeTests(unittest.TestCase):
@@ -330,23 +335,23 @@ class MarkerTests(unittest.TestCase):
             "prefer",
         ):
             with self.subTest(bit=bit):
-                lines = markers()
+                lines = bare_markers()
                 good = int(bit != "prefer")
                 lines[3] = lines[3].replace(f"{bit}:{good}", f"{bit}:{1 - good}")
                 with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
                     contract.parse_markers(lines)
-        lines = markers()
+        lines = bare_markers()
         lines[3] = lines[3].replace("ca_file:0", "ca_file:1")
         self.assertEqual(contract.parse_markers(lines)[1], "match")
 
     def test_g2_requires_exact_canonical_bytes(self):
-        lines = markers()
+        lines = bare_markers()
         self.assertEqual(contract.parse_markers(lines)[1], "match")
         lines[4] = lines[4].replace(":false", ": false")
         self.assertEqual(contract.parse_markers(lines)[1], "differs")
 
     def test_incomplete_malformed_duplicate_and_error_markers(self):
-        lines = markers()
+        lines = bare_markers()
         bad = [lines[:-1], lines[1:], lines[:5] + lines[6:]]
         bad.extend(lines + [marker] for marker in lines)
         bad.extend(
@@ -365,6 +370,53 @@ class MarkerTests(unittest.TestCase):
         for malformed in bad:
             with self.assertRaises(contract.Stop):
                 contract.parse_markers(malformed)
+
+    def test_order_markers_happy_path_in_order(self):
+        ordered = contract.order_markers(markers())
+        self.assertEqual(ordered, bare_markers())
+        self.assertEqual(contract.parse_markers(ordered)[1], "match")
+
+    def test_order_markers_shuffled_timegenerated_ties(self):
+        # Simulate LA returning equal-TimeGenerated rows in arbitrary order.
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        source = markers()
+        shuffled = [source[index] for index in permutation]
+        self.assertNotEqual(shuffled, source)
+        self.assertNotEqual(shuffled[-1], "17:RUN_DONE=1")
+        ordered = contract.order_markers(shuffled)
+        self.assertEqual(ordered, bare_markers())
+        counts, shape = contract.parse_markers(ordered)
+        self.assertEqual(shape, "match")
+        self.assertEqual(counts["doctors_active"], 0)
+
+    def test_order_markers_duplicate_index_stops(self):
+        lines = markers()
+        lines[5] = "4:" + bare_markers()[4]  # duplicate index 4, gap at 5
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.order_markers(lines)
+
+    def test_order_markers_missing_run_done_stops(self):
+        lines = markers()
+        lines[-1] = "17:RUN_DONE=0"
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.order_markers(lines)
+        lines = markers()[:-1]
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            contract.order_markers(lines)
+
+    def test_order_markers_gap_or_missing_index_stops(self):
+        lines = markers()
+        lines[3] = "99:" + bare_markers()[3]
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.order_markers(lines)
+        lines = markers()
+        lines[3] = bare_markers()[3]  # missing index prefix
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.order_markers(lines)
+        lines = markers()
+        lines[3] = "x:" + bare_markers()[3]
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.order_markers(lines)
 
 
 class StagingTargetTests(unittest.TestCase):
@@ -721,8 +773,10 @@ class FakeAzureTests(unittest.TestCase):
         post_migration.update(
             migration_head="5708b4399768", pending_migrations=[], refusal_reasons=[]
         )
-        lines[4] = "PRECHECK_JSON=" + json.dumps(post_migration, separators=(",", ":"))
-        lines[5] = "PRECHECK_EXIT=0"
+        lines[4] = "4:PRECHECK_JSON=" + json.dumps(
+            post_migration, separators=(",", ":")
+        )
+        lines[5] = "5:PRECHECK_EXIT=0"
         subject = self.configure(lines=lines)
         directory = self.state_path.parent
         with (
@@ -854,6 +908,43 @@ class FakeAzureTests(unittest.TestCase):
                 self.assertEqual(self.state()["starts"], 1)
                 self.assertEqual(self.now, 900)
                 self.assertEqual(self.state()["log_reads"], 180)
+
+    def test_shuffled_sequenced_logs_complete_and_pass(self):
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        shuffled = [markers()[index] for index in permutation]
+        subject = self.configure(lines=shuffled)
+        receipt = carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        contract.verify_receipt(receipt, MASTER, 42)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.state()["log_reads"], 1)
+        self.assertLess(self.now, 900)
+
+    def test_duplicate_sequence_index_fails_closed(self):
+        lines = markers()
+        lines[5] = "4:" + bare_markers()[4]
+        subject = self.configure(lines=lines)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+
+    def test_gap_sequence_index_fails_closed(self):
+        lines = markers()
+        lines[3] = bare_markers()[3]
+        subject = self.configure(lines=lines)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+
+    def test_missing_run_done_sequence_fails_closed(self):
+        lines = markers()
+        lines[-1] = "17:ACCESS_ROWS=9"
+        subject = self.configure(lines=lines)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
 
     def test_staging_rehearsal_payload_template_timeout_and_finished_logs(self):
         target = staging_rehearsal.staging_target(SimpleNamespace(**STAGING_ARGS))

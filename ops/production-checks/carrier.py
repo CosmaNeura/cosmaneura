@@ -19,9 +19,12 @@ from contract import (
     PACKAGE,
     PRODUCTION_JOB,
     SELECTORS,
+    SEQ_LINE,
     Stop,
     encoded_inputs,
     execution_name,
+    markers_complete,
+    order_markers,
     parse_markers,
     receipt_header,
     require,
@@ -503,10 +506,12 @@ class Carrier:
         )
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
-        # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
-        # query replaces lines so late/split rows coalesce. Fail closed if still
-        # short/extra at the deadline (parse_markers unchanged). #1021 retries
-        # stay inside this same budget.
+        # new SHA. Poll until exactly 18 sequenced rows (indexes 0..17, unique
+        # and contiguous) with RUN_DONE present; each successful query replaces
+        # lines so late/split/reordered rows coalesce. Fail closed if still
+        # short/extra/gapped at the deadline. Staging rehearsal lines have no
+        # indexes and still complete on the legacy 18-row RUN_DONE position
+        # check. #1021 retries stay inside this same budget.
         deadline = self.clock() + 900
         lines = []
         azure_failure = None
@@ -529,7 +534,15 @@ class Carrier:
                 "analytics_response",
             )
             lines = [row[0] for row in table["rows"]]
-            if len(lines) == 18 and lines[-1] == "RUN_DONE=1":
+            if markers_complete(lines):
+                break
+            if (
+                len(lines) == 18
+                and lines[-1] == "RUN_DONE=1"
+                and not any(SEQ_LINE.fullmatch(line) for line in lines)
+            ):
+                # Unsequenced rehearsal burst only; production markers always
+                # carry N: indexes and must pass markers_complete.
                 break
             self.sleep(min(5, max(0, deadline - self.clock())))
         if azure_failure is not None:
@@ -588,7 +601,7 @@ def run_production(carrier, candidate, run_id, *, checkout_sha, before_start=Non
             print("Production job template could not be reverified after the failure.")
         raise
     require(carrier.template() == template_before, "migration_template_changed")
-    counts, shape = parse_markers(lines)
+    counts, shape = parse_markers(order_markers(lines))
     receipt.update(
         template_unchanged=True,
         template_sha256=template_before[0],

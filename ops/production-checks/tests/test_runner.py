@@ -67,20 +67,27 @@ class T01HappyPath(unittest.TestCase):
         rc, lines, err, _ = run()
         self.assertEqual(rc, 0)
         self.assertEqual(err, "")
-        self.assertEqual(lines[:3], ["RUNNER_SHA_OK=1", "RUN_START=1", "BUNDLE_VERIFIED=97"])
-        self.assertIn("PRECHECK_JSON=" + pass_check.EXPECT_G2, lines)
-        self.assertIn("PRECHECK_EXIT=1", lines)
-        self.assertIn("ACCESS_LOCK_TIMEOUT_MS=4000", lines)
+        bare = pass_check.payloads(lines)
+        self.assertEqual(
+            lines[:3],
+            ["0:RUNNER_SHA_OK=1", "1:RUN_START=1", "2:BUNDLE_VERIFIED=97"],
+        )
+        self.assertEqual(
+            [int(line.split(":", 1)[0]) for line in lines], list(range(len(lines)))
+        )
+        self.assertIn("PRECHECK_JSON=" + pass_check.EXPECT_G2, bare)
+        self.assertIn("PRECHECK_EXIT=1", bare)
+        self.assertIn("ACCESS_LOCK_TIMEOUT_MS=4000", bare)
         expected = {"doctors_active": 2, "doctors_total": 3, "practices_total": 2, "practices_baa_clickwrap_accepted": 1,
                     "practices_negotiated_baa_on_file": 1, "practices_subscription_status_set": 1, "baa_acceptances_total": 1,
                     "practice_members_active": 2, "pilot_grants_active": 1}
-        got = dict(l[len("ACCESS_COUNT="):].split(",") for l in lines if l.startswith("ACCESS_COUNT="))
+        got = dict(l[len("ACCESS_COUNT="):].split(",") for l in bare if l.startswith("ACCESS_COUNT="))
         self.assertEqual({k: int(v) for k, v in got.items()}, expected)
-        self.assertEqual(lines[-1], "RUN_DONE=1")
+        self.assertEqual(lines[-1], "17:RUN_DONE=1")
         self.assertEqual(pass_check.verdict(lines), ("PASS", None))
-        # every line is a fixed key with a boundary-typed value
+        # every line is N:KEY=VALUE with a boundary-typed value
         for l in lines:
-            self.assertRegex(l, r"^(RUNNER_SHA_OK=1|RUN_START=1|BUNDLE_VERIFIED=\d+|URL_SHAPE=[a-z_:01,]+|PRECHECK_JSON=\{.*\}|PRECHECK_EXIT=\d+|ACCESS_LOCK_TIMEOUT_MS=\d+|ACCESS_COUNT=[a-z_]+,\d+|ACCESS_ROWS=9|RUN_DONE=1)$")
+            self.assertRegex(l, r"^[0-9]{1,2}:(RUNNER_SHA_OK=1|RUN_START=1|BUNDLE_VERIFIED=\d+|URL_SHAPE=[a-z_:01,]+|PRECHECK_JSON=\{.*\}|PRECHECK_EXIT=\d+|ACCESS_LOCK_TIMEOUT_MS=\d+|ACCESS_COUNT=[a-z_]+,\d+|ACCESS_ROWS=9|RUN_DONE=1)$")
         # read-only: nothing changed
         self.assertEqual(before, psql("SELECT count(*) FROM doctor") + psql("SELECT count(*) FROM practice"))
         print("\n    happy-path markers:\n      " + "\n      ".join(lines))
@@ -92,7 +99,7 @@ class T02LabelMismatchSilent(unittest.TestCase):
         root, _ = self._root(g)
         g["ACCESS_SQL"] = g["ACCESS_SQL"].replace("'doctors_active'", "'doctors_active_by_practice'")
         lines = capture(g["run_access"], root, URL)
-        self.assertEqual(lines, ["ACCESS_LOCK_TIMEOUT_MS=4000", "ACCESS_ERROR=shape_refused"])
+        self.assertEqual(lines, ["1:ACCESS_LOCK_TIMEOUT_MS=4000", "2:ACCESS_ERROR=shape_refused"])
         self.assertEqual(pass_check.verdict(lines)[0], "STOP")
 
     def test_missing_and_extra_label_prints_no_counts(self):
@@ -177,7 +184,7 @@ class T03RowContentLeakBlocked(unittest.TestCase):
 class T04RunnerShaMismatch(unittest.TestCase):
     def test_one_byte_change_refused_in_bootstrap(self):
         rc, lines, err, _ = run(runner=RUNNER + b"\n")
-        self.assertEqual((rc, lines, err), (0, ["RUN_ERROR=runner_sha_mismatch"], ""))
+        self.assertEqual((rc, lines, err), (0, ["0:RUN_ERROR=runner_sha_mismatch"], ""))
 
     def test_bootstrap_pins_the_file_sha(self):
         self.assertIn(hashlib.sha256(RUNNER).hexdigest(), BOOT)
@@ -187,7 +194,7 @@ class T05ManifestAndBundleMismatch(unittest.TestCase):
     def _refused(self, **kw):
         rc, lines, err, _ = run(url="postgresql://u:" + SENTINEL + "@nowhere/x", **kw)
         self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(lines, ["RUNNER_SHA_OK=1", "RUN_START=1", "RUN_ERROR=bundle_refused"])  # no URL_SHAPE: DATABASE_URL never read
+        self.assertEqual(lines, ["0:RUNNER_SHA_OK=1", "1:RUN_START=1", "2:RUN_ERROR=bundle_refused"])  # no URL_SHAPE: DATABASE_URL never read
 
     def test_candidate_manifest_mismatch(self):
         m = dict(MIGS); k = sorted(m)[0]; m[k] += "\n# changed\n"
@@ -224,7 +231,7 @@ class T06LockTimeout(unittest.TestCase):
         finally:
             holder.terminate(); holder.wait()
             psql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'r2-lock-holder'")
-        self.assertEqual(lines, ["ACCESS_ERROR=query_refused"])
+        self.assertEqual(lines, ["1:ACCESS_ERROR=query_refused"])
         self.assertGreaterEqual(dt, 3.8)
         self.assertLess(dt, 10)
         log = pathlib.Path(PGT, "server.log").read_text()
@@ -239,7 +246,8 @@ class T07GuardOutcomes(unittest.TestCase):
             rc, lines, _, _ = run()
         finally:
             psql("DELETE FROM scribe_capture_provider_link WHERE scribe_tenant_id='33333333-3333-3333-3333-333333333333'")
-        pj = json.loads([l for l in lines if l.startswith("PRECHECK_JSON=")][0].split("=", 1)[1])
+        bare = pass_check.payloads(lines)
+        pj = json.loads([l for l in bare if l.startswith("PRECHECK_JSON=")][0].split("=", 1)[1])
         self.assertIs(pj["e78845cecca6_would_abort"], True)
         self.assertIn("e78845_abort", pj["refusal_reasons"])
         self.assertEqual(pass_check.verdict(lines), ("STOP", "e78845cecca6_would_abort"))
@@ -274,8 +282,9 @@ class T07GuardOutcomes(unittest.TestCase):
             rc, lines, _, _ = run()
         finally:
             psql("ALTER TABLE pg_hidden RENAME TO pilot_access_grandfather_grant")
-        self.assertIn("ACCESS_ERROR=query_refused", lines)
-        self.assertNotIn("ACCESS_ROWS=9", lines)
+        bare = pass_check.payloads(lines)
+        self.assertIn("ACCESS_ERROR=query_refused", bare)
+        self.assertNotIn("ACCESS_ROWS=9", bare)
         self.assertEqual(pass_check.verdict(lines)[0], "STOP")
 
 
@@ -283,22 +292,24 @@ class T08SecretsAndFailures(unittest.TestCase):
     def test_wrong_password_fixed_codes_only(self):
         rc, lines, err, _ = run(url=URL.replace(SENTINEL, SENTINEL + "x"))
         self.assertEqual((rc, err), (0, ""))
-        self.assertIn("PRECHECK_REFUSED=snapshot_refused", lines)
-        self.assertIn("ACCESS_ERROR=query_refused", lines)
+        bare = pass_check.payloads(lines)
+        self.assertIn("PRECHECK_REFUSED=snapshot_refused", bare)
+        self.assertIn("ACCESS_ERROR=query_refused", bare)
 
     def test_prefer_and_require_urls_never_connect(self):
         for bad in (URL.replace("verify-full", "prefer"), URL.replace("verify-full", "require")):
             rc, lines, err, _ = run(url=bad)
-            self.assertIn("PRECHECK_REFUSED=configuration_refused", lines)
-            self.assertIn("ACCESS_ERROR=configuration_refused", lines)
+            bare = pass_check.payloads(lines)
+            self.assertIn("PRECHECK_REFUSED=configuration_refused", bare)
+            self.assertIn("ACCESS_ERROR=configuration_refused", bare)
 
     def test_pg_env_refused(self):
         rc, lines, err, _ = run(extra_env={"PGPASSWORD": SENTINEL})
-        self.assertIn("ACCESS_ERROR=configuration_refused", lines)
+        self.assertIn("ACCESS_ERROR=configuration_refused", pass_check.payloads(lines))
 
     def test_missing_payload_env(self):
         rc, lines, err, _ = run(extra_env={"CORE_BUNDLE_Z": "not-base64!!"})
-        self.assertEqual(lines, ["RUNNER_SHA_OK=1", "RUN_START=1", "RUN_ERROR=bundle_refused"])
+        self.assertEqual(lines, ["0:RUNNER_SHA_OK=1", "1:RUN_START=1", "2:RUN_ERROR=bundle_refused"])
 
     def test_zz_no_secret_or_row_content_in_any_output(self):
         blob = "\n".join(ALL_OUTPUT)

@@ -133,8 +133,15 @@ def render(key, value):
     raise Boundary
 
 
+# Bootstrap owns index 0 (RUNNER_SHA_OK). Runner markers are 1..N so Log Analytics
+# reordering can be undone fail-closed against the exact 0..17 contract sequence.
+_next_seq = 1
+
+
 def emit(key, value):
-    print("%s=%s" % (key, render(key, value)), flush=True)
+    global _next_seq
+    print("%d:%s=%s" % (_next_seq, key, render(key, value)), flush=True)
+    _next_seq += 1
 
 
 def access_pairs(rows, cols):
