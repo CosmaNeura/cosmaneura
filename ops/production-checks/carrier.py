@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import runner
 from admission import INCIDENT_CODES, RECEIPT_FILE, check_context, verify_checks_receipt
 from contract import (
     CHECKS_WORKFLOW,
@@ -36,6 +37,22 @@ PYTHON = "/opt/venv/bin/python"
 TERMINAL = {"Succeeded", "Failed", "Stopped", "Degraded"}
 ACTIVE = {"Running", "Pending", "Processing", "Starting"}
 CONTAINERS = "properties.template.containers"
+# Fixed KEY order from bootstrap (RUNNER_SHA_OK) then runner.py emit order.
+# ACCESS_COUNT appears once per runner.ACCESS_LABELS name in that label order.
+MARKER_KEY_ORDER = (
+    "RUNNER_SHA_OK",
+    "RUN_START",
+    "BUNDLE_VERIFIED",
+    "URL_SHAPE",
+    "PRECHECK_JSON",
+    "PRECHECK_EXIT",
+    "ACCESS_LOCK_TIMEOUT_MS",
+    *(("ACCESS_COUNT",) * len(runner.ACCESS_LABELS)),
+    "ACCESS_ROWS",
+    "RUN_DONE",
+)
+MARKER_COUNT = len(MARKER_KEY_ORDER)
+SINGLE_MARKER_KEYS = frozenset(key for key in MARKER_KEY_ORDER if key != "ACCESS_COUNT")
 TEMPLATE_QUERY = (
     "{containers:properties.template.containers[].{name:name,image:image,command:command,"
     "args:args,env:env[].{name:name,secretRef:secretRef}},"
@@ -83,6 +100,73 @@ COMMAND_CLASSES = frozenset(
         "template",
     }
 )
+
+
+def order_markers_by_key(lines):
+    """Reorder Log Analytics rows into the runner's fixed KEY order.
+
+    Fail closed: every expected key exactly once, except ACCESS_COUNT which
+    must appear once per runner.ACCESS_LABELS name. Never drops or repairs a
+    line. Unknown, extra, missing, duplicate, or malformed lines raise Stop.
+    """
+    require(
+        type(lines) is list
+        and len(lines) == MARKER_COUNT
+        and all(type(line) is str for line in lines),
+        "incomplete_or_extra_log",
+    )
+    singles: dict[str, str] = {}
+    access: dict[str, str] = {}
+    for line in lines:
+        if "=" not in line:
+            raise Stop("invalid_log_marker")
+        key, value = line.split("=", 1)
+        if key == "ACCESS_COUNT":
+            label = value.split(",", 1)[0] if value else ""
+            require(
+                label in runner.ACCESS_LABELS and label not in access,
+                "invalid_access_marker",
+            )
+            access[label] = line
+        elif key in SINGLE_MARKER_KEYS:
+            require(key not in singles, "invalid_log_marker")
+            singles[key] = line
+        else:
+            raise Stop("invalid_log_marker")
+    require(set(singles) == SINGLE_MARKER_KEYS, "invalid_log_marker")
+    require(set(access) == set(runner.ACCESS_LABELS), "invalid_access_marker")
+    require(singles["RUN_DONE"] == "RUN_DONE=1", "invalid_log_marker")
+    ordered = []
+    access_emitted = False
+    for key in MARKER_KEY_ORDER:
+        if key == "ACCESS_COUNT":
+            if not access_emitted:
+                ordered.extend(access[label] for label in runner.ACCESS_LABELS)
+                access_emitted = True
+            continue
+        ordered.append(singles[key])
+    return ordered
+
+
+def markers_keys_complete(lines):
+    """True when every expected marker key is present with RUN_DONE=1."""
+    try:
+        order_markers_by_key(lines)
+    except Stop:
+        return False
+    return True
+
+
+def _has_production_marker_keys(lines):
+    """Distinguish production markers from staging rehearsal REHEARSAL_MARKER lines."""
+    production = SINGLE_MARKER_KEYS - {"RUN_DONE"}
+    for line in lines:
+        if type(line) is not str or "=" not in line:
+            continue
+        key = line.split("=", 1)[0]
+        if key in production or key == "ACCESS_COUNT":
+            return True
+    return False
 
 
 class AzureCommandFailed(Stop):
@@ -503,8 +587,11 @@ class Carrier:
         )
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
-        # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
-        # query replaces lines so late/split rows coalesce. Fail closed if still
+        # new SHA. Poll until the expected marker KEY set is present with
+        # RUN_DONE=1 (order ignored: equal TimeGenerated ties can shuffle).
+        # Each successful query replaces lines so late/split rows coalesce.
+        # Staging rehearsal lines use REHEARSAL_MARKER and still complete on
+        # the legacy 18-row RUN_DONE position check. Fail closed if still
         # short/extra at the deadline (parse_markers unchanged). #1021 retries
         # stay inside this same budget.
         deadline = self.clock() + 900
@@ -529,7 +616,13 @@ class Carrier:
                 "analytics_response",
             )
             lines = [row[0] for row in table["rows"]]
-            if len(lines) == 18 and lines[-1] == "RUN_DONE=1":
+            if markers_keys_complete(lines):
+                break
+            if (
+                len(lines) == MARKER_COUNT
+                and lines[-1] == "RUN_DONE=1"
+                and not _has_production_marker_keys(lines)
+            ):
                 break
             self.sleep(min(5, max(0, deadline - self.clock())))
         if azure_failure is not None:
@@ -588,7 +681,7 @@ def run_production(carrier, candidate, run_id, *, checkout_sha, before_start=Non
             print("Production job template could not be reverified after the failure.")
         raise
     require(carrier.template() == template_before, "migration_template_changed")
-    counts, shape = parse_markers(lines)
+    counts, shape = parse_markers(order_markers_by_key(lines))
     receipt.update(
         template_unchanged=True,
         template_sha256=template_before[0],
