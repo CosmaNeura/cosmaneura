@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +24,13 @@ def _hcl_block(source: str, declaration: str) -> str:
     raise AssertionError(f"unterminated HCL block: {declaration}")
 
 
+def _assert_no_azure_services_sentinel(source: str) -> None:
+    # Azure reads a 0.0.0.0 start address as "every Azure-allocated address",
+    # which includes other tenants' VMs, so no Postgres rule may use it.
+    assert not re.search(r'(start|end)_ip_address\s*=\s*"0\.0\.0\.0"', source)
+    assert "allow-access-from-azure-services" not in source
+
+
 def test_upload_accounts_prohibit_anonymous_blob_publication() -> None:
     for path in ("infra/main.tf", "infra-staging/main.tf"):
         uploads = _hcl_block(
@@ -39,6 +47,7 @@ def test_staging_database_source_cannot_reintroduce_allow_all() -> None:
         'resource "azurerm_postgresql_flexible_server_firewall_rule" "all"'
         not in source
     )
+    _assert_no_azure_services_sentinel(source)
     assert 'name             = "aca-staging-egress"' in source
     assert "start_ip_address = var.staging_container_apps_egress_ipv4" in source
     assert "one(azurerm_container_app.scheduler.outbound_ip_addresses)" in source
@@ -60,6 +69,7 @@ def test_production_database_source_cannot_reintroduce_allow_all() -> None:
         'resource "azurerm_postgresql_flexible_server_firewall_rule" "all"'
         not in source
     )
+    _assert_no_azure_services_sentinel(source)
     assert 'name             = "aca-prod-egress"' in source
     assert "start_ip_address = var.production_container_apps_egress_ipv4" in source
     assert "one(azurerm_container_app.scheduler.outbound_ip_addresses)" in source
