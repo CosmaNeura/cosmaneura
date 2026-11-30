@@ -23,6 +23,11 @@ import probe_image
 import staging_rehearsal
 
 MASTER = contract.REVIEWED_SOURCE
+# sha256 of ops/production-checks/carrier.py lines 1-32 at
+# 4dc33a5efd16912a4e143496564942bef813e4be (G8 preflight pins line 32).
+CARRIER_HEADER_32_SHA256 = (
+    "e1f63bd0590f557a39cacf4eeb2557a9be6ee5a1dbf62e7287f1c027f5b432c8"
+)
 WORKFLOW = contract.REPO_ROOT / ".github/workflows/run_production_checks.yml"
 STAGING_ARGS = {
     "subscription": carrier.PRODUCTION.subscription,
@@ -50,6 +55,17 @@ def markers():
         "ACCESS_ROWS=9",
         "RUN_DONE=1",
     ]
+
+
+class CarrierHeaderPinTests(unittest.TestCase):
+    def test_carrier_first_32_lines_match_g8_preflight_pin(self):
+        """Lines 1-32 must stay byte-identical to 4dc33a5e for G8 line-32 pin."""
+        header = "".join(Path(carrier.__file__).read_text().splitlines(True)[:32])
+        self.assertEqual(contract.sha256(header.encode()), CARRIER_HEADER_32_SHA256)
+        self.assertEqual(
+            header.splitlines()[31],
+            'PRODUCTION_SUBSCRIPTION = "bab2a709-1fcb-4c87-a9fc-802f7477ec13"',
+        )
 
 
 class ProbeTests(unittest.TestCase):
@@ -365,6 +381,120 @@ class MarkerTests(unittest.TestCase):
         for malformed in bad:
             with self.assertRaises(contract.Stop):
                 contract.parse_markers(malformed)
+
+    def test_order_markers_by_key_happy_path_in_order(self):
+        ordered = carrier.order_markers_by_key(markers())
+        self.assertEqual(ordered, markers())
+        self.assertEqual(contract.parse_markers(ordered)[1], "match")
+
+    def test_order_markers_by_key_shuffled_timegenerated_ties(self):
+        # Simulate LA returning equal-TimeGenerated rows in arbitrary order.
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        source = markers()
+        shuffled = [source[index] for index in permutation]
+        self.assertNotEqual(shuffled, source)
+        self.assertNotEqual(shuffled[-1], "RUN_DONE=1")
+        ordered = carrier.order_markers_by_key(shuffled)
+        self.assertEqual(ordered, source)
+        counts, shape = contract.parse_markers(ordered)
+        self.assertEqual(shape, "match")
+        self.assertEqual(counts["doctors_active"], 0)
+
+    def test_order_markers_by_key_duplicate_row_stops(self):
+        lines = markers()
+        lines[5] = lines[4]  # duplicate PRECHECK_JSON, missing PRECHECK_EXIT
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.order_markers_by_key(lines)
+
+    def test_order_markers_by_key_missing_run_done_stops(self):
+        lines = markers()
+        lines[-1] = "RUN_DONE=0"
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.order_markers_by_key(lines)
+        lines = markers()[:-1]
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.order_markers_by_key(lines)
+
+    def test_order_markers_by_key_extra_or_unknown_key_stops(self):
+        lines = markers()
+        lines[3] = "UNKNOWN_KEY=1"
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.order_markers_by_key(lines)
+        lines = markers() + ["RUN_DONE=1"]
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.order_markers_by_key(lines)
+
+    def test_order_markers_by_key_missing_access_count_stops(self):
+        lines = markers()
+        # Drop the first ACCESS_COUNT line (doctors_active).
+        short = lines[:7] + lines[8:]
+        self.assertEqual(len(short), 17)
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.order_markers_by_key(short)
+        # Same length, but one ACCESS_COUNT label replaced by a duplicate singleton.
+        lines[7] = lines[-2]
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.order_markers_by_key(lines)
+
+    def test_order_markers_by_key_wrong_table_set_refused(self):
+        lines = markers()
+        lines[7] = "ACCESS_COUNT=not_an_allowlisted_table,0"
+        with self.assertRaisesRegex(contract.Stop, "^invalid_access_marker$"):
+            carrier.order_markers_by_key(lines)
+
+    def test_order_markers_by_key_eight_or_ten_access_counts_refused(self):
+        lines = markers()
+        eight = lines[:7] + lines[8:]  # 8 ACCESS_COUNT, length 17
+        self.assertEqual(
+            sum(1 for line in eight if line.startswith("ACCESS_COUNT=")), 8
+        )
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.order_markers_by_key(eight)
+        # Length 18 with only 8 ACCESS_COUNT (one replaced by a singleton dup).
+        eight_padded = markers()
+        eight_padded[7] = eight_padded[-2]
+        self.assertEqual(
+            sum(1 for line in eight_padded if line.startswith("ACCESS_COUNT=")), 8
+        )
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.order_markers_by_key(eight_padded)
+        ten = markers() + ["ACCESS_COUNT=doctors_active,0"]
+        self.assertEqual(sum(1 for line in ten if line.startswith("ACCESS_COUNT=")), 10)
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.order_markers_by_key(ten)
+        # Length 18 with 10 ACCESS_COUNT (one singleton replaced by a dup label).
+        ten_padded = markers()
+        ten_padded[-1] = "ACCESS_COUNT=doctors_active,0"
+        self.assertEqual(
+            sum(1 for line in ten_padded if line.startswith("ACCESS_COUNT=")), 10
+        )
+        with self.assertRaisesRegex(contract.Stop, "^invalid_access_marker$"):
+            carrier.order_markers_by_key(ten_padded)
+
+    def test_order_markers_by_key_replica_36_row_duplicate_refused(self):
+        doubled = markers() + markers()
+        self.assertEqual(len(doubled), 36)
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.order_markers_by_key(doubled)
+        self.assertFalse(carrier.markers_keys_complete(doubled))
+
+    def test_order_markers_by_key_sha_and_url_shape_still_checked_after_sort(self):
+        # Shuffled stream: RUNNER_SHA_OK and URL_SHAPE must still fail closed
+        # after key-order sort (parse_markers grammar unchanged).
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        bad_sha = markers()
+        bad_sha[0] = "RUNNER_SHA_OK=0"
+        shuffled_sha = [bad_sha[index] for index in permutation]
+        ordered_sha = carrier.order_markers_by_key(shuffled_sha)
+        self.assertEqual(ordered_sha[0], "RUNNER_SHA_OK=0")
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.parse_markers(ordered_sha)
+        bad_shape = markers()
+        bad_shape[3] = bad_shape[3].replace("host:1", "host:0")
+        shuffled_shape = [bad_shape[index] for index in permutation]
+        ordered_shape = carrier.order_markers_by_key(shuffled_shape)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            contract.parse_markers(ordered_shape)
 
 
 class StagingTargetTests(unittest.TestCase):
@@ -854,6 +984,112 @@ class FakeAzureTests(unittest.TestCase):
                 self.assertEqual(self.state()["starts"], 1)
                 self.assertEqual(self.now, 900)
                 self.assertEqual(self.state()["log_reads"], 180)
+
+    def test_shuffled_key_order_logs_complete_and_pass(self):
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        shuffled = [markers()[index] for index in permutation]
+        self.assertNotEqual(shuffled[-1], "RUN_DONE=1")
+        # Legacy lines[-1]==RUN_DONE would never complete on this shuffle.
+        self.assertFalse(len(shuffled) == 18 and shuffled[-1] == "RUN_DONE=1")
+        self.assertTrue(carrier.markers_keys_complete(shuffled))
+        subject = self.configure(lines=shuffled)
+        receipt = carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        contract.verify_receipt(receipt, MASTER, 42)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.state()["log_reads"], 1)
+        self.assertLess(self.now, 900)
+
+    def test_poll_exits_early_on_shuffled_tied_rows(self):
+        """(a) finished_logs uses the multiset test, not lines[-1]==RUN_DONE."""
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        shuffled = [markers()[index] for index in permutation]
+        subject = self.configure(lines=shuffled)
+        lines = subject.finished_logs(f"{carrier.PRODUCTION.job}-fake1")
+        self.assertEqual(carrier.order_markers_by_key(lines), markers())
+        self.assertEqual(self.state()["log_reads"], 1)
+        self.assertLess(self.now, 5)
+
+    def test_duplicate_marker_key_fails_closed(self):
+        lines = markers()
+        lines[5] = lines[4]
+        subject = self.configure(lines=lines)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+
+    def test_missing_run_done_key_fails_closed(self):
+        lines = markers()
+        lines[-1] = "ACCESS_ROWS=9"
+        subject = self.configure(lines=lines)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+
+    def test_wrong_access_table_set_fails_closed(self):
+        lines = markers()
+        lines[7] = "ACCESS_COUNT=synthetic_wrong_table,0"
+        subject = self.configure(lines=lines)
+        with self.assertRaisesRegex(contract.Stop, "^invalid_access_marker$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+
+    def test_eight_or_ten_access_count_lines_fail_closed(self):
+        eight = markers()[:7] + markers()[8:]
+        subject = self.configure(lines=eight)
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.now, 900)
+        ten = markers() + ["ACCESS_COUNT=doctors_active,0"]
+        subject = self.configure(lines=ten)
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+
+    def test_replica_36_row_duplicate_fails_closed(self):
+        doubled = markers() + markers()
+        self.assertEqual(len(doubled), 36)
+        subject = self.configure(lines=doubled)
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.now, 900)
+        self.assertEqual(self.state()["log_reads"], 180)
+
+    def test_second_execution_refused(self):
+        subject = self.configure("two_executions")
+        with self.assertRaisesRegex(
+            contract.Stop, "^execution_count_or_status_changed$"
+        ):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.state()["starts"], 1)
+
+    def test_sha_or_url_shape_failure_still_stops_after_sorting(self):
+        permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
+        for mutate, expect in (
+            (
+                lambda lines: lines.__setitem__(0, "RUNNER_SHA_OK=0"),
+                "invalid_log_marker",
+            ),
+            (
+                lambda lines: lines.__setitem__(
+                    3, lines[3].replace("verify_full:1", "verify_full:0")
+                ),
+                "invalid_log_marker",
+            ),
+        ):
+            with self.subTest(expect=expect):
+                lines = markers()
+                mutate(lines)
+                shuffled = [lines[index] for index in permutation]
+                subject = self.configure(lines=shuffled)
+                with self.assertRaisesRegex(contract.Stop, f"^{expect}$"):
+                    carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+                self.assertEqual(self.state()["starts"], 1)
+                self.assertEqual(self.state()["log_reads"], 1)
 
     def test_staging_rehearsal_payload_template_timeout_and_finished_logs(self):
         target = staging_rehearsal.staging_target(SimpleNamespace(**STAGING_ARGS))

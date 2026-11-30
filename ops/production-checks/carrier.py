@@ -36,6 +36,23 @@ PYTHON = "/opt/venv/bin/python"
 TERMINAL = {"Succeeded", "Failed", "Stopped", "Degraded"}
 ACTIVE = {"Running", "Pending", "Processing", "Starting"}
 CONTAINERS = "properties.template.containers"
+# Fixed KEY order from bootstrap (RUNNER_SHA_OK) then runner.py emit order.
+# Nine ACCESS_COUNT slots match runner.ACCESS_LABELS (imported where used so
+# lines 1-32 stay byte-identical to 4dc33a5e for the G8 preflight pin).
+MARKER_KEY_ORDER = (
+    "RUNNER_SHA_OK",
+    "RUN_START",
+    "BUNDLE_VERIFIED",
+    "URL_SHAPE",
+    "PRECHECK_JSON",
+    "PRECHECK_EXIT",
+    "ACCESS_LOCK_TIMEOUT_MS",
+    *(("ACCESS_COUNT",) * 9),
+    "ACCESS_ROWS",
+    "RUN_DONE",
+)
+MARKER_COUNT = len(MARKER_KEY_ORDER)
+SINGLE_MARKER_KEYS = frozenset(key for key in MARKER_KEY_ORDER if key != "ACCESS_COUNT")
 TEMPLATE_QUERY = (
     "{containers:properties.template.containers[].{name:name,image:image,command:command,"
     "args:args,env:env[].{name:name,secretRef:secretRef}},"
@@ -83,6 +100,94 @@ COMMAND_CLASSES = frozenset(
         "template",
     }
 )
+
+
+def order_markers_by_key(lines):
+    """Reorder Log Analytics rows into the runner's fixed KEY order.
+
+    Exact-multiset test (also used as the finished_logs poll exit): length
+    MARKER_COUNT, exactly one of each single key, exactly nine ACCESS_COUNT
+    lines whose labels are the runner.ACCESS_LABELS set, and RUN_DONE=1.
+    ACCESS_COUNT lines are emitted in ACCESS_LABELS order (table/category
+    name). Never drops or repairs a line. Unknown, extra, missing, duplicate,
+    or malformed lines raise Stop.
+    """
+    # Local imports keep carrier.py lines 1-32 byte-identical to 4dc33a5e.
+    from typing import cast
+
+    import runner
+
+    require(
+        type(lines) is list
+        and len(lines) == MARKER_COUNT
+        and all(type(line) is str for line in lines),
+        "incomplete_or_extra_log",
+    )
+    require(len(runner.ACCESS_LABELS) == 9, "invalid_access_marker")
+    typed_lines = cast(list[str], lines)
+    singles: dict[str, str] = {}
+    access: dict[str, str] = {}
+    access_count_rows = 0
+    for line in typed_lines:
+        separator = line.find("=")
+        if separator < 0:
+            raise Stop("invalid_log_marker")
+        key, value = line[:separator], line[separator + 1 :]
+        if key == "ACCESS_COUNT":
+            access_count_rows += 1
+            label = value.split(",", 1)[0] if value else ""
+            require(
+                label in runner.ACCESS_LABELS and label not in access,
+                "invalid_access_marker",
+            )
+            access[label] = line
+        elif key in SINGLE_MARKER_KEYS:
+            require(key not in singles, "invalid_log_marker")
+            singles[key] = line
+        else:
+            raise Stop("invalid_log_marker")
+    require(access_count_rows == len(runner.ACCESS_LABELS), "invalid_access_marker")
+    require(set(singles) == SINGLE_MARKER_KEYS, "invalid_log_marker")
+    require(set(access) == set(runner.ACCESS_LABELS), "invalid_access_marker")
+    require(singles["RUN_DONE"] == "RUN_DONE=1", "invalid_log_marker")
+    ordered: list[str] = []
+    access_emitted = False
+    for key in MARKER_KEY_ORDER:
+        if key == "ACCESS_COUNT":
+            if not access_emitted:
+                ordered.extend(access[label] for label in runner.ACCESS_LABELS)
+                access_emitted = True
+            continue
+        ordered.append(singles[key])
+    return ordered
+
+
+def markers_keys_complete(lines):
+    """Poll exit: same exact-multiset test as order_markers_by_key / validate."""
+    try:
+        order_markers_by_key(lines)
+    except Stop:
+        return False
+    return True
+
+
+def _has_production_marker_keys(lines):
+    """True when rows look like production markers (not staging REHEARSAL_MARKER)."""
+    from typing import cast
+
+    production = SINGLE_MARKER_KEYS - {"RUN_DONE"}
+    if type(lines) is not list:
+        return False
+    for line in cast(list[Any], lines):
+        if type(line) is not str:
+            continue
+        separator = line.find("=")
+        if separator < 0:
+            continue
+        key = line[:separator]
+        if key in production or key == "ACCESS_COUNT":
+            return True
+    return False
 
 
 class AzureCommandFailed(Stop):
@@ -503,10 +608,16 @@ class Carrier:
         )
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
-        # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
-        # query replaces lines so late/split rows coalesce. Fail closed if still
+        # new SHA. Production poll exit uses the SAME exact-multiset test as
+        # order_markers_by_key (not lines[-1]==RUN_DONE), so equal
+        # TimeGenerated ties that shuffle RUN_DONE off the end still complete.
+        # Each successful query replaces lines so late/split rows coalesce.
+        # Staging rehearsal REHEARSAL_MARKER lines are not a production
+        # multiset; they keep the legacy 18-row RUN_DONE position check only
+        # when no production keys are present. Fail closed if still
         # short/extra at the deadline (parse_markers unchanged). #1021 retries
-        # stay inside this same budget.
+        # stay inside this same budget. Execution/replica filter above is
+        # unchanged.
         deadline = self.clock() + 900
         lines = []
         azure_failure = None
@@ -529,7 +640,15 @@ class Carrier:
                 "analytics_response",
             )
             lines = [row[0] for row in table["rows"]]
-            if len(lines) == 18 and lines[-1] == "RUN_DONE=1":
+            # Production: exact multiset only (shared with sort/validate).
+            if markers_keys_complete(lines):
+                break
+            # Staging rehearsal only — never used for production markers.
+            if (
+                not _has_production_marker_keys(lines)
+                and len(lines) == MARKER_COUNT
+                and lines[-1] == "RUN_DONE=1"
+            ):
                 break
             self.sleep(min(5, max(0, deadline - self.clock())))
         if azure_failure is not None:
@@ -588,7 +707,7 @@ def run_production(carrier, candidate, run_id, *, checkout_sha, before_start=Non
             print("Production job template could not be reverified after the failure.")
         raise
     require(carrier.template() == template_before, "migration_template_changed")
-    counts, shape = parse_markers(lines)
+    counts, shape = parse_markers(order_markers_by_key(lines))
     receipt.update(
         template_unchanged=True,
         template_sha256=template_before[0],
