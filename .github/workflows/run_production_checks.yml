@@ -23,6 +23,7 @@ jobs:
       - name: Admit founder dispatch on fresh master
         id: admission
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: python3 ops/production-checks/carrier.py --output
@@ -61,6 +62,7 @@ jobs:
       - name: Reverify admission before production authentication
         timeout-minutes: 1
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
@@ -119,10 +121,13 @@ jobs:
           docker pull --platform linux/amd64 "$image"
       - name: Probe the pinned production image
         timeout-minutes: 2
+        env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
         run: python3 ops/production-checks/probe_image.py
       - name: Reverify fresh master before starting the check
         timeout-minutes: 1
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
@@ -132,6 +137,7 @@ jobs:
         id: carrier
         timeout-minutes: 28
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
