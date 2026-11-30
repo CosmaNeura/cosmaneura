@@ -19,7 +19,11 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from superadmin_capability_config_preflight import (
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+from superadmin_capability_config_preflight import (  # noqa: E402
     ConfigurationError,
     _clerk_issuer_from_publishable_key,
 )

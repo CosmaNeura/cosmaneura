@@ -1,12 +1,18 @@
-"""Guard production-checks script import path after common-setup/direnv.
+"""Guard production-checks and Release-path script import paths.
 
 common-setup loads .envrc → .env / .env.shared, which export PYTHONSAFEPATH=1
-and PYTHONPATH=. With safe-path enabled, running
-`python3 ops/production-checks/admission.py` from the repo root does not put
-the script directory on sys.path, so sibling imports (contract, admission, …)
-fail with ModuleNotFoundError. Workflow steps must set PYTHONPATH to the
-package directory (absolute via github.workspace so working-directory: infra
-still works for render_plan.py).
+and PYTHONPATH=. With safe-path on, running a script by path from the repo
+root does not put that script's directory on sys.path, so sibling imports
+fail.
+
+Fix split (Fable to confirm):
+- ops/production-checks callers in Plan/Apply/Release/Build: step-level
+  PYTHONPATH=${{ github.workspace }}/ops/production-checks (carrier.py :1-32
+  must stay pinned, so no sys.path edit there).
+- scripts/ Release helpers: the same sys.path insert block already used by
+  release_verified_candidate_ops.py, so deploy.sh callers are covered too.
+- run_production_checks.yml has no common-setup, so it keeps default path
+  behavior and must not carry the step PYTHONPATH override.
 
 Parsing stays regex-only (no PyYAML) so Backend quality can collect this
 module with the same stdlib-only footprint as the other production-checks
@@ -24,18 +30,36 @@ from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE.parent.parent
+SCRIPTS = REPO_ROOT / "scripts"
 WORKFLOWS = REPO_ROOT / ".github/workflows"
 EXPECTED_PYTHONPATH = "${{ github.workspace }}/ops/production-checks"
-SCRIPT_NAMES = (
+# Workflows that load common-setup (and therefore PYTHONSAFEPATH) before some
+# production-checks script steps. run_production_checks.yml is intentionally
+# excluded: it never runs common-setup.
+PYTHONPATH_WORKFLOWS = frozenset(
+    {
+        "infra_production_plan_local.yml",
+        "infra_apply_local.yml",
+        "release_verified_candidate.yml",
+        "build_and_publish_local.yml",
+    }
+)
+PRODUCTION_CHECK_SCRIPTS = (
     "admission.py",
     "carrier.py",
     "probe_image.py",
     "render_plan.py",
 )
-SCRIPT_RE = re.compile(
+PRODUCTION_CHECK_RE = re.compile(
     r"python3\s+(?:\.\./)?ops/production-checks/("
-    + "|".join(re.escape(name) for name in SCRIPT_NAMES)
+    + "|".join(re.escape(name) for name in PRODUCTION_CHECK_SCRIPTS)
     + r")\b"
+)
+# Release-path scripts that import siblings and must self-seed sys.path.
+RELEASE_SCRIPTS = (
+    "production_core_candidate.py",
+    "production_core_runtime_binding.py",
+    "session_prep_production_frontend_admission.py",
 )
 STEP_SPLIT_RE = re.compile(r"(?m)^      - ")
 JOB_SPLIT_RE = re.compile(r"(?m)^  ([\w-]+):\n")
@@ -45,6 +69,11 @@ INLINE_PYTHONPATH_RE = re.compile(
 )
 NAMED_ANCHOR_RE = re.compile(
     r"(?m)^        env: &([A-Za-z_][\w-]*)\n((?:          .*\n)+)"
+)
+SCRIPTS_PATH_BLOCK_RE = re.compile(
+    r"_SCRIPTS = Path\(__file__\)\.resolve\(\)\.parent\n"
+    r"if str\(_SCRIPTS\) not in sys\.path:\n"
+    r"    sys\.path\.insert\(0, str\(_SCRIPTS\)\)\n"
 )
 
 
@@ -75,16 +104,18 @@ def _step_name(step: str, index: int) -> str:
     return f"step-{index}"
 
 
-def affected_steps():
-    """Yield (workflow_name, job_name, step_name, script, pythonpath) for each hit."""
+def production_check_steps():
+    """Yield (workflow, job, step, script, pythonpath) for production-checks callers."""
     for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        if workflow.name not in PYTHONPATH_WORKFLOWS:
+            continue
         text = workflow.read_text()
         anchors = _anchor_pythonpaths(text)
         _, *jobs = JOB_SPLIT_RE.split(text)
         for job_name, body in zip(jobs[::2], jobs[1::2], strict=True):
             steps = STEP_SPLIT_RE.split(body)
             for index, step in enumerate(steps[1:], start=0):
-                match = SCRIPT_RE.search(step)
+                match = PRODUCTION_CHECK_RE.search(step)
                 if not match:
                     continue
                 yield (
@@ -97,12 +128,12 @@ def affected_steps():
 
 
 class WorkflowPythonpathTests(unittest.TestCase):
-    def test_every_production_checks_script_step_sets_package_pythonpath(self):
-        found = list(affected_steps())
+    def test_every_common_setup_production_checks_step_sets_package_pythonpath(self):
+        found = list(production_check_steps())
         self.assertGreaterEqual(
             len(found),
-            21,
-            "expected the known production-checks script callers; sweep stalled?",
+            16,
+            "expected Plan/Apply/Release/Build production-checks callers",
         )
         for workflow, job, name, script, pythonpath in found:
             with self.subTest(workflow=workflow, job=job, step=name, script=script):
@@ -110,13 +141,22 @@ class WorkflowPythonpathTests(unittest.TestCase):
                     pythonpath,
                     EXPECTED_PYTHONPATH,
                     f"{workflow} / {job} / {name} must set "
-                    f"PYTHONPATH={EXPECTED_PYTHONPATH!r} so sibling imports "
-                    f"work after common-setup (PYTHONSAFEPATH=1 PYTHONPATH=.)",
+                    f"PYTHONPATH={EXPECTED_PYTHONPATH!r} after common-setup",
                 )
+
+    def test_run_production_checks_does_not_set_step_pythonpath(self):
+        text = (WORKFLOWS / "run_production_checks.yml").read_text()
+        self.assertNotIn("common-setup", text)
+        self.assertNotIn(
+            "PYTHONPATH: ${{ github.workspace }}/ops/production-checks",
+            text,
+        )
 
 
 class ScriptImportUnderSafepathTests(unittest.TestCase):
-    def test_repo_root_pythonpath_alone_cannot_import_siblings(self):
+    def test_repo_root_pythonpath_alone_cannot_import_ops_siblings_without_override(
+        self,
+    ):
         """Documents the failure mode fixed by the workflow PYTHONPATH override."""
         proc = subprocess.run(
             [sys.executable, str(PACKAGE / "admission.py"), "--help"],
@@ -133,8 +173,8 @@ class ScriptImportUnderSafepathTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("No module named 'contract'", proc.stderr)
 
-    def test_workflow_pythonpath_lets_each_script_pass_import(self):
-        """Run each affected entrypoint the way fixed workflow steps do."""
+    def test_workflow_pythonpath_lets_each_ops_script_pass_import(self):
+        """Run each ops entrypoint the way fixed workflow steps do."""
         package_path = str(PACKAGE)
         commands = {
             "admission.py": [sys.executable, str(PACKAGE / "admission.py"), "--help"],
@@ -146,9 +186,7 @@ class ScriptImportUnderSafepathTests(unittest.TestCase):
             ],
             "render_plan.py": [sys.executable, str(PACKAGE / "render_plan.py")],
         }
-        # render_plan reads stdin JSON; empty input exits 1 with a safe message
-        # after successful imports — that is enough to prove the path works.
-        seen = {step[3] for step in affected_steps()}
+        seen = {step[3] for step in production_check_steps()}
         self.assertTrue(seen)
         for script_name in sorted(seen):
             with self.subTest(script=script_name):
@@ -184,6 +222,47 @@ class ScriptImportUnderSafepathTests(unittest.TestCase):
                         0,
                         msg=f"{script_name} exited {proc.returncode}: {proc.stderr}",
                     )
+
+
+class ReleaseScriptsImportPathTests(unittest.TestCase):
+    def test_release_scripts_seed_their_own_directory_on_sys_path(self):
+        for name in RELEASE_SCRIPTS:
+            with self.subTest(script=name):
+                text = (SCRIPTS / name).read_text()
+                self.assertRegex(
+                    text,
+                    SCRIPTS_PATH_BLOCK_RE,
+                    f"{name} must insert its own directory on sys.path "
+                    f"(same block as release_verified_candidate_ops.py)",
+                )
+
+    def test_release_scripts_import_siblings_under_safepath(self):
+        """Under PYTHONSAFEPATH=1 PYTHONPATH=., each Release script imports siblings."""
+        for name in RELEASE_SCRIPTS:
+            with self.subTest(script=name):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS / name), "--help"],
+                    cwd=REPO_ROOT,
+                    env={
+                        **os.environ,
+                        "PYTHONSAFEPATH": "1",
+                        "PYTHONPATH": ".",
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                combined = f"{proc.stdout}{proc.stderr}"
+                self.assertNotIn(
+                    "No module named",
+                    combined,
+                    f"{name} still fails sibling import under safepath",
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    msg=f"{name} exited {proc.returncode}: {proc.stderr}",
+                )
 
 
 if __name__ == "__main__":
