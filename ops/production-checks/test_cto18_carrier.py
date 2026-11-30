@@ -443,9 +443,7 @@ class MarkerTests(unittest.TestCase):
         with self.assertRaisesRegex(contract.Stop, "^invalid_log_marker$"):
             carrier.order_markers_by_key(eight_padded)
         ten = markers() + ["ACCESS_COUNT=doctors_active,0"]
-        self.assertEqual(
-            sum(1 for line in ten if line.startswith("ACCESS_COUNT=")), 10
-        )
+        self.assertEqual(sum(1 for line in ten if line.startswith("ACCESS_COUNT=")), 10)
         with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
             carrier.order_markers_by_key(ten)
         # Length 18 with 10 ACCESS_COUNT (one singleton replaced by a dup label).
@@ -1056,7 +1054,10 @@ class FakeAzureTests(unittest.TestCase):
     def test_sha_or_url_shape_failure_still_stops_after_sorting(self):
         permutation = [17, 0, 5, 1, 12, 2, 8, 3, 14, 4, 9, 6, 15, 7, 10, 11, 16, 13]
         for mutate, expect in (
-            (lambda lines: lines.__setitem__(0, "RUNNER_SHA_OK=0"), "invalid_log_marker"),
+            (
+                lambda lines: lines.__setitem__(0, "RUNNER_SHA_OK=0"),
+                "invalid_log_marker",
+            ),
             (
                 lambda lines: lines.__setitem__(
                     3, lines[3].replace("verify_full:1", "verify_full:0")
