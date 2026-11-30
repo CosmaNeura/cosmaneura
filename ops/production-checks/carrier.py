@@ -19,6 +19,7 @@ from contract import (
     PACKAGE,
     PRODUCTION_JOB,
     SELECTORS,
+    SHORT_RUN_DONE,
     Stop,
     encoded_inputs,
     execution_name,
@@ -26,6 +27,7 @@ from contract import (
     receipt_header,
     require,
     sha256,
+    short_run_stop_code,
     verify_package,
 )
 
@@ -504,11 +506,16 @@ class Carrier:
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
         # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
-        # query replaces lines so late/split rows coalesce. Fail closed if still
-        # short/extra at the deadline (parse_markers unchanged). #1021 retries
-        # stay inside this same budget.
+        # query replaces lines so late/split rows coalesce. A short read ending
+        # RUN_DONE fails fast only when short_run_stop_code returns a runner
+        # CODES token and the previous successful read returned identical
+        # lines (confirmed short error burst). Otherwise keep polling; streams
+        # with no error marker still fail closed at the deadline via
+        # parse_markers. Extra/duplicate bursts wait out the budget the same
+        # way. #1021 retries stay inside this budget.
         deadline = self.clock() + 900
         lines = []
+        previous = None
         azure_failure = None
         while self.clock() < deadline:
             try:
@@ -529,8 +536,14 @@ class Carrier:
                 "analytics_response",
             )
             lines = [row[0] for row in table["rows"]]
-            if len(lines) == 18 and lines[-1] == "RUN_DONE=1":
-                break
+            if lines and lines[-1] == "RUN_DONE=1":
+                if len(lines) == 18:
+                    break
+                if len(lines) < 18:
+                    token = short_run_stop_code(lines)
+                    if token != SHORT_RUN_DONE and previous == lines:
+                        raise Stop(token)
+            previous = lines
             self.sleep(min(5, max(0, deadline - self.clock())))
         if azure_failure is not None:
             raise azure_failure
