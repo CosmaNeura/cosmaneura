@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import runner
@@ -118,13 +118,15 @@ def order_markers_by_key(lines):
         and all(type(line) is str for line in lines),
         "incomplete_or_extra_log",
     )
+    typed_lines = cast(list[str], lines)
     singles: dict[str, str] = {}
     access: dict[str, str] = {}
     access_count_rows = 0
-    for line in lines:
-        if "=" not in line:
+    for line in typed_lines:
+        separator = line.find("=")
+        if separator < 0:
             raise Stop("invalid_log_marker")
-        key, value = line.split("=", 1)
+        key, value = line[:separator], line[separator + 1 :]
         if key == "ACCESS_COUNT":
             access_count_rows += 1
             label = value.split(",", 1)[0] if value else ""
@@ -142,7 +144,7 @@ def order_markers_by_key(lines):
     require(set(singles) == SINGLE_MARKER_KEYS, "invalid_log_marker")
     require(set(access) == set(runner.ACCESS_LABELS), "invalid_access_marker")
     require(singles["RUN_DONE"] == "RUN_DONE=1", "invalid_log_marker")
-    ordered = []
+    ordered: list[str] = []
     access_emitted = False
     for key in MARKER_KEY_ORDER:
         if key == "ACCESS_COUNT":
@@ -166,10 +168,15 @@ def markers_keys_complete(lines):
 def _has_production_marker_keys(lines):
     """True when rows look like production markers (not staging REHEARSAL_MARKER)."""
     production = SINGLE_MARKER_KEYS - {"RUN_DONE"}
-    for line in lines:
-        if type(line) is not str or "=" not in line:
+    if type(lines) is not list:
+        return False
+    for line in cast(list[Any], lines):
+        if type(line) is not str:
             continue
-        key = line.split("=", 1)[0]
+        separator = line.find("=")
+        if separator < 0:
+            continue
+        key = line[:separator]
         if key in production or key == "ACCESS_COUNT":
             return True
     return False
