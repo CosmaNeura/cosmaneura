@@ -23,13 +23,17 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import session_prep_production_frontend_admission as frontend_admission
-from production_saved_image_identity import (
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+import session_prep_production_frontend_admission as frontend_admission  # noqa: E402
+from production_saved_image_identity import (  # noqa: E402
     ImageIdentityRefused,
     published_manifest_identity,
     saved_image_identity,
 )
-from superadmin_capability_config_preflight import (
+from superadmin_capability_config_preflight import (  # noqa: E402
     _clerk_issuer_from_publishable_key,
 )
 

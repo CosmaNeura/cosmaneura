@@ -590,6 +590,7 @@ jobs:
         run: python3 scripts/release_verified_candidate_ops.py running-source-sha --output "$RUNNER_TEMP/running-source-sha.json"
       - name: Require a production checks receipt for the R2 transition
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: python3 ops/production-checks/admission.py build_and_publish_local.yml --receipt --running-source-sha-file "$RUNNER_TEMP/running-source-sha.json"
@@ -729,6 +730,7 @@ jobs:
         run: python3 scripts/release_verified_candidate_ops.py running-source-sha --output "$RUNNER_TEMP/running-source-sha.json"
       - name: Require a production checks receipt for the R2 transition
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: python3 ops/production-checks/admission.py build_and_publish_local.yml --receipt --running-source-sha-file "$RUNNER_TEMP/running-source-sha.json"

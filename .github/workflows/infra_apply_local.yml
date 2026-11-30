@@ -53,6 +53,7 @@ jobs:
       - name: Admit founder dispatch on fresh master
         id: admission
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: python3 ops/production-checks/admission.py infra_apply_local.yml --output --receipt
@@ -104,6 +105,7 @@ jobs:
 
       - name: Reverify founder dispatch and receipt before production setup
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
@@ -231,6 +233,7 @@ jobs:
 
       - name: Reverify admission before Azure login
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
@@ -271,6 +274,7 @@ jobs:
 
       - name: Reverify admission before production state access
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
@@ -290,6 +294,7 @@ jobs:
 
       - name: Reverify admission before recreating the plan
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}
@@ -300,6 +305,7 @@ jobs:
         env: &production_plan_env
           # Only plan steps resolve production configuration. These credentials
           # are absent from setup and apply.
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || secrets.AZURE_SUBSCRIPTION_ID }}
@@ -377,6 +383,7 @@ jobs:
 
       - name: Reverify admission and receipt before applying
         env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           ADMITTED_SHA: ${{ needs.authorize-production.outputs.sha }}

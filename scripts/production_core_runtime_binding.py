@@ -26,7 +26,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-import production_core_candidate as candidate
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+import production_core_candidate as candidate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = "scripts/production_core_runtime_binding.py"
