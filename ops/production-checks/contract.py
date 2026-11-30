@@ -15,9 +15,9 @@ import runner
 PACKAGE = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE.parents[1]
 REVIEWED_SOURCE = "cf67a63129426c558b84559618822a6b59e7cdba"
-PACKAGE_SHA = "2fc24fd6e172e507c1895e4ccdaf4f47107bf86ee02c5584c0cb7f9dc0dcb9e9"
-RUNNER_SHA = "b940747c7ed2fdd0d414dca664c8d642adae0f92539fe2ae28d28c72f59a9b59"
-BOOTSTRAP_SHA = "b722cedc815e259920c8cd6f2cb5f891369699183e853612bc95567d83d79a67"
+PACKAGE_SHA = "fcb87511a30b5a649dfe5fa7dc3c4003aac18374ee6b2e47ee084d4dc395300a"
+RUNNER_SHA = "bbd6cfc587069118375c40126f28652324b653630ea28ceec33de9b61a356ecc"
+BOOTSTRAP_SHA = "098d28add0a2e0d08400abab0cec2bd38a25193bce958d12fe07b5be3e08c92d"
 IMAGE = (
     "cosmaneuraprodregistry.azurecr.io/cosmaneura/cosmaneura@sha256:"
     "877fe96e9b43297be2ac479ef939c5e47476229fc867062ad0fda2bd1a50fac6"
@@ -126,6 +126,47 @@ def encoded_inputs(candidate):
         "CORE_BUNDLE_Z": encode((nonce + json.dumps({"scripts": scripts})).encode()),
         "CORE_MIGRATIONS_Z": encode(json.dumps(migrations).encode()),
     }
+
+
+MARKER_COUNT = 18
+# Per-line index from bootstrap (0) and runner emit (1..). Fail closed on any
+# gap, duplicate, missing, or malformed index before the marker grammar runs.
+SEQ_LINE = re.compile(r"([0-9]{1,2}):(.+)")
+
+
+def order_markers(lines):
+    """Order sequenced log lines into the exact 0..17 marker stream.
+
+    Each input line must be ``N:payload`` with unique contiguous indexes
+    ``0..17``. Never drops, repairs, or invents a line.
+    """
+    require(
+        type(lines) is list and all(type(line) is str for line in lines),
+        "incomplete_or_extra_log",
+    )
+    require(len(lines) == MARKER_COUNT, "incomplete_or_extra_log")
+    ordered: list[str | None] = [None] * MARKER_COUNT
+    seen: set[int] = set()
+    for line in cast(list[str], lines):
+        match = SEQ_LINE.fullmatch(line)
+        if match is None:
+            raise Stop("invalid_log_marker")
+        index = int(match.group(1))
+        require(0 <= index < MARKER_COUNT and index not in seen, "invalid_log_marker")
+        seen.add(index)
+        ordered[index] = match.group(2)
+    require(seen == set(range(MARKER_COUNT)), "invalid_log_marker")
+    require(ordered[-1] == "RUN_DONE=1", "invalid_log_marker")
+    return cast(list[str], ordered)
+
+
+def markers_complete(lines):
+    """True when the burst is a valid sequenced 0..17 set ending in RUN_DONE."""
+    try:
+        order_markers(lines)
+    except Stop:
+        return False
+    return True
 
 
 def parse_markers(lines):
