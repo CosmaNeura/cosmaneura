@@ -149,11 +149,12 @@ def order_markers(lines):
     seen: set[int] = set()
     for line in cast(list[str], lines):
         match = SEQ_LINE.fullmatch(line)
-        require(match is not None, "invalid_log_marker")
-        index = int(match[1])
+        if match is None:
+            raise Stop("invalid_log_marker")
+        index = int(match.group(1))
         require(0 <= index < MARKER_COUNT and index not in seen, "invalid_log_marker")
         seen.add(index)
-        ordered[index] = match[2]
+        ordered[index] = match.group(2)
     require(seen == set(range(MARKER_COUNT)), "invalid_log_marker")
     require(ordered[-1] == "RUN_DONE=1", "invalid_log_marker")
     return cast(list[str], ordered)
