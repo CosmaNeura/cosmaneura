@@ -7,6 +7,10 @@ the script directory on sys.path, so sibling imports (contract, admission, …)
 fail with ModuleNotFoundError. Workflow steps must set PYTHONPATH to the
 package directory (absolute via github.workspace so working-directory: infra
 still works for render_plan.py).
+
+Parsing stays regex-only (no PyYAML) so Backend quality can collect this
+module with the same stdlib-only footprint as the other production-checks
+gate tests.
 """
 
 from __future__ import annotations
@@ -17,8 +21,6 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-
-import yaml
 
 PACKAGE = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE.parent.parent
@@ -31,29 +33,66 @@ SCRIPT_NAMES = (
     "render_plan.py",
 )
 SCRIPT_RE = re.compile(
-    r"(?:^|[\s/])(?:\.\./)?ops/production-checks/("
+    r"python3\s+(?:\.\./)?ops/production-checks/("
     + "|".join(re.escape(name) for name in SCRIPT_NAMES)
     + r")\b"
 )
+STEP_SPLIT_RE = re.compile(r"(?m)^      - ")
+JOB_SPLIT_RE = re.compile(r"(?m)^  ([\w-]+):\n")
+ANCHOR_ENV_RE = re.compile(r"(?m)^        env: \*([A-Za-z_][\w-]*)\s*$")
+INLINE_PYTHONPATH_RE = re.compile(
+    r"(?m)^          PYTHONPATH:\s*(\$\{\{\s*github\.workspace\s*\}\}/ops/production-checks)\s*$"
+)
+NAMED_ANCHOR_RE = re.compile(
+    r"(?m)^        env: &([A-Za-z_][\w-]*)\n((?:          .*\n)+)"
+)
+
+
+def _anchor_pythonpaths(text: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for match in NAMED_ANCHOR_RE.finditer(text):
+        name, body = match.group(1), match.group(2)
+        path_match = INLINE_PYTHONPATH_RE.search(body)
+        if path_match:
+            found[name] = path_match.group(1)
+    return found
+
+
+def _step_pythonpath(step: str, anchors: dict[str, str]) -> str | None:
+    inline = INLINE_PYTHONPATH_RE.search(step)
+    if inline:
+        return inline.group(1)
+    alias = ANCHOR_ENV_RE.search(step)
+    if alias:
+        return anchors.get(alias.group(1))
+    return None
+
+
+def _step_name(step: str, index: int) -> str:
+    match = re.search(r"(?m)^(?:- )?name:\s*(.+)\s*$", step)
+    if match:
+        return match.group(1).strip()
+    return f"step-{index}"
 
 
 def affected_steps():
-    """Yield (workflow_name, job_name, step_name, script, env, run) for each hit."""
+    """Yield (workflow_name, job_name, step_name, script, pythonpath) for each hit."""
     for workflow in sorted(WORKFLOWS.glob("*.yml")):
-        data = yaml.safe_load(workflow.read_text())
-        for job_name, job in (data.get("jobs") or {}).items():
-            for index, step in enumerate(job.get("steps") or []):
-                run = step.get("run") or ""
-                match = SCRIPT_RE.search(run)
+        text = workflow.read_text()
+        anchors = _anchor_pythonpaths(text)
+        _, *jobs = JOB_SPLIT_RE.split(text)
+        for job_name, body in zip(jobs[::2], jobs[1::2], strict=True):
+            steps = STEP_SPLIT_RE.split(body)
+            for index, step in enumerate(steps[1:], start=0):
+                match = SCRIPT_RE.search(step)
                 if not match:
                     continue
                 yield (
                     workflow.name,
                     job_name,
-                    step.get("name") or f"step-{index}",
+                    _step_name(step, index),
                     match.group(1),
-                    dict(step.get("env") or {}),
-                    run,
+                    _step_pythonpath(step, anchors),
                 )
 
 
@@ -65,10 +104,10 @@ class WorkflowPythonpathTests(unittest.TestCase):
             21,
             "expected the known production-checks script callers; sweep stalled?",
         )
-        for workflow, job, name, script, env, _run in found:
+        for workflow, job, name, script, pythonpath in found:
             with self.subTest(workflow=workflow, job=job, step=name, script=script):
                 self.assertEqual(
-                    env.get("PYTHONPATH"),
+                    pythonpath,
                     EXPECTED_PYTHONPATH,
                     f"{workflow} / {job} / {name} must set "
                     f"PYTHONPATH={EXPECTED_PYTHONPATH!r} so sibling imports "
