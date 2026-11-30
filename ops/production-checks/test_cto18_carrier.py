@@ -418,9 +418,7 @@ class MarkerTests(unittest.TestCase):
             contract.SHORT_RUN_DONE,
         )
         self.assertEqual(
-            contract.short_run_stop_code(
-                ["RUN_ERROR=not_a_fixed_code", "RUN_DONE=1"]
-            ),
+            contract.short_run_stop_code(["RUN_ERROR=not_a_fixed_code", "RUN_DONE=1"]),
             contract.SHORT_RUN_DONE,
         )
         # Exact-18 contract is unchanged: short bursts still fail parse_markers.
