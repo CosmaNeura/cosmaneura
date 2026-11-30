@@ -421,6 +421,12 @@ class MarkerTests(unittest.TestCase):
             contract.short_run_stop_code(["RUN_ERROR=not_a_fixed_code", "RUN_DONE=1"]),
             contract.SHORT_RUN_DONE,
         )
+        for k in range(1, 19):
+            with self.subTest(k=k):
+                self.assertEqual(
+                    contract.short_run_stop_code(markers()[:k]),
+                    contract.SHORT_RUN_DONE,
+                )
         # Exact-18 contract is unchanged: short bursts still fail parse_markers.
         with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
             contract.parse_markers(short_config_refuse_markers())
@@ -887,15 +893,23 @@ class FakeAzureTests(unittest.TestCase):
         self.assertEqual(self.state()["log_reads"], 180)
         self.assertEqual(self.state()["starts"], 1)
 
+    def test_partial_run_done_then_full_eighteen_passes(self):
+        subject = self.configure("logs_run_done_then_full")
+        receipt = carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        contract.verify_receipt(receipt, MASTER, 42)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.state()["log_reads"], 2)
+        self.assertLess(self.now, 900)
+
     def test_short_run_done_with_error_marker_fails_fast(self):
         subject = self.configure(lines=short_config_refuse_markers())
         with self.assertRaisesRegex(contract.Stop, "^configuration_refused$"):
             carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
         self.assertEqual(self.state()["starts"], 1)
-        self.assertEqual(self.state()["log_reads"], 1)
-        self.assertLess(self.now, 5)
+        self.assertEqual(self.state()["log_reads"], 2)
+        self.assertLess(self.now, 10)
 
-    def test_short_run_done_without_error_marker_fails_fast(self):
+    def test_short_run_done_without_error_marker_polls_to_deadline(self):
         lines = [
             "RUNNER_SHA_OK=1",
             "RUN_START=1",
@@ -904,11 +918,21 @@ class FakeAzureTests(unittest.TestCase):
             "RUN_DONE=1",
         ]
         subject = self.configure(lines=lines)
-        with self.assertRaisesRegex(contract.Stop, f"^{contract.SHORT_RUN_DONE}$"):
+        with self.assertRaisesRegex(contract.Stop, "^incomplete_or_extra_log$"):
+            carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
+        self.assertEqual(self.now, 900)
+        self.assertEqual(self.state()["starts"], 1)
+        self.assertEqual(self.state()["log_reads"], 180)
+
+    def test_short_error_marker_changes_before_confirmation(self):
+        subject = self.configure(
+            "logs_short_error_changes", lines=short_config_refuse_markers()
+        )
+        with self.assertRaisesRegex(contract.Stop, "^configuration_refused$"):
             carrier.run_production(subject, MASTER, 42, checkout_sha=MASTER)
         self.assertEqual(self.state()["starts"], 1)
-        self.assertEqual(self.state()["log_reads"], 1)
-        self.assertLess(self.now, 5)
+        self.assertEqual(self.state()["log_reads"], 3)
+        self.assertLess(self.now, 15)
 
     def test_no_run_done_yet_keeps_polling(self):
         subject = self.configure(lines=markers()[:9])

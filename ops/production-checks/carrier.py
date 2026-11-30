@@ -19,6 +19,7 @@ from contract import (
     PACKAGE,
     PRODUCTION_JOB,
     SELECTORS,
+    SHORT_RUN_DONE,
     Stop,
     encoded_inputs,
     execution_name,
@@ -505,12 +506,16 @@ class Carrier:
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
         # new SHA. Poll until exactly 18 rows ending RUN_DONE=1; each successful
-        # query replaces lines so late/split rows coalesce. If RUN_DONE arrives
-        # with fewer than 18 rows, fail fast with the runner error token (or
-        # short_run_done). Extra/duplicate bursts still wait out the budget and
-        # fail closed via parse_markers. #1021 retries stay inside this budget.
+        # query replaces lines so late/split rows coalesce. A short read ending
+        # RUN_DONE fails fast only when short_run_stop_code returns a runner
+        # CODES token and the previous successful read returned identical
+        # lines (confirmed short error burst). Otherwise keep polling; streams
+        # with no error marker still fail closed at the deadline via
+        # parse_markers. Extra/duplicate bursts wait out the budget the same
+        # way. #1021 retries stay inside this budget.
         deadline = self.clock() + 900
         lines = []
+        previous = None
         azure_failure = None
         while self.clock() < deadline:
             try:
@@ -535,7 +540,10 @@ class Carrier:
                 if len(lines) == 18:
                     break
                 if len(lines) < 18:
-                    raise Stop(short_run_stop_code(lines))
+                    token = short_run_stop_code(lines)
+                    if token != SHORT_RUN_DONE and previous == lines:
+                        raise Stop(token)
+            previous = lines
             self.sleep(min(5, max(0, deadline - self.clock())))
         if azure_failure is not None:
             raise azure_failure

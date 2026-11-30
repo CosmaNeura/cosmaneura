@@ -259,6 +259,15 @@ elif args[:3] == ["rest", "--method", "post"]:
     # Split across polls: first half for early polls, full burst later.
     if scenario == "logs_split" and state["log_reads"] <= 3:
         lines = lines[:9]
+    # First poll: short RUN_DONE without an error marker; later: full 18.
+    if scenario == "logs_run_done_then_full" and state["log_reads"] == 1:
+        lines = list(lines[:4]) + ["RUN_DONE=1"]
+    # First poll: short error burst with query_refused; later polls keep the
+    # configured configuration_refused burst for confirmation.
+    if scenario == "logs_short_error_changes" and state["log_reads"] == 1:
+        lines = [
+            line.replace("configuration_refused", "query_refused") for line in lines
+        ]
     if scenario == "logs_extra":
         lines = list(lines) + ["RUN_DONE=1"]
     if scenario == "logs_duplicate":

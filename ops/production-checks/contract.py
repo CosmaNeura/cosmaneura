@@ -39,8 +39,9 @@ class Stop(Exception):
     """Only source-defined diagnostic codes may be passed to this exception."""
 
 
-# Carrier fail-fast when RUN_DONE arrives before the exact-18 contract is met
-# and no runner error marker supplies a CODES token.
+# Sentinel from short_run_stop_code when no runner.CODES error marker is present.
+# Carrier fail-fast uses only CODES tokens after a confirmed identical re-read;
+# SHORT_RUN_DONE itself never stops the poll early.
 SHORT_RUN_DONE = "short_run_done"
 ERROR_MARKER_PREFIXES = ("RUN_ERROR=", "PRECHECK_REFUSED=", "ACCESS_ERROR=")
 
@@ -51,10 +52,10 @@ def require(condition, code):
 
 
 def short_run_stop_code(lines):
-    """Fixed Stop token for a short stream that already ends at RUN_DONE.
+    """Fixed token for a short stream: first runner.CODES error marker, else SHORT_RUN_DONE.
 
-    Prefer the first runner error marker whose value is in runner.CODES.
-    Otherwise return SHORT_RUN_DONE. Never echoes log text beyond the token.
+    Never echoes log text beyond the token. Carrier fail-fast raises only when
+    this returns a CODES token and the previous successful read matched.
     """
     for line in lines:
         if type(line) is not str:
