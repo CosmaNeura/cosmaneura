@@ -105,9 +105,12 @@ COMMAND_CLASSES = frozenset(
 def order_markers_by_key(lines):
     """Reorder Log Analytics rows into the runner's fixed KEY order.
 
-    Fail closed: every expected key exactly once, except ACCESS_COUNT which
-    must appear once per runner.ACCESS_LABELS name. Never drops or repairs a
-    line. Unknown, extra, missing, duplicate, or malformed lines raise Stop.
+    Exact-multiset test (also used as the finished_logs poll exit): length
+    MARKER_COUNT, exactly one of each single key, exactly nine ACCESS_COUNT
+    lines whose labels are the runner.ACCESS_LABELS set, and RUN_DONE=1.
+    ACCESS_COUNT lines are emitted in ACCESS_LABELS order (table/category
+    name). Never drops or repairs a line. Unknown, extra, missing, duplicate,
+    or malformed lines raise Stop.
     """
     require(
         type(lines) is list
@@ -117,11 +120,13 @@ def order_markers_by_key(lines):
     )
     singles: dict[str, str] = {}
     access: dict[str, str] = {}
+    access_count_rows = 0
     for line in lines:
         if "=" not in line:
             raise Stop("invalid_log_marker")
         key, value = line.split("=", 1)
         if key == "ACCESS_COUNT":
+            access_count_rows += 1
             label = value.split(",", 1)[0] if value else ""
             require(
                 label in runner.ACCESS_LABELS and label not in access,
@@ -133,6 +138,7 @@ def order_markers_by_key(lines):
             singles[key] = line
         else:
             raise Stop("invalid_log_marker")
+    require(access_count_rows == len(runner.ACCESS_LABELS), "invalid_access_marker")
     require(set(singles) == SINGLE_MARKER_KEYS, "invalid_log_marker")
     require(set(access) == set(runner.ACCESS_LABELS), "invalid_access_marker")
     require(singles["RUN_DONE"] == "RUN_DONE=1", "invalid_log_marker")
@@ -149,7 +155,7 @@ def order_markers_by_key(lines):
 
 
 def markers_keys_complete(lines):
-    """True when every expected marker key is present with RUN_DONE=1."""
+    """Poll exit: same exact-multiset test as order_markers_by_key / validate."""
     try:
         order_markers_by_key(lines)
     except Stop:
@@ -158,7 +164,7 @@ def markers_keys_complete(lines):
 
 
 def _has_production_marker_keys(lines):
-    """Distinguish production markers from staging rehearsal REHEARSAL_MARKER lines."""
+    """True when rows look like production markers (not staging REHEARSAL_MARKER)."""
     production = SINGLE_MARKER_KEYS - {"RUN_DONE"}
     for line in lines:
         if type(line) is not str or "=" not in line:
@@ -587,13 +593,16 @@ class Carrier:
         )
         # 900s (~15 min): LA delay is unmeasured; run 46269609905 exhausted the
         # prior 240s budget after Succeeded, and there is no free retry on the
-        # new SHA. Poll until the expected marker KEY set is present with
-        # RUN_DONE=1 (order ignored: equal TimeGenerated ties can shuffle).
+        # new SHA. Production poll exit uses the SAME exact-multiset test as
+        # order_markers_by_key (not lines[-1]==RUN_DONE), so equal
+        # TimeGenerated ties that shuffle RUN_DONE off the end still complete.
         # Each successful query replaces lines so late/split rows coalesce.
-        # Staging rehearsal lines use REHEARSAL_MARKER and still complete on
-        # the legacy 18-row RUN_DONE position check. Fail closed if still
+        # Staging rehearsal REHEARSAL_MARKER lines are not a production
+        # multiset; they keep the legacy 18-row RUN_DONE position check only
+        # when no production keys are present. Fail closed if still
         # short/extra at the deadline (parse_markers unchanged). #1021 retries
-        # stay inside this same budget.
+        # stay inside this same budget. Execution/replica filter above is
+        # unchanged.
         deadline = self.clock() + 900
         lines = []
         azure_failure = None
@@ -616,12 +625,14 @@ class Carrier:
                 "analytics_response",
             )
             lines = [row[0] for row in table["rows"]]
+            # Production: exact multiset only (shared with sort/validate).
             if markers_keys_complete(lines):
                 break
+            # Staging rehearsal only — never used for production markers.
             if (
-                len(lines) == MARKER_COUNT
+                not _has_production_marker_keys(lines)
+                and len(lines) == MARKER_COUNT
                 and lines[-1] == "RUN_DONE=1"
-                and not _has_production_marker_keys(lines)
             ):
                 break
             self.sleep(min(5, max(0, deadline - self.clock())))
