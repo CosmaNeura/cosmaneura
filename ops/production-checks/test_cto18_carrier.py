@@ -23,6 +23,11 @@ import probe_image
 import staging_rehearsal
 
 MASTER = contract.REVIEWED_SOURCE
+# sha256 of ops/production-checks/carrier.py lines 1-32 at
+# 4dc33a5efd16912a4e143496564942bef813e4be (G8 preflight pins line 32).
+CARRIER_HEADER_32_SHA256 = (
+    "e1f63bd0590f557a39cacf4eeb2557a9be6ee5a1dbf62e7287f1c027f5b432c8"
+)
 WORKFLOW = contract.REPO_ROOT / ".github/workflows/run_production_checks.yml"
 STAGING_ARGS = {
     "subscription": carrier.PRODUCTION.subscription,
@@ -50,6 +55,17 @@ def markers():
         "ACCESS_ROWS=9",
         "RUN_DONE=1",
     ]
+
+
+class CarrierHeaderPinTests(unittest.TestCase):
+    def test_carrier_first_32_lines_match_g8_preflight_pin(self):
+        """Lines 1-32 must stay byte-identical to 4dc33a5e for G8 line-32 pin."""
+        header = "".join(Path(carrier.__file__).read_text().splitlines(True)[:32])
+        self.assertEqual(contract.sha256(header.encode()), CARRIER_HEADER_32_SHA256)
+        self.assertEqual(
+            header.splitlines()[31],
+            'PRODUCTION_SUBSCRIPTION = "bab2a709-1fcb-4c87-a9fc-802f7477ec13"',
+        )
 
 
 class ProbeTests(unittest.TestCase):

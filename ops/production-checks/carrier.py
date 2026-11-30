@@ -9,10 +9,9 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlsplit
 
-import runner
 from admission import INCIDENT_CODES, RECEIPT_FILE, check_context, verify_checks_receipt
 from contract import (
     CHECKS_WORKFLOW,
@@ -38,7 +37,8 @@ TERMINAL = {"Succeeded", "Failed", "Stopped", "Degraded"}
 ACTIVE = {"Running", "Pending", "Processing", "Starting"}
 CONTAINERS = "properties.template.containers"
 # Fixed KEY order from bootstrap (RUNNER_SHA_OK) then runner.py emit order.
-# ACCESS_COUNT appears once per runner.ACCESS_LABELS name in that label order.
+# Nine ACCESS_COUNT slots match runner.ACCESS_LABELS (imported where used so
+# lines 1-32 stay byte-identical to 4dc33a5e for the G8 preflight pin).
 MARKER_KEY_ORDER = (
     "RUNNER_SHA_OK",
     "RUN_START",
@@ -47,7 +47,7 @@ MARKER_KEY_ORDER = (
     "PRECHECK_JSON",
     "PRECHECK_EXIT",
     "ACCESS_LOCK_TIMEOUT_MS",
-    *(("ACCESS_COUNT",) * len(runner.ACCESS_LABELS)),
+    *(("ACCESS_COUNT",) * 9),
     "ACCESS_ROWS",
     "RUN_DONE",
 )
@@ -112,12 +112,18 @@ def order_markers_by_key(lines):
     name). Never drops or repairs a line. Unknown, extra, missing, duplicate,
     or malformed lines raise Stop.
     """
+    # Local imports keep carrier.py lines 1-32 byte-identical to 4dc33a5e.
+    from typing import cast
+
+    import runner
+
     require(
         type(lines) is list
         and len(lines) == MARKER_COUNT
         and all(type(line) is str for line in lines),
         "incomplete_or_extra_log",
     )
+    require(len(runner.ACCESS_LABELS) == 9, "invalid_access_marker")
     typed_lines = cast(list[str], lines)
     singles: dict[str, str] = {}
     access: dict[str, str] = {}
@@ -167,6 +173,8 @@ def markers_keys_complete(lines):
 
 def _has_production_marker_keys(lines):
     """True when rows look like production markers (not staging REHEARSAL_MARKER)."""
+    from typing import cast
+
     production = SINGLE_MARKER_KEYS - {"RUN_DONE"}
     if type(lines) is not list:
         return False
