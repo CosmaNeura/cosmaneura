@@ -13,6 +13,7 @@ Transcript content is PHI: logs carry IDs and counts only.
 import json
 from textwrap import dedent
 
+from openai.types.chat import ChatCompletionMessageParam
 from typeid import TypeID
 
 from app import log
@@ -23,6 +24,7 @@ from app.environments import should_use_test_openai_fallback
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
 from app.services.rxnorm import normalize_drug_name
+from app.utils.untrusted_prompt import UNTRUSTED_DATA_RULE, fence, fence_nonce
 
 from activemodel.types import TypeIDType
 from app.models.ai_visit_transcript import AIVisitTranscript
@@ -55,16 +57,15 @@ def _local_extract(transcript_text: str) -> list[dict]:
     ]
 
 
-def build_extraction_prompt(transcript_text: str) -> str:
-    return dedent(f"""
+_EXTRACTION_INSTRUCTIONS = (
+    dedent("""
     You are reviewing the transcript of a clinical visit. Extract every
     medication, over-the-counter drug, and dietary supplement the patient
     says they are taking, explicitly stopped, or temporarily held, or that
     the provider tells them to take, stop or temporarily hold.
 
-    <TRANSCRIPT>
-    {transcript_text}
-    </TRANSCRIPT>
+    The transcript is in the user message, in the untrusted_transcript fence
+    under the heading "Visit transcript".
 
     Rules:
     - Include prescription drugs, OTC drugs, vitamins, minerals, herbs, and
@@ -80,27 +81,40 @@ def build_extraction_prompt(transcript_text: str) -> str:
     - Do not invent anything not stated in the transcript.
 
     Respond only in JSON with this schema:
-    {{
+    {
       "medications": [
-        {{
+        {
           "name": string,            // e.g. "metformin"
           "kind": "prescription" | "otc" | "supplement" | "unknown",
           "dosage": string | null,   // e.g. "500mg twice daily"
           "status": "active" | "stopped" | "held"
-        }}
+        }
       ]
-    }}
+    }
     """)
+    + "\n"
+    + UNTRUSTED_DATA_RULE
+)
+
+
+def build_extraction_messages(transcript_text: str) -> list[ChatCompletionMessageParam]:
+    nonce = fence_nonce(transcript_text)
+    return [
+        {"role": "system", "content": _EXTRACTION_INSTRUCTIONS},
+        {
+            "role": "user",
+            "content": "Visit transcript:\n" + fence(transcript_text, nonce),
+        },
+    ]
 
 
 def extract_from_text(transcript_text: str) -> list[dict]:
     if should_use_test_openai_fallback():
         return _local_extract(transcript_text)
 
-    prompt = build_extraction_prompt(transcript_text)
     response = openai.chat.completions.create(
         model=DEFAULT_MULTI_MODAL_MODEL,
-        messages=[{"role": "system", "content": prompt}],
+        messages=build_extraction_messages(transcript_text),
         response_format={"type": "json_object"},
         temperature=0,
         top_p=0.1,
