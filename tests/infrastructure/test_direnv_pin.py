@@ -44,7 +44,11 @@ def test_common_setup_verifies_pinned_direnv_after_mise() -> None:
 
 def test_verify_pinned_direnv_self_check_rejects_wrong_hash() -> None:
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/verify_pinned_direnv.sh"), "--assert-rejects-wrong-hash"],
+        [
+            "bash",
+            str(ROOT / "scripts/verify_pinned_direnv.sh"),
+            "--assert-rejects-wrong-hash",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -67,7 +71,9 @@ def test_verify_pinned_direnv_rejects_corrupt_installed_binary(
     monkeypatch.setenv("DIRENV_MAX_ATTEMPTS", "1")
     # Point curl at a non-resolving host so the repair path fails after the
     # local corrupt binary is rejected; we only need the loud checksum failure.
-    monkeypatch.setenv("PATH", f"{tmp_path / 'empty-bin'}:{Path('/usr/bin')}:{Path('/bin')}")
+    monkeypatch.setenv(
+        "PATH", f"{tmp_path / 'empty-bin'}:{Path('/usr/bin')}:{Path('/bin')}"
+    )
     (tmp_path / "empty-bin").mkdir()
 
     # Replace curl with a stub that writes another corrupt body so the retry
@@ -77,7 +83,7 @@ def test_verify_pinned_direnv_rejects_corrupt_installed_binary(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         'output=""\n'
-        'while [[ $# -gt 0 ]]; do\n'
+        "while [[ $# -gt 0 ]]; do\n"
         '  case "$1" in\n'
         '    --output|-o) output="$2"; shift 2 ;;\n'
         "    *) shift ;;\n"
