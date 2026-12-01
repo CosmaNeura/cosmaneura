@@ -6,6 +6,7 @@ from typing import Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import field_validator
 from typeid import TypeID
 from typeid.errors import TypeIDException
 
@@ -13,7 +14,13 @@ import app.commands.intake.chat
 import app.commands.intake.create
 from app.routes.dependencies.view_as import deny_view_as_browser_activity
 from app.routes.errors import EarlyResponseException
+from app.routes.utils.bounded_body import bounded_body_route
 from app.services.doctor_access import doctor_access_in_force
+from app.utils.intake_limits import (
+    MAX_INTAKE_DOCUMENT_BYTES,
+    MAX_INTAKE_REQUEST_BODY_BYTES,
+    within_serialized_limit,
+)
 
 from activemodel.session_manager import aglobal_session, get_session
 from app.models.ai_visit_transcript import PydanticBaseModel
@@ -31,6 +38,7 @@ chat_api_app = APIRouter(
         # They must not be usable from an active support view-as browser.
         Depends(deny_view_as_browser_activity),
     ],
+    route_class=bounded_body_route(MAX_INTAKE_REQUEST_BODY_BYTES),
 )
 
 
@@ -72,6 +80,15 @@ def process_intake(intake_id: str = Path(title="Intake ID")) -> Intake | JSONRes
 class ChatInput(PydanticBaseModel):
     answer: str
     expected_question: str | None = None
+
+    @field_validator("answer", "expected_question")
+    @classmethod
+    def check_serialized_size(cls, value: str | None) -> str | None:
+        if value is not None and not within_serialized_limit(value):
+            raise ValueError(
+                f"must serialize to at most {MAX_INTAKE_DOCUMENT_BYTES} bytes"
+            )
+        return value
 
 
 class ChatResponse(PydanticBaseModel):
