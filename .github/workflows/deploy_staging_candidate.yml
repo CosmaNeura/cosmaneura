@@ -240,6 +240,8 @@ jobs:
         with:
           version: 2025.3.6
           cache: "false"
+      - name: Verify pinned direnv checksum
+        run: bash "${GITHUB_WORKSPACE}/scripts/verify_pinned_direnv.sh"
       - name: Load exact candidate test environment
         uses: iloveitaly/github-action-direnv-load-and-mask@9f4661e90b5d5fefb96463379587f82b4ca0520a # master 2026-08-21
         with:
@@ -361,6 +363,8 @@ jobs:
         with:
           version: 2025.3.6
           cache: "false"
+      - name: Verify pinned direnv checksum
+        run: bash "${GITHUB_WORKSPACE}/scripts/verify_pinned_direnv.sh"
       - name: Load exact candidate test environment
         uses: iloveitaly/github-action-direnv-load-and-mask@9f4661e90b5d5fefb96463379587f82b4ca0520a # master 2026-08-21
         with:
@@ -445,6 +449,8 @@ jobs:
         with:
           version: 2025.3.6
           cache: "false"
+      - name: Verify pinned direnv checksum
+        run: bash "${GITHUB_WORKSPACE}/scripts/verify_pinned_direnv.sh"
       - name: Load exact candidate test environment
         uses: iloveitaly/github-action-direnv-load-and-mask@9f4661e90b5d5fefb96463379587f82b4ca0520a # master 2026-08-21
         with:
