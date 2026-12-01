@@ -28,6 +28,7 @@ from app.configuration.azure import (
 from app.configuration.openai import DEFAULT_MULTI_MODAL_MODEL, openai
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
+from app.utils.untrusted_prompt import UNTRUSTED_DATA_RULE, fence, fence_nonce
 
 from activemodel.types import TypeIDType
 from app.models.ai_visit_transcript import AIVisitTranscript, TranscriptEntry
@@ -327,26 +328,31 @@ def label_speakers(entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
 
 
 def identify_doctor_from_transcript(transcript: str) -> str | None:
-    prompt = dedent(f"""
+    instructions = (
+        dedent("""
         I'm going to give you a transcript from a clinical encounter between a
         patient and a doctor. The transcript will have two speakers in it labeled A
         and B. One is the doctor and one is the patient. I want you to tell me which
-        one you think the doctor is.
-
-        <transcript>
-        {transcript}
-        </transcript>
+        one you think the doctor is. The transcript is in the user message, in the
+        untrusted_transcript fence under the heading "Encounter transcript".
 
         Take your time and think step by step. Which speaker label do you think
         corresponds with the doctor? What evidence do you have to support this
         theory? What are some quotes from the transcript that back up your decision?
     """)
+        + "\n"
+        + UNTRUSTED_DATA_RULE
+    )
 
     response = openai.chat.completions.create(
         model=DEFAULT_MULTI_MODAL_MODEL,
         messages=[
-            {"role": "system", "content": "You are an assistant."},
-            {"role": "user", "content": prompt},
+            {"role": "system", "content": instructions},
+            {
+                "role": "user",
+                "content": "Encounter transcript:\n"
+                + fence(transcript, fence_nonce(transcript)),
+            },
         ],
     )
 
@@ -362,29 +368,33 @@ def extract_doctor_classification(reasoning: str | None) -> str | None:
     # TODO Use structured outputs instead of json mode. This allows for definition of
     # response schema with pydantic and better refusal handling.
     # https://platform.openai.com/docs/guides/structured-outputs
-    prompt = dedent(f"""
+    instructions = (
+        dedent("""
         I'm going to give you the output of another LLM. The LLM was given a
         transcript of a clinical encounter between a patient and a doctor with
         the speakers labeled as A and B. The LLM was asked to identify
-        which speaker (A or B) was the doctor. Here is its reasoning:
+        which speaker (A or B) was the doctor. Its reasoning is in the user
+        message, in the untrusted_transcript fence under the heading "Reasoning".
 
-        <reasoning>
-        {reasoning}
-        </reasoning>
-
-        Your job is to extract the LLM's classification from the reasoning above.
+        Your job is to extract the LLM's classification from that reasoning.
         Respond only in JSON format with the following schema:
 
-        {{
+        {
           doctor: "A" | "B"
-        }}
+        }
     """)
+        + "\n"
+        + UNTRUSTED_DATA_RULE
+    )
 
     response = openai.chat.completions.create(
         model=DEFAULT_MULTI_MODAL_MODEL,
         messages=[
-            {"role": "system", "content": "You are an assistant."},
-            {"role": "user", "content": prompt},
+            {"role": "system", "content": instructions},
+            {
+                "role": "user",
+                "content": "Reasoning:\n" + fence(reasoning, fence_nonce(reasoning)),
+            },
         ],
         response_format={"type": "json_object"},
     )
