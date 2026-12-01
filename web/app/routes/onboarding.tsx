@@ -1131,7 +1131,10 @@ export function BiographyStep({
   onSkip: () => void
 }) {
   const formSchema = z.object({
-    biography: z.string().min(1, "Biography is required"),
+    biography: z
+      .string()
+      .min(1, "Biography is required")
+      .max(4000, "Biography must be 4000 characters or fewer"),
   })
 
   const form = useForm({
@@ -1176,6 +1179,7 @@ export function BiographyStep({
                   <textarea
                     className="w-full rounded-md border p-2"
                     rows={5}
+                    maxLength={4000}
                     placeholder="I provide comprehensive dermatologic care for patients of all ages, focusing on medical, surgical, and cosmetic dermatology..."
                     {...field}
                   />
