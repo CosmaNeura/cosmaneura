@@ -20,7 +20,13 @@ runs:
     - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4
       with:
         version: 2025.3.6
+        # Cache key includes .tool-versions via the action's default hashing.
         cache: ${{ inputs.enable_cache }}
+    # mise installs direnv without a checksum. Verify the official v2.37.1
+    # digest (and replace on mismatch with retries) before any step runs it.
+    - name: Verify pinned direnv checksum
+      shell: bash
+      run: bash "${GITHUB_WORKSPACE}/scripts/verify_pinned_direnv.sh"
     # Inlined apt install to avoid `iloveitaly/actions-use-apt-tools` (Node 20
     # via actions/cache@v4). Caching /var/cache/apt/archives is skipped: the
     # dir's root-owned `partial/` subdir made cache@v5 emit a tar-exit-2
