@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import json
+import re
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -18,11 +19,24 @@ FUNCTIONS = {
     "_subjective_instruction",
     "_ordered_instructions",
     "_instruction_block",
+    "_transcript_text",
+    "_fill_slots",
+    "_note_instructions",
+    "_note_inputs",
     "build_structured_prompt",
+    "build_structured_messages",
+    "_action_item_instructions",
     "build_action_item_prompt",
+    "build_action_item_messages",
     "extract_action_items",
+    "_note_from_model_output",
     "generate_clinical_note",
 }
+NONCE = re.compile(r'nonce="[0-9a-f]{32}"')
+
+
+def normalized_nonces(prompt: str) -> str:
+    return NONCE.sub('nonce="synthetic-nonce"', prompt)
 
 
 class Customization(SimpleNamespace):
@@ -55,6 +69,7 @@ def load_prompt_functions():
         "DoctorNoteSchema": SimpleNamespace,
         "DoctorNoteExample": SimpleNamespace,
         "Doctor": SimpleNamespace,
+        "ChatCompletionMessageParam": dict,
         "DEFAULT_MULTI_MODAL_MODEL": "synthetic-fixed-model",
         "log": SimpleNamespace(debug=lambda *args, **kwargs: None),
     }
@@ -88,6 +103,11 @@ def load_prompt_functions():
         namespace,
     )
     namespace["terminology_terms"] = lambda doctor: namespace["Terms"](*doctor.terms)
+    fence_path = ROOT / "app/utils/untrusted_prompt.py"
+    exec(  # noqa: S102 - only a fixed stdlib-only repository module
+        compile(fence_path.read_text(), str(fence_path), "exec"),
+        namespace,
+    )
     tree = ast.parse((ROOT / "app/jobs/summarize.py").read_text())
     nodes: list[ast.stmt] = [
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in FUNCTIONS
@@ -177,7 +197,8 @@ def test_default_soap_reuses_manual_starting_point_guidance_in_actual_prompt():
     assert "<example_note>" not in prompt
 
 
-# Captured from the accepted185 actual indexed builder before this repair.
+# Captured from the actual indexed builder once its transcript and action items
+# moved into nonce fences; the random nonce is normalized before hashing.
 # Synthetic prompt fixtures only; no live capture, caller or model evidence.
 INDEXED_BASELINE = {
     "doctor": (
@@ -185,28 +206,28 @@ INDEXED_BASELINE = {
         None,
         False,
         False,
-        "7018ea155861ccae4e3ee8e0c3db3e19dc6c6647235f94efa6e5d43b989a2fdd",
+        "5593d3e43cf7020d9bbef05455f18c2e350ae43c16a193fabbe978b93ad5a4c5",
     ),
     "therapist": (
         ("therapist", "client"),
         "Synthetic clinician biography.",
         True,
         False,
-        "dfee8933079d9a44ddf0522eb81a9cd62e210fe95fa370f9b1517e12d0bb4145",
+        "2ece1be2f13b171c608cf550f534bacaa6eba2f87cb90bee9a135c2f221ff65c",
     ),
     "counselor": (
         ("counselor", "client"),
         "",
         False,
         True,
-        "a1c341878bee1f83d2daa5d60ca7d01b34f44b18ccc7dcf0e676ed6fb65349dd",
+        "8a3312954dd6efd6c3bad7cb97c55736ebe35916c26ea8edfc168a76305b3ab0",
     ),
     "nutritionist": (
         ("nutritionist", "client"),
         "Synthetic clinician biography.",
         True,
         True,
-        "2b870ccaad4840b4d4e9ec980bbb52c61d331e1d52d1941ed1fb5c10cb277dbd",
+        "cac94d087d8785a7f6db55a87ddc75cf1bc1295ab792ccfc60e5696269c5360e",
     ),
 }
 
@@ -246,7 +267,8 @@ def test_existing_indexed_capture_prompt_bytes_are_unchanged(
     prompt = ns["build_structured_prompt"](
         t, e, s, c, action_items="", doctor=d, source_indexes=True
     )
-    assert hashlib.sha256(prompt.encode()).hexdigest() == expected
+    assert len(set(NONCE.findall(prompt))) == 1
+    assert hashlib.sha256(normalized_nonces(prompt).encode()).hexdigest() == expected
     assert "Legacy recorded-note source fidelity" not in prompt
     assert "Plan section bullets MUST include the reason" not in prompt
 
@@ -284,9 +306,12 @@ def test_actual_legacy_sdk_prompt_keeps_complete_source_and_only_stated_reasons(
     result = ns["generate_clinical_note"](t, e, s, c)
     assert result == {"Plan": text, "Signature": "Not mentioned in transcript"}
     assert len(calls) == 2
-    action = calls[0]["messages"][0]["content"]
-    note = calls[1]["messages"][0]["content"]
-    assert text in action and text in note
+    assert [m["role"] for m in calls[0]["messages"]] == ["system", "user"]
+    assert [m["role"] for m in calls[1]["messages"]] == ["system", "user"]
+    action, action_data = (m["content"] for m in calls[0]["messages"])
+    note, note_data = (m["content"] for m in calls[1]["messages"])
+    assert text not in action and text not in note
+    assert text in action_data and text in note_data
     assert "only when the transcript explicitly states that reason" in note
     assert "leave the purpose unstated" in note
     assert "infer it from the clinical context" not in note
@@ -305,9 +330,6 @@ def test_actual_legacy_sdk_prompt_keeps_complete_source_and_only_stated_reasons(
     assert calls[1]["model"] == "synthetic-fixed-model"
     assert calls[1]["response_format"] == {"type": "json_object"}
     assert calls[1]["temperature"] == 0 and calls[1]["top_p"] == 0.1
-    assert (
-        len(calls[1]["messages"]) == 1 and calls[1]["messages"][0]["role"] == "system"
-    )
 
 
 @pytest.mark.parametrize(

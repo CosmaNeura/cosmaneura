@@ -1,6 +1,7 @@
 """Synthetic acoustic metadata; real local persistence and no provider/model calls."""
 
 import json
+import re
 from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4, uuid5
@@ -39,6 +40,10 @@ from tests.authority_kernel.scribe_configured_capture_test import reviewed_docum
 from tests.authority_kernel.scribe_gateway_receiver_test import scope
 
 __all__ = ["admission_case", "capture_engine"]
+
+
+def _without_fence_nonce(prompt: str) -> str:
+    return re.sub(r'nonce="[0-9a-f]{32}"', 'nonce="synthetic-nonce"', prompt)
 
 
 def two_voices(raw):
@@ -309,9 +314,9 @@ async def test_capture_metadata_persists_but_does_not_change_prompts_or_note_cal
             doctor=f.case.doctor,
             source_indexes=indexed,
         )
-        assert summarize.build_structured_prompt(
-            stored, **args
-        ) == summarize.build_structured_prompt(old, **args)
+        assert _without_fence_nonce(
+            summarize.build_structured_prompt(stored, **args)
+        ) == _without_fence_nonce(summarize.build_structured_prompt(old, **args))
     assert all(
         str(e.source_speaker_id) not in f.model.calls[0][0]
         for e in stored.transcript_data

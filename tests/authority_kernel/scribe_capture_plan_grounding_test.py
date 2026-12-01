@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -483,12 +484,16 @@ def test_default_builder_bytes_preserved_and_indexing_preserves_speaker_labels()
         assert f"Unknown: [source {index}] {text}" in indexed
         indexed = indexed.replace(f"[source {index}] ", "")
     assert "Legacy recorded-note source fidelity:" not in indexed
-    # Captured by executing the unchanged c48b940 builder against these exact
-    # synthetic inputs. Remove only the source markers above; the original
-    # golden still binds every remaining indexed-capture byte.
+    # Captured from the builder once transcript and action items moved into
+    # nonce fences, against these exact synthetic inputs. Remove only the source
+    # markers above and the random nonce; the golden still binds every
+    # remaining indexed-capture byte.
+    nonce = re.compile(r'nonce="[0-9a-f]{32}"')
+    assert len(set(nonce.findall(indexed))) == 1
+    indexed = nonce.sub('nonce="synthetic-nonce"', indexed)
     assert (
         hashlib.sha256(indexed.encode()).hexdigest()
-        == "3867749b0eb78ec61889f10c43a09fc7a046a4283084283fa20596b0962c5557"
+        == "213734e2f8bea610d7229f0987b0192c9de7a4e611c398984960ccd6b61c5b73"
     )
 
 

@@ -150,10 +150,13 @@ def test_generate_clinical_note_forwards_customization():
 
     def fake_build(t, e, s, customization=None):
         captured["customization"] = customization
-        return "PROMPT"
+        return [
+            {"role": "system", "content": "PROMPT"},
+            {"role": "user", "content": "DATA"},
+        ]
 
     with (
-        patch.object(summarize, "build_structured_prompt", side_effect=fake_build),
+        patch.object(summarize, "build_structured_messages", side_effect=fake_build),
         patch.object(summarize.openai.chat.completions, "create") as create,
     ):
         create.return_value.choices = [
