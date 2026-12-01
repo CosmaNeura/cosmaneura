@@ -8,6 +8,7 @@ import {
 } from "~/utils/environment"
 
 import * as Sentry from "@sentry/react"
+import { isPublicIntakeLocation } from "./posthog"
 import {
   scrubSentryBreadcrumb,
   scrubSentryErrorEvent,
@@ -27,7 +28,15 @@ function SentryFallback() {
   )
 }
 
-if (isProduction()) {
+// Patient links on the public intake host carry bearer credentials in the
+// URL, and history instrumentation records them before the page strips them.
+if (
+  isProduction() &&
+  !isPublicIntakeLocation(
+    window.location,
+    requireEnv("VITE_INTAKE_CHAT_DOMAIN"),
+  )
+) {
   // TODO fix up react router when rr7 is supported https://docs.sentry.io/platforms/javascript/guides/react/features/react-router/
   Sentry.init({
     dsn: requireEnv("VITE_SENTRY_DSN"),
