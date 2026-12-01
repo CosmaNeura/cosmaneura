@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -1356,3 +1357,109 @@ def test_recall_secret_shape_is_checked_without_value_disclosure() -> None:
     assert 'base64.b64encode(decoded).decode("ascii") != payload' in live_guard
     assert 'os.environ.get(ENV_NAME, "")' in live_guard
     assert "whsec_c3RhdGljLXRlc3Qta2V5IQ==" in static_plan
+
+
+DEFERRED_RECALL_SUMMARY = (
+    "Recall callback NOT verified; Recall off in production; deferred by John"
+)
+
+
+def _release_verified_candidate_workflow() -> str:
+    return _read(".github/workflows/release_verified_candidate.yml")
+
+
+def _recall_callback_gate_step() -> str:
+    gate = _workflow_job(_release_verified_candidate_workflow(), "gate")
+    marker = "      - name: Require operator attestation for Recall callback\n"
+    start = gate.index(marker)
+    end = gate.index("\n      - name:", start + len(marker))
+    return gate[start:end]
+
+
+def _recall_callback_gate_script() -> str:
+    step = _recall_callback_gate_step()
+    run_marker = "        run: |\n"
+    return textwrap.dedent(step[step.index(run_marker) + len(run_marker) :])
+
+
+def _run_recall_callback_gate(
+    tmp_path: Path,
+    *,
+    verified: str,
+    deferred: str,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    summary = tmp_path / "summary.md"
+    summary.write_text("")
+    result = subprocess.run(
+        ["bash", "-c", _recall_callback_gate_script()],
+        env={
+            "PATH": os.environ["PATH"],
+            "PROVIDER_CALLBACK_VERIFIED": verified,
+            "RECALL_CALLBACK_DEFERRED": deferred,
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return result, summary
+
+
+def test_release_recall_gate_declares_xor_deferral_input_via_env() -> None:
+    workflow = _release_verified_candidate_workflow()
+    step = _recall_callback_gate_step()
+
+    assert "recall_callback_deferred_recall_off:" in workflow
+    assert 'description: "Defer Recall callback; Recall stays off in production"' in (
+        workflow
+    )
+    assert (
+        "PROVIDER_CALLBACK_VERIFIED: ${{ inputs.provider_signed_recall_callback_verified }}"
+        in step
+    )
+    assert (
+        "RECALL_CALLBACK_DEFERRED: ${{ inputs.recall_callback_deferred_recall_off }}"
+        in step
+    )
+    for run_source in _workflow_run_sources(step):
+        assert re.search(r"\$\{\{\s*(?:github\.event\.)?inputs\.", run_source) is None
+
+
+@pytest.mark.parametrize(
+    ("verified", "deferred", "expected_status", "expect_summary", "error_fragment"),
+    [
+        ("true", "false", 0, False, None),
+        ("false", "true", 0, True, None),
+        ("true", "true", 1, False, "both are true"),
+        ("false", "false", 1, False, "neither is true"),
+    ],
+)
+def test_release_recall_gate_accepts_exactly_one_of_verified_or_deferred(
+    tmp_path: Path,
+    verified: str,
+    deferred: str,
+    expected_status: int,
+    expect_summary: bool,
+    error_fragment: str | None,
+) -> None:
+    result, summary = _run_recall_callback_gate(
+        tmp_path,
+        verified=verified,
+        deferred=deferred,
+    )
+
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    if expect_summary:
+        assert summary.read_text() == DEFERRED_RECALL_SUMMARY + "\n"
+    else:
+        assert summary.read_text() == ""
+    if error_fragment is None:
+        assert "::error::" not in result.stdout + result.stderr
+    else:
+        combined = result.stdout + result.stderr
+        assert "::error::" in combined
+        assert error_fragment in combined
+        assert (
+            "exactly one of provider_signed_recall_callback_verified or "
+            "recall_callback_deferred_recall_off" in combined
+        )

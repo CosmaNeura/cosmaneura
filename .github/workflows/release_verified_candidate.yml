@@ -28,6 +28,11 @@ on:
         description: "Operator attestation: signed Recall callback"
         required: true
         default: false
+      recall_callback_deferred_recall_off:
+        type: boolean
+        description: "Defer Recall callback; Recall stays off in production"
+        required: true
+        default: false
 concurrency:
   group: Build & Publish-${{ github.ref }}
   cancel-in-progress: false
@@ -80,10 +85,18 @@ jobs:
       - name: Require operator attestation for Recall callback
         env:
           PROVIDER_CALLBACK_VERIFIED: ${{ inputs.provider_signed_recall_callback_verified }}
+          RECALL_CALLBACK_DEFERRED: ${{ inputs.recall_callback_deferred_recall_off }}
         run: |
-          if [[ "$PROVIDER_CALLBACK_VERIFIED" != "true" ]]; then
-            echo "Operator attestation required: provider-signed synthetic Recall callback." >&2
+          if [[ "$PROVIDER_CALLBACK_VERIFIED" == "true" && "$RECALL_CALLBACK_DEFERRED" == "true" ]]; then
+            echo "::error::Recall gate requires exactly one of provider_signed_recall_callback_verified or recall_callback_deferred_recall_off (both are true)." >&2
             exit 1
+          fi
+          if [[ "$PROVIDER_CALLBACK_VERIFIED" != "true" && "$RECALL_CALLBACK_DEFERRED" != "true" ]]; then
+            echo "::error::Recall gate requires exactly one of provider_signed_recall_callback_verified or recall_callback_deferred_recall_off (neither is true)." >&2
+            exit 1
+          fi
+          if [[ "$RECALL_CALLBACK_DEFERRED" == "true" ]]; then
+            echo "Recall callback NOT verified; Recall off in production; deferred by John" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Verify successful applicable Terraform Apply
         env:
