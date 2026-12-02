@@ -3,8 +3,6 @@
 name: Dry-run release containerd
 on:
   pull_request:
-    branches:
-      - grok/release-containerd-flip
     paths:
       - .github/workflows/dryrun_release_containerd.yml
 permissions:
@@ -15,6 +13,8 @@ concurrency:
 jobs:
   happy-path:
     name: Synthetic pull and publish path under containerd
+    # pull_request.branches filters the base ref; restrict to this head instead.
+    if: github.head_ref == 'grok/release-containerd-flip'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -147,6 +147,7 @@ jobs:
 
   forced-admission-failure:
     name: Forced admission failure blocks deploy
+    if: github.head_ref == 'grok/release-containerd-flip'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -175,6 +176,7 @@ jobs:
 
   forced-digest-mismatch:
     name: Forced digest mismatch blocks deploy
+    if: github.head_ref == 'grok/release-containerd-flip'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
