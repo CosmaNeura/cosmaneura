@@ -92,9 +92,23 @@ jobs:
           docker rmi localhost:5000/cosmaneura/running:deep
           ref="localhost:5000/cosmaneura/running:deep"
           # Diagnose pull+labels, then call ops.py:60-68 (image_source_revision).
+          # docker pull --quiet may still write the ref to stdout; write the
+          # revision to a file so shell capture is not polluted (Release uses
+          # --output files the same way and does not parse pull stdout).
           docker pull "$ref"
           docker image inspect "$ref" --format '{{json .Config.Labels}}{{"\n"}}Id={{.Id}}'
-          rev="$(PYTHONPATH=scripts python3 -c 'from release_verified_candidate_ops import image_source_revision; print(image_source_revision("'"$ref"'"))')"
+          printf '%s\n' \
+            'import sys' \
+            'from pathlib import Path' \
+            'from release_verified_candidate_ops import image_source_revision' \
+            'ref, expected, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])' \
+            'rev = image_source_revision(ref)' \
+            'out.write_text(rev + "\n")' \
+            'raise SystemExit(0 if rev == expected else 1)' \
+            >"$RUNNER_TEMP/call_image_source_revision.py"
+          PYTHONPATH=scripts python3 "$RUNNER_TEMP/call_image_source_revision.py" \
+            "$ref" "$running_sha" "$RUNNER_TEMP/running_revision.txt"
+          rev="$(tr -d '[:space:]' <"$RUNNER_TEMP/running_revision.txt")"
           test "$rev" = "$running_sha"
           echo "ASSERT_running_revision_label=pass rev=$rev" >> "$GITHUB_STEP_SUMMARY"
 
