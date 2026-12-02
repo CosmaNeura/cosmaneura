@@ -93,6 +93,20 @@ def test_staging_and_workflow_gates():
     assert not ONE_TIME.exists()
     names = [s.get("name") for s in publish["steps"]]
     assert names.index("Admit code-derived schema heads before publish") < names.index("Record current production digests and revisions before publish") < names.index("Publish scanned image with equivalent Core admission checks")
+    assert names.index("Export scanned image archive for publish admission") < names.index(
+        "Enable containerd image store before deep production pulls"
+    ) < names.index("Admit code-derived schema heads before publish")
+    positions = [
+        raw.index(token)
+        for token in (
+            "Export scanned image archive for publish admission",
+            'containerd-snapshotter":true',
+            "sudo systemctl restart docker",
+            "uses: docker/login-action@",
+            "Admit code-derived schema heads before publish",
+        )
+    ]
+    assert positions == sorted(set(positions))
 def test_h10_artifacts_outside_checkout_keep_context_clean(tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     checkout.mkdir()

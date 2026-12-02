@@ -202,6 +202,15 @@ jobs:
           docker image save --output "$archive" "cosmaneura:${CANDIDATE_SHA}"
           sha256sum "$archive" | awk '{print $1}' > \
             "$RUNNER_TEMP/release-artifacts/scanned-production-image.sha256"
+      - name: Enable containerd image store before deep production pulls
+        run: |
+          # Classic overlay2 refuses images deeper than ~125 layers ("max depth
+          # exceeded"). Switch the hosted daemon to the containerd image store
+          # before admit-schema pulls the running production image. The scanned
+          # candidate was already exported to tar and is re-loaded after the flip.
+          printf '%s\n' '{"features":{"containerd-snapshotter":true}}' \
+            | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
       - name: Remove resolved production frontend configuration
         if: always()
         env:
