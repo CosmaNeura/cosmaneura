@@ -90,9 +90,11 @@ jobs:
           docker build -t localhost:5000/cosmaneura/running:deep "$work"
           docker push localhost:5000/cosmaneura/running:deep
           docker rmi localhost:5000/cosmaneura/running:deep
-          # Call ops.py:60-68 (image_source_revision) against the local ref.
-          rev="$(PYTHONPATH=scripts python3 -c \
-            'from release_verified_candidate_ops import image_source_revision; print(image_source_revision("localhost:5000/cosmaneura/running:deep"))')"
+          ref="localhost:5000/cosmaneura/running:deep"
+          # Diagnose pull+labels, then call ops.py:60-68 (image_source_revision).
+          docker pull "$ref"
+          docker image inspect "$ref" --format '{{json .Config.Labels}}{{"\n"}}Id={{.Id}}'
+          rev="$(PYTHONPATH=scripts python3 -c 'from release_verified_candidate_ops import image_source_revision; print(image_source_revision("'"$ref"'"))')"
           test "$rev" = "$running_sha"
           echo "ASSERT_running_revision_label=pass rev=$rev" >> "$GITHUB_STEP_SUMMARY"
 
