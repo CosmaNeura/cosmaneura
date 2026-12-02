@@ -1,3 +1,10 @@
+[variables]
+NIXPACKS_UV_VERSION = "0.13.4"
+
 [phases.setup]
 # poppler-utils provides pdftoppm and pdfinfo, required by pdf2image
 aptPkgs = ["poppler-utils"]
+cmds = ["apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade apt libapt-pkg6.0t64 gpgv libbrotli1 libssl3t64 openssl sudo git && rm -rf /var/lib/apt/lists/*"]
+
+[phases.install]
+cmds = ["python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install uv==$NIXPACKS_UV_VERSION && uv sync --no-dev --frozen", "apt-get update && SUDO_FORCE_REMOVE=yes DEBIAN_FRONTEND=noninteractive apt-get purge -y sudo git && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*"]
