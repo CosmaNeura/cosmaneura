@@ -229,6 +229,69 @@ def test_lifespan_preserves_core_and_stops_child(monkeypatch):
     assert events == ["core-start", "child-start", "child-term", "core-stop"]
 
 
+def test_lifespan_serves_core_when_child_never_becomes_ready(monkeypatch):
+    """Uvicorn binds only after lifespan yields; child health must not block Core."""
+
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    class Process:
+        def poll(self):
+            return None
+
+        def send_signal(self, _):
+            return None
+
+        def wait(self, **kwargs):
+            return 0
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        bundle.asyncio,
+        "create_subprocess_exec",
+        lambda *_args, **_kwargs: pytest.fail("uvloop transport must not spawn"),
+    )
+    monkeypatch.setattr(bundle.subprocess, "Popen", lambda *_a, **_k: Process())
+    monkeypatch.setattr(
+        bundle.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+            **{key: value for key, value in kwargs.items() if key != "transport"},
+        ),
+    )
+    for key, value in environment().items():
+        monkeypatch.setenv(key, value)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        response = client.get("/healthcheck")
+        scribe = client.get("/provider/v1/catalog")
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert scribe.status_code == 503
+
+
+def test_lifespan_serves_core_when_child_spawn_raises(monkeypatch):
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    def boom(*_args, **_kwargs):
+        raise FileNotFoundError("synthetic-missing-scribe-runtime")
+
+    monkeypatch.setattr(bundle.subprocess, "Popen", boom)
+    for key, value in environment().items():
+        monkeypatch.setenv(key, value)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        assert client.get("/healthcheck").status_code == 200
+        assert client.get("/provider/v1/catalog").status_code == 503
+
+
 @pytest.mark.asyncio
 async def test_stop_api_child_kills_and_reaps_after_bounded_term_timeout():
     events = []

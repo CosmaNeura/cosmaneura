@@ -7,7 +7,7 @@ import os
 import signal
 import subprocess
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import httpx
@@ -125,16 +125,26 @@ class CoreBundleGateway:
                 # used by the existing captured workers, independent of loop.
                 # Capture the child before a cancellation point can orphan it;
                 # all process waits remain outside the event-loop thread.
-                process = subprocess.Popen(  # noqa: ASYNC220
-                    [PYTHON, CHILD_SCRIPT, "api"],
-                    env=child_environment("api"),
-                    cwd="/opt/scribe",
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    user=10001,
-                    group=10001,
-                )
+                #
+                # Uvicorn runs lifespan before bind_socket. Waiting here for the
+                # Scribe child therefore leaves :80 closed (started=false) while
+                # Core /healthcheck could already serve. Spawn best-effort, yield
+                # immediately, and attach the child client only after health;
+                # scribe routes already return 503 until then.
+                process: subprocess.Popen[bytes] | None
+                try:
+                    process = subprocess.Popen(  # noqa: ASYNC220
+                        [PYTHON, CHILD_SCRIPT, "api"],
+                        env=child_environment("api"),
+                        cwd="/opt/scribe",
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        user=10001,
+                        group=10001,
+                    )
+                except OSError:
+                    process = None
                 self.process = process
                 try:
                     async with httpx.AsyncClient(
@@ -146,30 +156,36 @@ class CoreBundleGateway:
                             max_connections=4, max_keepalive_connections=2
                         ),
                     ) as client:
-                        for _attempt in range(100):
-                            if process.poll() is not None:
-                                raise BundleUnavailable(
-                                    "scribe_core_bundle_startup_unavailable"
-                                )
-                            try:
-                                response = await client.get(
-                                    "/__core_bundle_health", timeout=0.2
-                                )
-                                if response.status_code == 204:
-                                    break
-                            except httpx.HTTPError:
-                                pass
-                            await asyncio.sleep(0.1)
-                        else:
-                            raise BundleUnavailable(
-                                "scribe_core_bundle_startup_unavailable"
-                            )
-                        self.client = client
-                        yield
+
+                        async def bring_up() -> None:
+                            if process is None:
+                                return
+                            while True:
+                                if process.poll() is not None:
+                                    return
+                                try:
+                                    response = await client.get(
+                                        "/__core_bundle_health", timeout=0.2
+                                    )
+                                    if response.status_code == 204:
+                                        self.client = client
+                                        return
+                                except httpx.HTTPError:
+                                    pass
+                                await asyncio.sleep(0.1)
+
+                        ready = asyncio.create_task(bring_up())
+                        try:
+                            yield
+                        finally:
+                            ready.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await ready
                 finally:
                     self.client = None
                     self.process = None
-                    await stop_child(process)
+                    if process is not None:
+                        await stop_child(process)
 
         self.lifecycle = FastAPI(
             lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
