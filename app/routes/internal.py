@@ -165,7 +165,7 @@ from app.models.engagement_role import EngagementRole
 from app.models.intake.intake import ExternalIntakeData, Intake, IntakeSchemaQuestion
 from app.models.lab_panel import LabPanel, LabPanelSource, LabPanelStatus
 from app.models.lab_range_set import LabRangeSet
-from app.models.lab_result import LabResult
+from app.models.lab_result import MAX_RESULTS_PER_PANEL, LabResult
 from app.models.note_type_customization import (
     NoteTypeCustomization,
     PlanOrdering,
@@ -218,6 +218,7 @@ from .session_prep_review import (
     prior_notes_for_session_prep,
     session_prep_review_api,
 )
+from .utils.bounded_body import BoundedBodyRoute
 from .view_as import view_as_api_app
 
 # extract into variable for test import to easily override dependencies
@@ -4052,20 +4053,17 @@ def lab_panel_list(
 
 class ManualLabResult(BaseModel, extra="forbid"):
     name: str = Field(min_length=1, max_length=200)
-    value: float
+    value: float = Field(allow_inf_nan=False)
     unit: str | None = Field(default=None, max_length=40)
 
 
 class CreateLabPanel(BaseModel, extra="forbid"):
     collected_on: str | None = None
-    results: list[ManualLabResult] = Field(min_length=1)
+    results: list[ManualLabResult] = Field(
+        min_length=1, max_length=MAX_RESULTS_PER_PANEL
+    )
 
 
-@internal_api_app.post(
-    "/patients/{patient_id}/lab-panels",
-    name="lab_panel_create",
-    dependencies=[Depends(_require_reference_labs)],
-)
 def lab_panel_create(
     request: Request, patient_id: Annotated[str, Path()], data: CreateLabPanel
 ) -> LabPanelData:
@@ -4106,6 +4104,16 @@ def lab_panel_create(
         )
 
     return _lab_panel_data(panel, results)
+
+
+internal_api_app.add_api_route(
+    "/patients/{patient_id}/lab-panels",
+    lab_panel_create,
+    methods=["POST"],
+    name="lab_panel_create",
+    dependencies=[Depends(_require_reference_labs)],
+    route_class_override=BoundedBodyRoute,
+)
 
 
 @internal_api_app.post(

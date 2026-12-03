@@ -4702,6 +4702,7 @@
               "$ref": "#/components/schemas/ManualLabResult"
             },
             "type": "array",
+            "maxItems": 100,
             "minItems": 1,
             "title": "Results"
           }
