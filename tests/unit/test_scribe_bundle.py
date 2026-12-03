@@ -167,8 +167,23 @@ async def test_connection_cannot_remove_authority_headers():
     assert response.status_code == 400
 
 
+def _capture_bundle_logs(monkeypatch):
+    events = []
+
+    class Capture:
+        def warning(self, event, **kwargs):
+            events.append((event, kwargs))
+
+        def info(self, event, **kwargs):
+            events.append((event, kwargs))
+
+    monkeypatch.setattr(bundle, "log", Capture())
+    return events
+
+
 def test_lifespan_preserves_core_and_stops_child(monkeypatch):
     events = []
+    logged = _capture_bundle_logs(monkeypatch)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -224,9 +239,194 @@ def test_lifespan_preserves_core_and_stops_child(monkeypatch):
     )
     for key, value in environment().items():
         monkeypatch.setenv(key, value)
-    with TestClient(bundle.CoreBundleGateway(core)):
-        pass
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        assert client.get("/healthcheck").status_code == 404
     assert events == ["core-start", "child-start", "child-term", "core-stop"]
+    assert ("scribe_core_bundle_child_healthy", {}) in logged
+
+
+def test_lifespan_serves_core_when_child_never_becomes_ready(monkeypatch):
+    """Uvicorn binds only after lifespan yields; child health must not block Core."""
+
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    class Process:
+        def poll(self):
+            return None
+
+        def send_signal(self, _):
+            return None
+
+        def wait(self, **kwargs):
+            return 0
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        bundle.asyncio,
+        "create_subprocess_exec",
+        lambda *_args, **_kwargs: pytest.fail("uvloop transport must not spawn"),
+    )
+    monkeypatch.setattr(bundle.subprocess, "Popen", lambda *_a, **_k: Process())
+    monkeypatch.setattr(
+        bundle.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+            **{key: value for key, value in kwargs.items() if key != "transport"},
+        ),
+    )
+    for key, value in environment().items():
+        monkeypatch.setenv(key, value)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        response = client.get("/healthcheck")
+        scribe = client.get("/provider/v1/catalog")
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert scribe.status_code == 503
+
+
+def test_lifespan_serves_core_when_child_spawn_raises(monkeypatch):
+    logged = _capture_bundle_logs(monkeypatch)
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    def boom(*_args, **_kwargs):
+        raise FileNotFoundError("synthetic-missing-scribe-runtime")
+
+    monkeypatch.setattr(bundle.subprocess, "Popen", boom)
+    for key, value in environment().items():
+        monkeypatch.setenv(key, value)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        assert client.get("/healthcheck").status_code == 200
+        assert client.get("/provider/v1/catalog").status_code == 503
+    assert logged == [
+        (
+            "scribe_core_bundle_spawn_failed",
+            {"exception_type": "FileNotFoundError"},
+        )
+    ]
+
+
+def test_lifespan_serves_core_when_child_configuration_unavailable(monkeypatch):
+    logged = _capture_bundle_logs(monkeypatch)
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        bundle.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: pytest.fail("config failure must not spawn"),
+    )
+    monkeypatch.delenv(bundle.API_CONFIGURATION, raising=False)
+    monkeypatch.delenv(bundle.PROVIDER_CONFIGURATION, raising=False)
+    monkeypatch.delenv(bundle.PROVIDER_CONTRACT, raising=False)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        assert client.get("/healthcheck").status_code == 200
+        assert client.get("/provider/v1/catalog").status_code == 503
+    assert logged == [
+        (
+            "scribe_core_bundle_spawn_failed",
+            {"exception_type": "BundleUnavailable"},
+        )
+    ]
+
+
+def test_lifespan_logs_when_child_exits_before_healthy(monkeypatch):
+    logged = _capture_bundle_logs(monkeypatch)
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    class Process:
+        def poll(self):
+            return 78
+
+        def send_signal(self, _):
+            return None
+
+        def wait(self, **kwargs):
+            return 78
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(bundle.subprocess, "Popen", lambda *_a, **_k: Process())
+    monkeypatch.setattr(
+        bundle.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(
+                lambda _: pytest.fail("exited child must not be polled for health")
+            ),
+            **{key: value for key, value in kwargs.items() if key != "transport"},
+        ),
+    )
+    for key, value in environment().items():
+        monkeypatch.setenv(key, value)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        assert client.get("/healthcheck").status_code == 200
+        assert client.get("/provider/v1/catalog").status_code == 503
+    assert logged == [("scribe_core_bundle_child_exited", {"exit_code": 78})]
+
+
+def test_lifespan_logs_when_bring_up_raises_unexpectedly(monkeypatch):
+    logged = _capture_bundle_logs(monkeypatch)
+    core = FastAPI()
+
+    @core.get("/healthcheck")
+    def health():
+        return {"ok": True}
+
+    class Process:
+        def poll(self):
+            return None
+
+        def send_signal(self, _):
+            return None
+
+        def wait(self, **kwargs):
+            return 0
+
+    class ExplodingClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, *_args, **_kwargs):
+            raise RuntimeError("synthetic-bring-up-bug")
+
+    monkeypatch.setattr(bundle.subprocess, "Popen", lambda *_a, **_k: Process())
+    monkeypatch.setattr(bundle.httpx, "AsyncClient", ExplodingClient)
+    for key, value in environment().items():
+        monkeypatch.setenv(key, value)
+
+    with TestClient(bundle.CoreBundleGateway(core)) as client:
+        assert client.get("/healthcheck").status_code == 200
+        assert client.get("/provider/v1/catalog").status_code == 503
+    assert logged == [
+        (
+            "scribe_core_bundle_bring_up_failed",
+            {"exception_type": "RuntimeError"},
+        )
+    ]
 
 
 @pytest.mark.asyncio
