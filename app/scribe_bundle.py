@@ -186,9 +186,7 @@ class CoreBundleGateway:
                                         )
                                         if response.status_code == 204:
                                             self.client = client
-                                            log.info(
-                                                "scribe_core_bundle_child_healthy"
-                                            )
+                                            log.info("scribe_core_bundle_child_healthy")
                                             return
                                     except httpx.HTTPError:
                                         pass

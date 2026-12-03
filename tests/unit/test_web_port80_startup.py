@@ -125,7 +125,6 @@ if __name__ == "__main__":
         [
             "docker",
             "run",
-            "--rm",
             "--name",
             name,
             "-d",
@@ -144,7 +143,8 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            "pip install --quiet uvicorn fastapi httpx && python /port80_harness.py",
+            "pip install --quiet uvicorn fastapi httpx structlog"
+            " && python /port80_harness.py",
         ],
         capture_output=True,
         text=True,

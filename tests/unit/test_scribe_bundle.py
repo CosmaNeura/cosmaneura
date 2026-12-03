@@ -379,9 +379,7 @@ def test_lifespan_logs_when_child_exits_before_healthy(monkeypatch):
     with TestClient(bundle.CoreBundleGateway(core)) as client:
         assert client.get("/healthcheck").status_code == 200
         assert client.get("/provider/v1/catalog").status_code == 503
-    assert logged == [
-        ("scribe_core_bundle_child_exited", {"exit_code": 78})
-    ]
+    assert logged == [("scribe_core_bundle_child_exited", {"exit_code": 78})]
 
 
 def test_lifespan_logs_when_bring_up_raises_unexpectedly(monkeypatch):
