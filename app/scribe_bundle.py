@@ -11,9 +11,12 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import httpx
+import structlog
 from fastapi import FastAPI
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+log = structlog.get_logger(__name__)
 
 API_FLAG = "SCRIBE_BUNDLE_API_ENABLED"
 WORKER_FLAG = "SCRIBE_BUNDLE_CAPTURED_WORKER_ENABLED"
@@ -131,6 +134,10 @@ class CoreBundleGateway:
                 # Core /healthcheck could already serve. Spawn best-effort, yield
                 # immediately, and attach the child client only after health;
                 # scribe routes already return 503 until then.
+                #
+                # child_environment("api") raises BundleUnavailable on bad
+                # config — catch it with OSError so lifespan still yields and
+                # :80 binds; Scribe stays 503 with a type-only log line.
                 process: subprocess.Popen[bytes] | None
                 try:
                     process = subprocess.Popen(  # noqa: ASYNC220
@@ -143,7 +150,11 @@ class CoreBundleGateway:
                         user=10001,
                         group=10001,
                     )
-                except OSError:
+                except (OSError, BundleUnavailable) as exc:
+                    log.warning(
+                        "scribe_core_bundle_spawn_failed",
+                        exception_type=type(exc).__name__,
+                    )
                     process = None
                 self.process = process
                 try:
@@ -160,19 +171,33 @@ class CoreBundleGateway:
                         async def bring_up() -> None:
                             if process is None:
                                 return
-                            while True:
-                                if process.poll() is not None:
-                                    return
-                                try:
-                                    response = await client.get(
-                                        "/__core_bundle_health", timeout=0.2
-                                    )
-                                    if response.status_code == 204:
-                                        self.client = client
+                            try:
+                                while True:
+                                    exit_code = process.poll()
+                                    if exit_code is not None:
+                                        log.warning(
+                                            "scribe_core_bundle_child_exited",
+                                            exit_code=exit_code,
+                                        )
                                         return
-                                except httpx.HTTPError:
-                                    pass
-                                await asyncio.sleep(0.1)
+                                    try:
+                                        response = await client.get(
+                                            "/__core_bundle_health", timeout=0.2
+                                        )
+                                        if response.status_code == 204:
+                                            self.client = client
+                                            log.info(
+                                                "scribe_core_bundle_child_healthy"
+                                            )
+                                            return
+                                    except httpx.HTTPError:
+                                        pass
+                                    await asyncio.sleep(0.1)
+                            except Exception as exc:  # noqa: BLE001 - keep Core up
+                                log.warning(
+                                    "scribe_core_bundle_bring_up_failed",
+                                    exception_type=type(exc).__name__,
+                                )
 
                         ready = asyncio.create_task(bring_up())
                         try:

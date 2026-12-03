@@ -172,9 +172,6 @@ if __name__ == "__main__":
                 listening = True
                 break
             # Container may still be installing packages.
-            if probe.returncode == 1 and "Error" in (probe.stderr or ""):
-                time.sleep(0.2)
-                continue
             time.sleep(0.2)
         logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
         assert listening, (
