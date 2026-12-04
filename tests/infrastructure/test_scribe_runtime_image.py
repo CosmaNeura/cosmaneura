@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -17,7 +18,11 @@ from scripts import build_scribe_runtime as builder
 from scripts import scribe_runtime_check as guard
 from scripts import scribe_runtime_oci as oci
 from scripts.build_scribe_runtime import source_context
-from scripts.scribe_runtime_pin import RUNTIME_DIGEST_LABEL
+from scripts.scribe_runtime_pin import (
+    PROVIDER_CONTRACT_LABEL,
+    RUNTIME_DIGEST_LABEL,
+    SCRIBE_PROVIDER_CONTRACT_SHA256,
+)
 
 
 @pytest.fixture
@@ -147,32 +152,57 @@ def test_absent_ambiguous_or_non_literal_source_pin_refuses(source):
         guard.runtime_required(source)
 
 
-def test_image_with_runtime_passes_and_image_without_it_refuses(runtime, monkeypatch):
+def test_image_with_runtime_passes_and_image_without_it_refuses(
+    runtime, monkeypatch, tmp_path
+):
     root, pin = runtime
     identity = "sha256:" + "1" * 64
     present = True
     calls = []
+    provider_root = tmp_path / "synthetic-provider"
+    (provider_root / "identity-source").mkdir(parents=True)
+    (provider_root / "core_bundle_child.py").write_text("synthetic child\n")
+    manifest = provider_root / "receiver-image-manifest.json"
+    manifest.write_bytes(b"synthetic provider manifest\n")
+    # Force the contract pin to match whatever bytes we wrote for this test.
+    contract = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    monkeypatch.setattr(guard, "SCRIBE_PROVIDER_CONTRACT_SHA256", contract)
 
     def docker(arguments):
         calls.append(arguments)
         operation = arguments[1]
         if operation == "image":
             return json.dumps(
-                [{"Id": identity, "Config": {"Labels": {RUNTIME_DIGEST_LABEL: pin}}}]
+                [
+                    {
+                        "Id": identity,
+                        "Config": {
+                            "Labels": {
+                                RUNTIME_DIGEST_LABEL: pin,
+                                PROVIDER_CONTRACT_LABEL: contract,
+                            }
+                        },
+                    }
+                ]
             )
         if operation == "create":
             assert arguments[-1] == identity
             assert arguments[2:4] == ["--network", "none"]
             return "synthetic-container"
         if operation == "cp":
-            if not present:
-                raise ValueError("synthetic_missing_runtime")
-            shutil.copytree(root, arguments[-1])
+            target = arguments[-1]
+            if target.endswith("/runtime") or target.endswith("runtime"):
+                if not present:
+                    raise ValueError("synthetic_missing_runtime")
+                shutil.copytree(root, target)
+            else:
+                shutil.copytree(provider_root, target)
         if operation == "run":
             assert "--read-only" in arguments
             assert arguments[arguments.index("--network") + 1] == "none"
             assert arguments[arguments.index("--entrypoint") + 1] == "/bin/sh"
             assert identity in arguments
+            assert "/app/provider/core_bundle_child.py" in arguments[-1]
         return ""
 
     monkeypatch.setattr(guard, "command", docker)
@@ -333,6 +363,16 @@ def synthetic_builder(tmp_path, monkeypatch):
         builder, "docker_archive_to_oci", lambda *args: ("sha256:" + "1" * 64, config)
     )
     monkeypatch.setattr(builder, "source_context", lambda *args: None)
+
+    def stage_provider(repository, output):
+        output.mkdir(parents=True)
+        (output / "identity-source").mkdir()
+        (output / "core_bundle_child.py").write_text("synthetic child\n")
+        (output / "receiver-image-manifest.json").write_text("{}\n")
+        (output / "identity-source-manifest.json").write_text("{}\n")
+        return SCRIBE_PROVIDER_CONTRACT_SHA256
+
+    monkeypatch.setattr(builder, "stage_provider_tree", stage_provider)
 
     def command(arguments):
         calls.append(arguments)
@@ -528,21 +568,49 @@ def test_image_guard_behaviorally_checks_core_python_closure(
     identity = "sha256:" + "1" * 64
     checked = []
 
+    provider_root = tmp_path / "provider-tree"
+    (provider_root / "identity-source").mkdir(parents=True)
+    (provider_root / "core_bundle_child.py").write_text("synthetic child\n")
+    manifest = provider_root / "receiver-image-manifest.json"
+    manifest.write_bytes(b"synthetic provider manifest\n")
+    contract = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    monkeypatch.setattr(guard, "SCRIBE_PROVIDER_CONTRACT_SHA256", contract)
+
     def command(arguments):
         if arguments[:2] == ["docker", "image"]:
             return json.dumps(
-                [{"Id": identity, "Config": {"Labels": {RUNTIME_DIGEST_LABEL: pin}}}]
+                [
+                    {
+                        "Id": identity,
+                        "Config": {
+                            "Labels": {
+                                RUNTIME_DIGEST_LABEL: pin,
+                                PROVIDER_CONTRACT_LABEL: contract,
+                            }
+                        },
+                    }
+                ]
             )
         if arguments[:2] == ["docker", "create"]:
             return "synthetic-container"
         if arguments[:2] == ["docker", "cp"]:
-            shutil.copytree(root, arguments[-1])
+            target = arguments[-1]
+            if str(target).endswith("runtime"):
+                shutil.copytree(root, target)
+            else:
+                shutil.copytree(provider_root, target)
         if arguments[:2] == ["docker", "run"]:
             shell = (
                 arguments[-1]
                 .replace("/opt/venv/bin/python", str(core_python))
                 .replace("/opt/scribe/runtime/bin/python-real", str(runtime_python))
                 .replace("/opt/scribe/runtime/bin/python", str(launcher))
+            )
+            # Provider path checks are layout-only; keep the behavioral python cmp.
+            shell = (
+                shell.replace("test -f /app/provider/core_bundle_child.py && ", "")
+                .replace("test -d /app/provider/identity-source && ", "")
+                .replace("test -f /app/provider/receiver-image-manifest.json && ", "")
             )
             checked.append(True)
             result = subprocess.run(["/bin/sh", "-c", shell], capture_output=True)
