@@ -413,8 +413,49 @@ def other_roles(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def snapshot(
     client: Client, targets: Targets, *, target_assignment_lag: bool = False
 ) -> dict[str, Any]:
+    # A successful inventory distinguishes a dedicated foundation from a failed
+    # identity lookup. Unknown identities and incomplete reads refuse the plan.
+    inventory = client.json(
+        [
+            "az",
+            "identity",
+            "list",
+            "--subscription",
+            SUBSCRIPTION,
+            "--resource-group",
+            GROUP,
+            "--query",
+            "[].id",
+            "--output",
+            "json",
+        ]
+    )
+    require(type(inventory) is list and all(type(item) is str for item in inventory))
+    ids = sorted(item.lower() for item in inventory)
+    dedicated = ids == [PROVIDER_UAI.lower()]
+    require(dedicated or ids == sorted([PROVIDER_UAI.lower(), PUBLIC_UAI.lower()]))
+    if dedicated:
+        public_directory_entries = object_value(
+            client.json(
+                [
+                    "az",
+                    "rest",
+                    "--method",
+                    "GET",
+                    "--uri",
+                    GRAPH
+                    + "/servicePrincipals?$filter=displayName%20eq%20'cosmaneura-web-prod-runtime'&$select=id",
+                    "--output",
+                    "json",
+                ]
+            )
+        )
+        require(
+            public_directory_entries.get("value") == []
+            and "@odata.nextLink" not in public_directory_entries
+        )
     identities = []
-    for resource in (PROVIDER_UAI, PUBLIC_UAI):
+    for resource in [PROVIDER_UAI] if dedicated else [PROVIDER_UAI, PUBLIC_UAI]:
         identity = object_value(
             client.json(
                 [
@@ -430,7 +471,10 @@ def snapshot(
                 ]
             )
         )
-        require(identity["id"] == resource and identity["tenantId"] == TENANT)
+        require(
+            text(identity["id"]).lower() == resource.lower()
+            and identity["tenantId"] == TENANT
+        )
         uuid(identity["clientId"])
         uuid(identity["principalId"])
         identities.append(identity)
@@ -442,14 +486,14 @@ def snapshot(
             and principal["appId"] == identity["clientId"]
             and principal["servicePrincipalType"] == "ManagedIdentity"
         )
-    provider, public = identities
+    provider = identities[0]
     require(
         provider["clientId"] == targets.provider_client_id
         and provider["principalId"] == targets.provider_principal_id
     )
     require(
         len({item[key] for item in identities for key in ("clientId", "principalId")})
-        == 4
+        == 2 * len(identities)
     )
     app = object_value(client.graph(f"applications/{APPLICATION}"))
     resource = object_value(client.graph(f"servicePrincipals/{RESOURCE}"))
@@ -469,10 +513,13 @@ def snapshot(
         ),
         targets.provider_principal_id,
     )
-    public_assignments = assignments(
-        client.graph(f"servicePrincipals/{public['principalId']}/appRoleAssignments"),
-        public["principalId"],
-    )
+    public_assignments = []
+    if not dedicated:
+        public_principal_id = identities[1]["principalId"]
+        public_assignments = assignments(
+            client.graph(f"servicePrincipals/{public_principal_id}/appRoleAssignments"),
+            public_principal_id,
+        )
     grants = assignments(
         client.graph(f"servicePrincipals/{RESOURCE}/appRoleAssignedTo")
     )
@@ -488,7 +535,8 @@ def snapshot(
         projected == selected
         or (target_assignment_lag and (not projected or not selected))
     )
-    require(not matching_assignments(grants, public["principalId"]))
+    if not dedicated:
+        require(not matching_assignments(grants, identities[1]["principalId"]))
     require(
         all(
             item["principalType"] == "ServicePrincipal"
