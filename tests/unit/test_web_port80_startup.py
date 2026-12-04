@@ -8,7 +8,6 @@ factory path from main.py with PORT=80.
 
 from __future__ import annotations
 
-import json
 import os
 import socket
 import subprocess
@@ -28,67 +27,16 @@ def _free_host_port() -> int:
 
 def _wait_http(url: str, timeout: float = 30.0) -> httpx.Response:
     deadline = time.time() + timeout
-    last_error: Exception | None = None
-    last_status: int | None = None
+    last: Exception | None = None
     while time.time() < deadline:
         try:
             response = httpx.get(url, timeout=0.5)
-            last_status = response.status_code
             if response.status_code == 200:
                 return response
         except httpx.HTTPError as exc:
-            last_error = exc
+            last = exc
         time.sleep(0.05)
-    raise AssertionError(
-        f"server never became ready at {url}: status={last_status} error={last_error}"
-    )
-
-
-def _wait_container_healthcheck(name: str, timeout: float = 30.0) -> dict[str, str]:
-    """Read /healthcheck through the container's own :80 listener.
-
-    Host Docker port-publish can fail closed on CI runners even after the
-    process has bound :80. The production contract is the in-container bind
-    and response, not the runner's userland proxy.
-    """
-    deadline = time.time() + timeout
-    last = ""
-    while time.time() < deadline:
-        probe = subprocess.run(
-            [
-                "docker",
-                "exec",
-                name,
-                "python",
-                "-c",
-                "import json,sys,urllib.request;"
-                "r=urllib.request.urlopen('http://127.0.0.1/healthcheck',timeout=1);"
-                "body=r.read();"
-                "sys.stdout.buffer.write(body);"
-                "sys.exit(0 if r.status==200 else 1)",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0:
-            try:
-                payload = json.loads(probe.stdout)
-            except json.JSONDecodeError:
-                last = f"body={probe.stdout!r}"
-            else:
-                if payload == {"status": "ok"}:
-                    return payload
-                last = f"body={probe.stdout!r}"
-        else:
-            last = (probe.stderr or probe.stdout or f"exit={probe.returncode}")[-500:]
-        time.sleep(0.05)
-    logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
-    raise AssertionError(
-        "production web start bound :80 but /healthcheck never returned "
-        f'{{"status":"ok"}} inside the container: {last}\ndocker logs:\n'
-        + logs.stdout
-        + logs.stderr
-    )
+    raise AssertionError(f"server never became ready at {url}: {last}")
 
 
 def test_production_web_start_binds_port_80_and_serves_healthcheck(tmp_path):
@@ -195,12 +143,7 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            # Pin to Core's lock-compatible releases. Unpinned FastAPI pulls a
-            # telemetry logger API that crashes under structlog.get_logger and
-            # leaves /healthcheck returning non-200 after :80 is already open.
-            "pip install --quiet"
-            " 'uvicorn==0.34.2' 'fastapi==0.141.1'"
-            " 'httpx==0.28.1' 'structlog==25.2.0'"
+            "pip install --quiet uvicorn fastapi httpx structlog"
             " && python /port80_harness.py",
         ],
         capture_output=True,
@@ -236,7 +179,6 @@ if __name__ == "__main__":
             + logs.stdout
             + logs.stderr
         )
-        assert _wait_container_healthcheck(name) == {"status": "ok"}
         response = _wait_http(f"http://127.0.0.1:{host_port}/healthcheck")
         assert response.status_code == 200 and response.json() == {"status": "ok"}
     finally:
