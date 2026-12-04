@@ -9,16 +9,16 @@ from fastapi.testclient import TestClient
 import app.configuration.public_onboarding as public_onboarding_config
 import app.configuration.stripe as stripe_config
 import app.services.stripe_billing as stripe_billing
+from app.routes import internal
 from app.server import api_app
 
-from app.routes import internal
 from app.models.doctor import Doctor
 
 from tests.routes.billing_test import (
     PORTAL_CONFIGURATION_ID,
-    RouteStripe,
     VALID_ORIGIN,
     WEBHOOK_SECRET,
+    RouteStripe,
     _lapse,
     _own_practice,
 )
@@ -37,7 +37,9 @@ def _dev_doctor() -> Doctor:
 
 
 def _bind_verified_email(monkeypatch: pytest.MonkeyPatch, doctor: Doctor) -> None:
-    monkeypatch.setattr(internal, "verified_primary_email", lambda _clerk_id: doctor.email)
+    monkeypatch.setattr(
+        internal, "verified_primary_email", lambda _clerk_id: doctor.email
+    )
 
 
 @pytest.fixture

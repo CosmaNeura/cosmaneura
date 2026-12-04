@@ -44,9 +44,9 @@ from app.commands.uploads.sas import UploadType
 from app.configuration import session_prep as session_prep_configuration
 from app.configuration.authority import AUTHORITY_KERNEL_SETTINGS
 from app.configuration.medication import held_medication_writes_enabled
+from app.configuration.public_onboarding import public_onboarding_configured
 from app.configuration.redis import get_redis
 from app.configuration.scribe_encounters import SCRIBE_ENCOUNTER_SETTINGS
-from app.configuration.public_onboarding import public_onboarding_configured
 from app.configuration.stripe import (
     stripe_billing_configured,
     stripe_portal_configured,
@@ -3214,16 +3214,11 @@ def create_billing_checkout(
     # must not be pushed into Checkout. Lapsed (not entitled) practices may
     # still open Checkout to return, with or without the marker. Resuming an
     # already-open session is always allowed.
-    if (
-        practice.entitled()
-        and practice.checkout_required_at is None
-        and not resumable
-    ):
+    if practice.entitled() and practice.checkout_required_at is None and not resumable:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "This practice does not require Checkout. Existing access is "
-                "unchanged."
+                "This practice does not require Checkout. Existing access is unchanged."
             ),
         )
 

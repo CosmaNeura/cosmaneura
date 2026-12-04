@@ -328,10 +328,7 @@ describe("PracticeJoinPanel checkout_required marker", () => {
       "billing exempt",
       { billing_exempt: true, billing_exempt_active: true, entitled: true },
     ],
-    [
-      "pilot grant",
-      { pilot_access_grant_active: true, entitled: false },
-    ],
+    ["pilot grant", { pilot_access_grant_active: true, entitled: false }],
   ] as const)(
     "keeps an existing entitled %s out of Checkout when unmarked",
     (_kind, overrides) => {
