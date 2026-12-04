@@ -143,7 +143,12 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            "pip install --quiet uvicorn fastapi httpx structlog"
+            # Pin to Core's locked floor. Unpinned fastapi pulls a newer
+            # telemetry path that TypeErrors against structlog.get_logger and
+            # returns 500 on /healthcheck while :80 is already listening.
+            "pip install --quiet"
+            " 'uvicorn==0.34.2' 'fastapi==0.141.1'"
+            " 'httpx==0.28.1' 'structlog==25.2.0'"
             " && python /port80_harness.py",
         ],
         capture_output=True,
