@@ -33,13 +33,19 @@ def test_production_layer_dockerfile_must_copy_provider_tree_for_child():
         line.strip().strip("f").strip('"').strip("'") for line in body.splitlines()
     )
     assert "/opt/scribe/runtime" in joined
-    assert "COPY --chown=10001:10001" in body or "chown=10001:10001" in joined
-    assert "/app/provider" in joined
-    assert "identity-source" in joined
-    assert "receiver-image-manifest.json" in joined
+    assert "chown=10001:10001" in joined
+    assert "COPY --chown=10001:10001 provider /app/provider" in joined
     assert "provider-config" in joined
     assert "encrypted-audio" in joined
-    assert RUNTIME_DIGEST_LABEL in joined
+    assert "{RUNTIME_DIGEST_LABEL}" in joined
+    assert "{PROVIDER_CONTRACT_LABEL}" in joined
+    # identity-source + receiver-image-manifest.json are staged into provider/
+    # before the COPY (stage_provider_tree), not named again in the Dockerfile.
+    assert "def stage_provider_tree" in source
+    assert 'output / "identity-source"' in source
+    assert "receiver-image-manifest.json" in source
+    assert "SCRIBE_PROVIDER_CONTRACT_SHA256" in source
+    assert RUNTIME_DIGEST_LABEL == "com.cosmaneura.scribe-runtime-image-digest"
 
 
 def test_child_spawn_contract_still_expects_provider_layout():
