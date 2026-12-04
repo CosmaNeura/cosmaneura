@@ -431,7 +431,7 @@ def snapshot(
         ]
     )
     require(type(inventory) is list and all(type(item) is str for item in inventory))
-    ids = sorted(item.lower() for item in inventory)
+    ids = sorted(text(item).lower() for item in inventory)
     dedicated = ids == [PROVIDER_UAI.lower()]
     require(dedicated or ids == sorted([PROVIDER_UAI.lower(), PUBLIC_UAI.lower()]))
     if dedicated:
