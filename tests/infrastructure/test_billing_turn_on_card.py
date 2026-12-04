@@ -12,9 +12,12 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import yaml
+
+from app.models.practice import Practice
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "docs" / "billing-turn-on" / "source.yaml"
@@ -150,8 +153,8 @@ def test_prices_map_mcd_60_public_90_monthly_per_seat():
     assert stripe_billing.EXPECTED_PRICE_INTERVAL == "month"
     assert stripe_billing.EXPECTED_PRICE_CURRENCY == "usd"
 
-    mcd_practice = SimpleNamespace(origin_channel="mcd")
-    public_practice = SimpleNamespace(origin_channel="direct")
+    mcd_practice = cast(Practice, SimpleNamespace(origin_channel="mcd"))
+    public_practice = cast(Practice, SimpleNamespace(origin_channel="direct"))
     # price_id_for_practice reads config; unit-amount helper is the durable map.
     assert stripe_billing.price_unit_amount_for_practice(mcd_practice) == 6000
     assert stripe_billing.price_unit_amount_for_practice(public_practice) == 9000
@@ -187,9 +190,7 @@ def test_secrets_appear_by_setting_name_only():
         assert pattern.search(raw) is None
 
 
-def _synthetic_practice(**overrides):
-    from app.models.practice import Practice as EntitlementPractice
-
+def _synthetic_practice(**overrides: Any) -> Practice:
     attrs = {
         "billing_exempt": False,
         "billing_exempt_until": None,
@@ -211,8 +212,8 @@ def _synthetic_practice(**overrides):
         "has_authoritative_stripe_subscription_binding",
         "entitled",
     ):
-        setattr(practice, name, getattr(EntitlementPractice, name).__get__(practice))
-    return practice
+        setattr(practice, name, getattr(Practice, name).__get__(practice))
+    return cast(Practice, practice)
 
 
 @pytest.mark.parametrize(
