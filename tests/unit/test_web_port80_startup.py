@@ -143,7 +143,9 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            "pip install --quiet uvicorn fastapi httpx structlog"
+            # Pin to Core uv.lock: unpinned FastAPI breaks structlog.get_logger and /healthcheck.
+            "pip install --quiet"
+            " 'uvicorn==0.34.2' 'fastapi==0.141.1' 'httpx==0.28.1' 'structlog==25.2.0'"
             " && python /port80_harness.py",
         ],
         capture_output=True,
@@ -179,7 +181,15 @@ if __name__ == "__main__":
             + logs.stdout
             + logs.stderr
         )
-        response = _wait_http(f"http://127.0.0.1:{host_port}/healthcheck")
+        try:
+            response = _wait_http(f"http://127.0.0.1:{host_port}/healthcheck")
+        except AssertionError as exc:
+            health_logs = subprocess.run(
+                ["docker", "logs", name], capture_output=True, text=True
+            )
+            raise AssertionError(
+                f"{exc}; docker logs:\n{health_logs.stdout}{health_logs.stderr}"
+            ) from exc
         assert response.status_code == 200 and response.json() == {"status": "ok"}
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
