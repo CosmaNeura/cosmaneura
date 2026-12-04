@@ -332,15 +332,101 @@ def test_real_docker_synthetic_image_without_runtime_refuses():
         guard.verify_image(os.environ["CORE_SCRIBE_SYNTHETIC_PLAIN_IMAGE"])
 
 
+def _assert_bundled_image_child_healthy_via_gateway(image: str) -> None:
+    """Start the sealed child as uid 10001 through CoreBundleGateway.
+
+    Waits for 127.0.0.1:8021 /__core_bundle_health → 204, then GETs a Scribe
+    route unauthenticated and requires 401/403/405/422 (never 5xx/404).
+    """
+    harness = Path(__file__).with_name("scribe_bundled_child_health_harness.py")
+    assert harness.is_file(), "child-health harness must ship beside this test"
+    has_bundle = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "-c",
+            "test -f /app/app/scribe_bundle.py",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        "-e",
+        f"COSMANEURA_SCRIBE_PROVIDER_IMAGE_CONTRACT_SHA256={SCRIBE_PROVIDER_CONTRACT_SHA256}",
+        "-e",
+        "CHILD_HEALTH_TIMEOUT=90",
+        "-v",
+        f"{harness}:/harness.py:ro",
+    ]
+    if has_bundle.returncode != 0:
+        # Synthetic layout images used in local repros omit Core's tree; mount
+        # this branch's gateway module so the child/provider proof still runs.
+        bundle = Path(__file__).resolve().parents[2] / "app/scribe_bundle.py"
+        command.extend(
+            [
+                "-e",
+                "SCRIBE_BUNDLE_PATH=/harness_lib/scribe_bundle.py",
+                "-v",
+                f"{bundle}:/harness_lib/scribe_bundle.py:ro",
+            ]
+        )
+    command.extend(["--entrypoint", "/opt/venv/bin/python", image, "/harness.py"])
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    output = (result.stdout or "") + (result.stderr or "")
+    print(output)
+    assert result.returncode == 0, output[-4000:]
+    assert "CHILD_HEALTHY_8021 status=204" in output
+    assert "PROOF_OK" in output
+    assert "GATEWAY_ROUTE /v1/consents STATUS " in output
+    status_line = next(
+        line
+        for line in output.splitlines()
+        if line.startswith("GATEWAY_ROUTE /v1/consents STATUS ")
+    )
+    code = int(status_line.rsplit(" ", 1)[-1])
+    assert code in {401, 403, 405, 422}
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"),
+    reason="requires an explicitly supplied local synthetic bundled image",
+)
+def test_real_docker_bundled_image_child_becomes_healthy():
+    """CI opt-in: real bundled Core image child becomes healthy on :8021."""
+    _assert_bundled_image_child_healthy_via_gateway(
+        os.environ["CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"]
+    )
+
+
 @pytest.mark.skipif(
     not os.environ.get("CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"),
     reason="requires an explicitly supplied local synthetic bundled image",
 )
 def test_real_docker_synthetic_image_with_runtime_passes():
-    assert (
-        guard.verify_image(os.environ["CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"])
-        == guard.SCRIBE_RUNTIME_IMAGE_DIGEST
-    )
+    image = os.environ["CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"]
+    assert guard.verify_image(image) == guard.SCRIBE_RUNTIME_IMAGE_DIGEST
+    # scribe-runtime-real-build invokes this node only (workflow is frozen).
+    # Keep the child-health proof on this path so CI cannot skip it.
+    _assert_bundled_image_child_healthy_via_gateway(image)
 
 
 @pytest.fixture
