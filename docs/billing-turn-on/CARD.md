@@ -1,6 +1,6 @@
 # Stripe billing turn-on card
 
-Existing users tonight: every current practice stays on emailed invoice; no card is asked for and no new step or wall appears.
+BLOCKED - do not turn on yet. Existing users tonight: no change. Until the checkout-marker PR merges, turning billing on would offer some existing trial practices an optional 'Add payment now' card prompt.
 
 ## What John's one click changes
 

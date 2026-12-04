@@ -16,6 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs" / "billing-turn-on" / "source.yaml"
 CARD = ROOT / "docs" / "billing-turn-on" / "CARD.md"
+CHECKOUT_MARKER_NAME = "checkout_required_at"
 
 
 def load_source(path: Path = SOURCE) -> dict:
@@ -25,12 +26,45 @@ def load_source(path: Path = SOURCE) -> dict:
     return data
 
 
-def render_card(source: dict) -> str:
-    live_user_line = str(source["live_user_line"]).strip()
+def checkout_marker_name(source: dict | None = None) -> str:
+    data = source if source is not None else load_source()
+    configured = data.get("checkout_marker", {}).get("name")
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return CHECKOUT_MARKER_NAME
+
+
+def checkout_marker_present(root: Path = ROOT, *, source: dict | None = None) -> bool:
+    """True once the checkout marker exists under app/ (not docs/scripts)."""
+
+    marker = checkout_marker_name(source)
+    app_root = root / "app"
+    if not app_root.is_dir():
+        return False
+    for path in app_root.rglob("*.py"):
+        if marker in path.read_text(encoding="utf-8"):
+            return True
+    return False
+
+
+def card_first_line(source: dict, *, marker_present: bool | None = None) -> str:
+    """BLOCKED while the checkout marker is absent; live-user line once it exists."""
+
+    present = (
+        checkout_marker_present(source=source)
+        if marker_present is None
+        else marker_present
+    )
+    key = "live_user_line" if present else "blocked_first_line"
+    return " ".join(str(source[key]).split())
+
+
+def render_card(source: dict, *, marker_present: bool | None = None) -> str:
+    first_line = card_first_line(source, marker_present=marker_present)
     lines: list[str] = [
         f"# {source['meta']['title']}",
         "",
-        live_user_line,
+        first_line,
         "",
         "## What John's one click changes",
         "",

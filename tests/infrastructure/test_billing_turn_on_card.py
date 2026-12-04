@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "docs" / "billing-turn-on" / "source.yaml"
 CARD = ROOT / "docs" / "billing-turn-on" / "CARD.md"
 RENDERER = ROOT / "scripts" / "render_billing_turn_on_card.py"
+BLOCKED_FIRST_LINE = (
+    "BLOCKED - do not turn on yet. Existing users tonight: no change. Until the "
+    "checkout-marker PR merges, turning billing on would offer some existing "
+    "trial practices an optional 'Add payment now' card prompt."
+)
 LIVE_USER_LINE = (
     "Existing users tonight: every current practice stays on emailed invoice; "
     "no card is asked for and no new step or wall appears."
@@ -49,11 +54,22 @@ def _source() -> dict:
     return data
 
 
-def _repo_python_text() -> str:
+def _app_python_text() -> str:
+    """Application Python only — excludes turn-on docs/scripts that name the gap."""
+
     chunks: list[str] = []
-    for base in (ROOT / "app", ROOT / "scripts"):
-        for path in base.rglob("*.py"):
-            chunks.append(path.read_text(encoding="utf-8"))
+    for path in (ROOT / "app").rglob("*.py"):
+        chunks.append(path.read_text(encoding="utf-8"))
+    return "\n".join(chunks)
+
+
+def _repo_python_text() -> str:
+    chunks: list[str] = [_app_python_text()]
+    for path in (ROOT / "scripts").rglob("*.py"):
+        # The card renderer names the missing marker on purpose; ignore it here.
+        if path.name == "render_billing_turn_on_card.py":
+            continue
+        chunks.append(path.read_text(encoding="utf-8"))
     return "\n".join(chunks)
 
 
@@ -73,19 +89,31 @@ def test_hand_edited_card_fails_drift_check(tmp_path: Path):
     assert renderer.main(["--check", "--out", str(dirty)]) == 1
 
 
-def test_card_first_line_is_live_user_guarantee():
+def test_card_first_line_tracks_checkout_marker_presence():
+    """BLOCKED while checkout_required_at is absent; live-user line once present."""
+
+    renderer = _load_renderer()
+    source = _source()
+    marker_present = renderer.checkout_marker_present(ROOT, source=source)
+    expected = BLOCKED_FIRST_LINE if not marker_present else LIVE_USER_LINE
     body = CARD.read_text(encoding="utf-8").splitlines()
-    # Title, blank, then the live-user line.
     assert body[0].startswith("# ")
     assert body[1] == ""
-    assert body[2] == LIVE_USER_LINE
-    source_line = " ".join(str(_source()["live_user_line"]).split())
-    assert source_line == LIVE_USER_LINE
+    assert body[2] == expected
+    assert " ".join(str(source["blocked_first_line"]).split()) == BLOCKED_FIRST_LINE
+    assert " ".join(str(source["live_user_line"]).split()) == LIVE_USER_LINE
+    assert renderer.card_first_line(source, marker_present=False) == BLOCKED_FIRST_LINE
+    assert renderer.card_first_line(source, marker_present=True) == LIVE_USER_LINE
+    # Today's tree: marker is still missing under app/, so the card stays BLOCKED.
+    assert "checkout_required_at" not in _app_python_text()
+    assert not marker_present
+    assert body[2].startswith("BLOCKED")
 
 
 def test_setting_names_on_card_exist_in_code_or_are_listed_missing():
     source = _source()
     code_text = _repo_python_text()
+    app_text = _app_python_text()
     card = CARD.read_text(encoding="utf-8")
     missing_declared = {
         item["name"] for item in source["settings"] if item["status"] == "missing"
@@ -98,7 +126,7 @@ def test_setting_names_on_card_exist_in_code_or_are_listed_missing():
         assert name in code_text, f"{name} must exist in app/ or scripts/"
     for name in missing_declared:
         assert name in card
-        assert name not in code_text, f"{name} was declared missing but found in code"
+        assert name not in app_text, f"{name} was declared missing but found under app/"
         # Explicit inventory for reviewers.
         assert name == "checkout_required_at"
 
@@ -266,8 +294,8 @@ def test_public_self_service_without_binding_is_not_entitled():
 
 
 def test_checkout_required_at_is_missing_from_code():
-    """Requested cutover field is absent; card must list it as missing."""
-    assert "checkout_required_at" not in _repo_python_text()
+    """Requested cutover field is absent under app/; card must list it as missing."""
+    assert "checkout_required_at" not in _app_python_text()
     source = _source()
     missing = [
         item for item in source["settings"] if item["name"] == "checkout_required_at"
