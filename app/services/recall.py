@@ -88,7 +88,7 @@ CONSENT_CHAT_MESSAGE = (
 
 def create_bot(
     meeting_url: str,
-    zak_url: str,
+    obf_token_url: str,
     bot_name: str = BOT_NAME,
     manual_recording: bool = True,
     metadata: dict | None = None,
@@ -101,11 +101,7 @@ def create_bot(
         "meeting_url": meeting_url,
         "bot_name": bot_name,
         "zoom": {
-            # Recall fetches the ZAK just-in-time from this URL when the bot
-            # joins; we don't pre-fetch one because ZAKs expire in ~2h and
-            # a stale ZAK silently fails the join. Endpoint contract: GET,
-            # plain-text body containing the raw ZAK string.
-            "zak_url": zak_url,
+            "obf_token_url": obf_token_url,
             # Surfaces Zoom's native recording-consent prompt to the host
             # when the bot joins, satisfying the Marketplace UI-notices
             # requirements (Active Apps Notifier + recording disclosure).

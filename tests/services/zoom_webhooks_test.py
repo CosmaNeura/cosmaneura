@@ -1,7 +1,9 @@
+import json
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from typing import Any, cast
 
+import httpx
 import pytest
 from typeid import TypeID
 
@@ -66,7 +68,7 @@ def clean_redis():
         f"recall:recording:recording-{BOT_ID}:patient_id",
     ):
         redis.delete(key)
-    for key in cast(list[str | bytes], redis.keys("recall:zak_url_token:*")):
+    for key in cast(list[str | bytes], redis.keys("recall:obf_url_token:*")):
         redis.delete(key)
     yield redis
     for s in suffixes:
@@ -81,7 +83,7 @@ def clean_redis():
         f"recall:recording:recording-{BOT_ID}:patient_id",
     ):
         redis.delete(key)
-    for key in cast(list[str | bytes], redis.keys("recall:zak_url_token:*")):
+    for key in cast(list[str | bytes], redis.keys("recall:obf_url_token:*")):
         redis.delete(key)
 
 
@@ -149,7 +151,7 @@ def mock_recall(monkeypatch):
 
     def fake_create_bot(
         meeting_url,
-        zak_url,
+        obf_token_url,
         bot_name="Cosmas AI Note-Taker",
         manual_recording=True,
         metadata=None,
@@ -161,7 +163,7 @@ def mock_recall(monkeypatch):
         calls["create_bot"].append(
             {
                 "meeting_url": meeting_url,
-                "zak_url": zak_url,
+                "obf_token_url": obf_token_url,
                 "metadata": metadata,
                 "manual_recording": manual_recording,
             }
@@ -197,7 +199,21 @@ def mock_recall(monkeypatch):
 def mock_zoom(monkeypatch):
     from app.services import zoom as zoom_service
 
-    monkeypatch.setattr(zoom_service, "get_zak_token", lambda doctor: "zak-fake")
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url == (
+            "https://api.zoom.us/v2/users/me/token"
+            f"?type=onbehalf&meeting_id={MEETING_ID}"
+        )
+        assert request.headers["Authorization"] == "Bearer tok"
+        return httpx.Response(200, json={"token": "fake-zoom-obf"})
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        zoom_service.httpx,
+        "Client",
+        lambda **kwargs: client(transport=httpx.MockTransport(reply), **kwargs),
+    )
     monkeypatch.setattr(
         zoom_service,
         "get_meeting_join_url",
@@ -1321,10 +1337,73 @@ def test_patient_joins_first_then_doctor_starts_session(
     assert clean_redis.get(_key("bot_id")).decode() == BOT_ID
     assert clean_redis.get(_key("recording_active")) == b"1"
     assert clean_redis.get(_key("participants_names")) is None
-    zak_url = mock_recall["create_bot"][0]["zak_url"]
-    zak_token = zak_url.rsplit("/", maxsplit=1)[-1]
-    zak_ttl = clean_redis.ttl(zoom_webhooks.zak_token_redis_key(zak_token))
-    assert 0 < zak_ttl <= zoom_webhooks._ZAK_URL_TOKEN_TTL_SECONDS <= 5 * 60
+    obf_token_url = mock_recall["create_bot"][0]["obf_token_url"]
+    assert "/external/v1/recall/obf/" in obf_token_url
+    obf_token = obf_token_url.rsplit("/", maxsplit=1)[-1]
+    key = zoom_webhooks.obf_token_redis_key(obf_token)
+    obf_ttl = clean_redis.ttl(key)
+    assert 0 < obf_ttl <= zoom_webhooks._OBF_URL_TOKEN_TTL_SECONDS <= 60
+    stored_obf = clean_redis.get(key)
+    assert isinstance(stored_obf, bytes)
+    assert json.loads(stored_obf) == [str(doctor_with_zoom.id), "fake-zoom-obf"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "missing_scope",
+        "rate_limited",
+        "timeout",
+        "invalid_json",
+        "missing_token",
+        "blank_token",
+    ],
+)
+def test_unavailable_obf_blocks_dispatch(
+    clean_redis,
+    doctor_with_zoom,
+    mock_recall,
+    mock_zoom,
+    monkeypatch,
+    outcome,
+):
+    from app.services import zoom_webhooks
+
+    def zoom_response(*args, **kwargs):
+        request = httpx.Request("GET", "https://api.zoom.us/v2/users/me/token")
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("Synthetic Zoom timeout", request=request)
+        if outcome == "invalid_json":
+            return httpx.Response(200, content=b"invalid JSON", request=request)
+        status_code, body = {
+            "missing_scope": (403, {"message": "missing scope"}),
+            "rate_limited": (429, {"message": "rate limited"}),
+            "missing_token": (200, {}),
+            "blank_token": (200, {"token": "  "}),
+        }[outcome]
+        return httpx.Response(status_code, json=body, request=request)
+
+    warnings = []
+    monkeypatch.setattr(zoom_webhooks.zoom_service, "_zoom_request", zoom_response)
+    monkeypatch.setattr(
+        zoom_webhooks.log, "warning", lambda event, **fields: warnings.append(event)
+    )
+
+    zoom_webhooks.handle_meeting_started(_started_payload())
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload("patient-1", "Synthetic Patient")
+    )
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload(HOST_ID, "Test Doctor")
+    )
+
+    assert mock_recall["create_bot"] == []
+    assert mock_recall["start_recording"] == []
+    assert not clean_redis.keys("recall:obf_url_token:*")
+    assert "cannot start appointment: Zoom OBF token unavailable" in warnings
+    meeting = ZoomMeeting.get(zoom_meeting_id=MEETING_ID)
+    assert meeting is not None
+    assert meeting.capture_authorization_consumed_at is None
 
 
 def test_projected_bot_boolean_is_recognized_without_persisting_display_name(
