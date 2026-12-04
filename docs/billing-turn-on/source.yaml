@@ -1,0 +1,232 @@
+# Single source of truth for John's Stripe billing turn-on card.
+# Render with: uv run python scripts/render_billing_turn_on_card.py
+# Agents never flip these values; John does the one click himself.
+
+meta:
+  title: Stripe billing turn-on card
+  audience: John (founder operator)
+  scope: documentation and machine checks only; no env, Terraform, or live flips in this PR
+  related_docs:
+    - docs/stripe-billing-activation.md
+    - docs/stripe-billing-existing-user-trace.md
+    - scripts/stripe_checkout_activation_preflight.py
+
+live_user_line: >-
+  Existing users tonight: every current practice stays on emailed invoice; no
+  card is asked for and no new step or wall appears.
+
+prices:
+  - setting: STRIPE_PRICE_ID
+    audience: public (direct and catholic via price_id_for_practice)
+    unit_amount_cents: 9000
+    dollars: 90
+    interval: month
+    per: clinician seat
+    currency: usd
+    shape: licensed monthly recurring per_unit
+  - setting: STRIPE_MCD_PRICE_ID
+    audience: mcd (origin_channel == "mcd" via price_id_for_practice)
+    unit_amount_cents: 6000
+    dollars: 60
+    interval: month
+    per: clinician seat
+    currency: usd
+    shape: licensed monthly recurring per_unit
+  - setting: STRIPE_LEGACY_PRICE_IDS
+    audience: already-bound subscriptions only (not new Checkout)
+    unit_amount_cents: 8900
+    dollars: 89
+    interval: month
+    per: clinician seat
+    note: comma-separated legacy price IDs accepted for bound subs; new Checkout uses only the mapped current price
+
+# Setting names that must appear by name only (never as secret values).
+secrets_by_name_only:
+  - STRIPE_WEBHOOK_SECRET
+  - STRIPE_SECRET_KEY
+
+# Names referenced by the card that must exist in application code.
+# status: present | missing
+settings:
+  - name: STRIPE_INTEGRATION_ENABLED
+    status: present
+    code: app/configuration/stripe.py
+    role: gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness
+    before_turn_on: true
+    after_one_click: true
+    changed_by_one_click: false
+  - name: STRIPE_BILLING_ENABLED
+    status: present
+    code: app/configuration/stripe.py
+    role: acquisition kill switch; required for stripe_billing_configured() and new Checkout
+    before_turn_on: false
+    after_one_click: true
+    changed_by_one_click: true
+  - name: PUBLIC_ONBOARDING_ENABLED
+    status: present
+    code: app/configuration/public_onboarding.py
+    role: public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured()
+    before_turn_on: true
+    after_one_click: true
+    changed_by_one_click: false
+    note: >-
+      Composed readiness turns on with billing. The /public-onboarding/v1 router
+      is registered only when PUBLIC_ONBOARDING_ENABLED and stripe_billing_configured()
+      are both true.
+  - name: STRIPE_PRICE_ID
+    status: present
+    code: app/configuration/stripe.py
+    role: public $90 per clinician per month price id
+    changed_by_one_click: false
+  - name: STRIPE_MCD_PRICE_ID
+    status: present
+    code: app/configuration/stripe.py
+    role: MCD $60 per clinician per month price id
+    changed_by_one_click: false
+  - name: STRIPE_LEGACY_PRICE_IDS
+    status: present
+    code: app/configuration/stripe.py
+    role: accepted bound-subscription legacy price ids (today's $89 class)
+    changed_by_one_click: false
+  - name: STRIPE_WEBHOOK_SECRET
+    status: present
+    code: app/configuration/stripe.py
+    role: webhook signing secret setting name only; required for stripe_webhook_configured()
+    changed_by_one_click: false
+  - name: STRIPE_SECRET_KEY
+    status: present
+    code: app/configuration/stripe.py
+    role: Stripe API secret key setting name only; never printed
+    changed_by_one_click: false
+  - name: STRIPE_ACCOUNT_ID
+    status: present
+    code: app/configuration/stripe.py
+    role: expected Stripe account id for runtime and preflight verification
+    changed_by_one_click: false
+  - name: STRIPE_PORTAL_CONFIGURATION_ID
+    status: present
+    code: app/configuration/stripe.py
+    role: pinned customer portal configuration (bpc_...); required for acquisition readiness
+    changed_by_one_click: false
+  - name: STRIPE_LIVE_MODE
+    status: present
+    code: app/configuration/stripe.py
+    role: live vs test mode expectation for key and price checks
+    changed_by_one_click: false
+  - name: STRIPE_API_VERSION
+    status: present
+    code: app/configuration/stripe.py
+    role: must equal SUPPORTED_STRIPE_API_VERSION for runtime readiness
+    changed_by_one_click: false
+  - name: price_id_for_practice
+    status: present
+    code: app/services/stripe_billing.py
+    role: maps origin_channel mcd -> STRIPE_MCD_PRICE_ID; direct/catholic -> STRIPE_PRICE_ID
+    changed_by_one_click: false
+  - name: bill-by-invoice
+    status: present
+    code: app/cli/__init__.py (command) / app/services/invoice_billing.py (bill_by_invoice)
+    role: operator emailed-invoice lane; defaults to dry-run; --no-dry-run creates send_invoice subscription
+    changed_by_one_click: false
+  - name: checkout_required_at
+    status: missing
+    code: null
+    role: requested cutover marker for practices that must take Checkout
+    note: >-
+      Not present anywhere in the repository. There is no Practice field or
+      setting of this name. Existing vs new Checkout duty is not stamped by a
+      checkout_required_at timestamp today.
+
+one_click:
+  summary: >-
+    John flips STRIPE_BILLING_ENABLED from false to true in the live
+    environment vault/setting he already controls. Agents never do this.
+  changes:
+    - setting: STRIPE_BILLING_ENABLED
+      from: "false"
+      to: "true"
+      effect: >-
+        stripe_billing_configured() can become true (when webhook secret,
+        portal configuration, both current prices, and integration readiness
+        are already satisfied), which enables new Checkout Sessions and, when
+        PUBLIC_ONBOARDING_ENABLED is already true, registers the public
+        onboarding capability router.
+  does_not_change:
+    - STRIPE_INTEGRATION_ENABLED (stays true; keep webhooks and maintenance)
+    - PUBLIC_ONBOARDING_ENABLED (already true; composed readiness follows billing)
+    - STRIPE_PRICE_ID / STRIPE_MCD_PRICE_ID / STRIPE_LEGACY_PRICE_IDS values
+    - STRIPE_WEBHOOK_SECRET / STRIPE_SECRET_KEY values
+    - any Practice entitlement, exemption, trial, or invoice-lane row by itself
+    - bill-by-invoice history for practices already on send_invoice
+
+pre_checks:
+  - id: integration_on_billing_off
+    check: STRIPE_INTEGRATION_ENABLED is true and STRIPE_BILLING_ENABLED is false
+  - id: prices_distinct
+    check: STRIPE_PRICE_ID and STRIPE_MCD_PRICE_ID are distinct price_ values for $90 and $60
+  - id: legacy_inventory
+    check: STRIPE_LEGACY_PRICE_IDS lists today's $89 class before any production repoint
+  - id: webhook_secret_named
+    check: STRIPE_WEBHOOK_SECRET is set (whsec_...) — reference by setting name only
+  - id: portal_pinned
+    check: STRIPE_PORTAL_CONFIGURATION_ID is a reviewed bpc_ configuration
+  - id: public_onboarding_flag
+    check: PUBLIC_ONBOARDING_ENABLED is already true if the public lane should open with billing
+  - id: drain_preflight
+    check: >-
+      Run scripts/stripe_checkout_activation_preflight.py to dry-run/apply until
+      ready_for_acquisition is true (see docs/stripe-billing-activation.md)
+  - id: invoice_lane_for_current
+    check: >-
+      Current practices that should stay on emailed invoice already have an open
+      invoice lane (bill-by-invoice --no-dry-run) and/or an active comp/pilot/paid
+      path; do not rely on a checkout_required_at stamp (missing)
+
+post_checks:
+  - id: billing_flag_true
+    check: STRIPE_BILLING_ENABLED is true
+  - id: integration_still_true
+    check: STRIPE_INTEGRATION_ENABLED remains true
+  - id: acquisition_ready
+    check: stripe_billing_configured() is true in the running app
+  - id: existing_access
+    check: Existing entitled practices still pass entitlement / doctor_access gates
+  - id: invoice_refuses_card_checkout
+    check: Open invoice-lane practices raise StripeManagedBilling on create_checkout_session
+  - id: new_public_needs_checkout
+    check: New public_self_service practices still require Checkout for entitlement
+
+undo:
+  summary: >-
+    Flip STRIPE_BILLING_ENABLED back to false first. Keep STRIPE_INTEGRATION_ENABLED
+    true so webhooks, portal, and quantity reconciliation continue. Do not clear
+    STRIPE_WEBHOOK_SECRET or STRIPE_SECRET_KEY as part of undo.
+  steps:
+    - Set STRIPE_BILLING_ENABLED=false
+    - Confirm stripe_billing_configured() is false and new Checkout creation refuses
+    - Confirm STRIPE_INTEGRATION_ENABLED stays true
+    - Re-run any operator invoice attention alerts; do not revoke existing access
+
+gaps:
+  - id: checkout_required_at_missing
+    severity: blocking_for_full_live_user_claim
+    detail: >-
+      checkout_required_at does not exist in code. The turn-on cannot stamp
+      "practices created after tonight must Checkout" on a Practice row.
+  - id: entitled_trial_checkout_affordance
+    severity: blocking_for_full_live_user_claim
+    detail: >-
+      When billing is configured, PracticeJoinPanel.billingActionKind returns
+      "checkout" for entitled practices that are not exempt, not pilot, and not
+      already subscription-manageable. Those owners see an optional "Add payment
+      now" control. That is a new step/affordance relative to billing-off.
+      Backend create_checkout_session still refuses org/exempt/invoice-managed
+      practices (StripeManagedBilling), but a plain managed trial without those
+      protections can start Checkout after the flip.
+  - id: public_onboarding_composed
+    severity: informational
+    detail: >-
+      public_onboarding_configured() requires stripe_billing_configured(). The
+      public onboarding capability router is therefore dark while billing is off
+      even if PUBLIC_ONBOARDING_ENABLED is already true; the one click opens that
+      composed surface.
