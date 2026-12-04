@@ -594,6 +594,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Free runner disk space for the staging image and archive
+        run: |
+          df -h /
+          # These SDKs share the Docker filesystem and are unused by this build.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
       - name: Set up protected-master build runner without shared caches
         uses: ./.github/actions/common-setup
         timeout-minutes: 10
