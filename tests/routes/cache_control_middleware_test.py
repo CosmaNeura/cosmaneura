@@ -83,12 +83,12 @@ def test_authenticated_schedule_list_has_no_store_headers(
 async def test_404_response_has_no_store_headers(aclient):
     """Even error responses must carry the cache-defeating headers.
 
-    Uses an unknown Recall ZAK token — a GET route that explicitly raises 404
+    Uses an unknown Recall OBF token — a GET route that explicitly raises 404
     when the token is not found in Redis, reliably bypassing the SPA catch-all.
     """
     response = await aclient.get(
         api_app.url_path_for(
-            "recall_zak_callback", token="this-token-does-not-exist-in-redis"
+            "recall_obf_callback", token="this-token-does-not-exist-in-redis"
         )
     )
 

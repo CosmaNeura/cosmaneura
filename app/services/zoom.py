@@ -33,7 +33,7 @@ ZoomOperation = Literal[
     "get_meeting",
     "get_user_meetings",
     "get_user_profile",
-    "get_zak_token",
+    "get_obf_token",
     "refresh_token",
     "revoke_token",
 ]
@@ -240,23 +240,28 @@ def revoke_token(doctor: Doctor) -> None:
     integration.delete()
 
 
-def get_zak_token(doctor: Doctor) -> str:
+def get_obf_token(doctor: Doctor, meeting_id: str) -> str:
     integration = get_zoom_integration(doctor)
-    assert integration, "doctor has no zoom integration"
+    if integration is None:
+        raise ZoomIntegrationInvalid("doctor has no Zoom integration")
 
     data = _zoom_get(
-        f"/users/{integration.provider_user_id}/token",
+        "/users/me/token",
         integration=integration,
-        operation="get_zak_token",
-        params={"type": "zak"},
+        operation="get_obf_token",
+        params={"type": "onbehalf", "meeting_id": meeting_id},
     )
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token or any(c.isspace() for c in token):
+        raise ValueError("Zoom did not return a usable OBF token")
+
     log.info(
-        "zoom zak token obtained",
+        "zoom OBF token obtained",
         doctor_ref=provider_log_ref(str(doctor.id)),
-        operation="get_zak_token",
+        operation="get_obf_token",
         status="succeeded",
     )
-    return data["token"]
+    return token
 
 
 def get_user_display_name(doctor: Doctor) -> str:

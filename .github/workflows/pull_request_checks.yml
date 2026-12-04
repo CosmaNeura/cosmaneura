@@ -177,12 +177,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Free hosted runner disk for the two cold image builds
-        if: runner.environment == 'github-hosted'
+      - name: Free disk space for the two cold image builds
         run: |
-          # This Linux container build never uses the hosted Android SDK.
-          sudo rm -rf -- /usr/local/lib/android/sdk
-          df -h /var/lib/docker
+          df -h /
+          # This job uses Docker, Python and Nixpacks. These preinstalled SDKs
+          # occupy the same filesystem as the Docker image store.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
