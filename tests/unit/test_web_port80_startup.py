@@ -28,20 +28,15 @@ def _free_host_port() -> int:
 def _wait_http(url: str, timeout: float = 30.0) -> httpx.Response:
     deadline = time.time() + timeout
     last: Exception | None = None
-    last_status: int | None = None
     while time.time() < deadline:
         try:
             response = httpx.get(url, timeout=0.5)
-            last_status = response.status_code
             if response.status_code == 200:
                 return response
         except httpx.HTTPError as exc:
             last = exc
         time.sleep(0.05)
-    raise AssertionError(
-        f"server never became ready at {url}: last_error={last!r} "
-        f"last_status={last_status}"
-    )
+    raise AssertionError(f"server never became ready at {url}: {last}")
 
 
 def test_production_web_start_binds_port_80_and_serves_healthcheck(tmp_path):
@@ -148,14 +143,7 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            # Pin to Core's locked API surface. Unpinned `pip install fastapi`
-            # recently pulls a telemetry-enabled release whose logger contract
-            # is incompatible with structlog and 500s /healthcheck after bind.
-            "pip install --quiet"
-            " 'uvicorn==0.34.2'"
-            " 'fastapi==0.141.1'"
-            " 'httpx==0.28.1'"
-            " 'structlog==25.2.0'"
+            "pip install --quiet uvicorn fastapi httpx structlog"
             " && python /port80_harness.py",
         ],
         capture_output=True,
@@ -191,15 +179,7 @@ if __name__ == "__main__":
             + logs.stdout
             + logs.stderr
         )
-        try:
-            response = _wait_http(f"http://127.0.0.1:{host_port}/healthcheck")
-        except AssertionError as exc:
-            logs = subprocess.run(
-                ["docker", "logs", name], capture_output=True, text=True
-            )
-            raise AssertionError(
-                f"{exc}\ndocker logs:\n{logs.stdout}{logs.stderr}"
-            ) from exc
+        response = _wait_http(f"http://127.0.0.1:{host_port}/healthcheck")
         assert response.status_code == 200 and response.json() == {"status": "ok"}
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
