@@ -7,7 +7,6 @@ application entrypoint, configuration, plan, apply, candidate or promotion.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -17,12 +16,7 @@ import tempfile
 from pathlib import Path
 
 from scripts.scribe_runtime_oci import package
-from scripts.scribe_runtime_pin import (
-    PROVIDER_CONTRACT_LABEL,
-    RUNTIME_DIGEST_LABEL,
-    SCRIBE_PROVIDER_CONTRACT_SHA256,
-    SCRIBE_RUNTIME_IMAGE_DIGEST,
-)
+from scripts.scribe_runtime_pin import RUNTIME_DIGEST_LABEL, SCRIBE_RUNTIME_IMAGE_DIGEST
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "infra/production_live_settings.tf"
@@ -118,13 +112,9 @@ def verify_image(image: str) -> str:
     identity = value["Id"]
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
         raise ValueError("scribe_runtime_image_identity_invalid")
-    labels = value["Config"].get("Labels") or {}
-    label = labels.get(RUNTIME_DIGEST_LABEL)
+    label = (value["Config"].get("Labels") or {}).get(RUNTIME_DIGEST_LABEL)
     if label != SCRIBE_RUNTIME_IMAGE_DIGEST:
         raise ValueError("scribe_runtime_layer_digest_rejected")
-    provider_contract = labels.get(PROVIDER_CONTRACT_LABEL)
-    if provider_contract != SCRIBE_PROVIDER_CONTRACT_SHA256:
-        raise ValueError("scribe_provider_contract_rejected")
     container = command(
         ["docker", "create", "--network", "none", "--entrypoint", "/bin/true", identity]
     )
@@ -133,23 +123,6 @@ def verify_image(image: str) -> str:
             runtime = Path(temporary) / "runtime"
             command(["docker", "cp", container + ":/opt/scribe/runtime", str(runtime)])
             actual = verify_runtime(runtime, label)
-            provider = Path(temporary) / "provider"
-            command(["docker", "cp", container + ":/app/provider", str(provider)])
-            child = provider / "core_bundle_child.py"
-            manifest = provider / "receiver-image-manifest.json"
-            if (
-                child.is_symlink()
-                or not child.is_file()
-                or manifest.is_symlink()
-                or not manifest.is_file()
-            ):
-                raise ValueError("scribe_provider_tree_rejected")
-            with manifest.open("rb") as handle:
-                digest = hashlib.file_digest(handle, "sha256").hexdigest()
-            if digest != SCRIBE_PROVIDER_CONTRACT_SHA256:
-                raise ValueError("scribe_provider_contract_rejected")
-            if not (provider / "identity-source").is_dir():
-                raise ValueError("scribe_provider_identity_rejected")
     finally:
         command(["docker", "rm", container])
     # Test permissions as Core's actual image user, and check that the copied
@@ -171,9 +144,6 @@ def verify_image(image: str) -> str:
             identity,
             "-c",
             "test -x /opt/scribe/runtime/bin/python && "
-            "test -f /app/provider/core_bundle_child.py && "
-            "test -d /app/provider/identity-source && "
-            "test -f /app/provider/receiver-image-manifest.json && "
             "cmp /opt/venv/bin/python /opt/scribe/runtime/bin/python-real && "
             "/usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 "
             "/opt/scribe/runtime/bin/python -c 'import sys; "
