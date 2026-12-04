@@ -12,6 +12,7 @@ import os
 import socket
 import subprocess
 import time
+from importlib.metadata import distributions
 from pathlib import Path
 
 import httpx
@@ -111,6 +112,16 @@ if __name__ == "__main__":
         encoding="utf-8",
     )
 
+    # Match the locked test environment when pip resolves the container's web stack.
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text(
+        "".join(
+            sorted(
+                f"{dist.metadata['Name']}=={dist.version}\n" for dist in distributions()
+            )
+        ),
+        encoding="utf-8",
+    )
     host_port = _free_host_port()
     image = "python:3.13-slim"
     name = f"cosmaneura-web80-{os.getpid()}-{host_port}"
@@ -134,6 +145,8 @@ if __name__ == "__main__":
             f"{ROOT}:/app:ro",
             "-v",
             f"{harness}:/port80_harness.py:ro",
+            "-v",
+            f"{constraints}:/constraints.txt:ro",
             "-e",
             "PORT=80",
             "-e",
@@ -143,7 +156,7 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            "pip install --quiet uvicorn fastapi httpx structlog"
+            "pip install --quiet -c /constraints.txt uvicorn fastapi httpx structlog"
             " && python /port80_harness.py",
         ],
         capture_output=True,
