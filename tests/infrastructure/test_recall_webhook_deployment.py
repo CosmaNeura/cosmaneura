@@ -1463,3 +1463,38 @@ def test_release_recall_gate_accepts_exactly_one_of_verified_or_deferred(
             "exactly one of provider_signed_recall_callback_verified or "
             "recall_callback_deferred_recall_off" in combined
         )
+
+
+@pytest.mark.parametrize(
+    ("verified", "deferred", "prep", "allowed"),
+    [
+        ("true", "false", "true", True),
+        ("true", "false", "false", True),
+        ("false", "true", "true", True),
+        ("false", "true", "false", False),
+        ("false", "false", "true", False),
+        ("true", "true", "true", False),
+    ],
+)
+def test_manual_session_prep_recall_deferral(
+    tmp_path, verified, deferred, prep, allowed
+):
+    workflow = _read(".github/workflows/build_and_publish_local.yml")
+    step = workflow.split("      - name: Require provider-signed callback gate", 1)[
+        1
+    ].split("      - name:", 1)[0]
+    summary = tmp_path / "summary.md"
+    summary.touch()
+    result = subprocess.run(
+        ["bash", "-c", textwrap.dedent(step.split("        run: |\n", 1)[1])],
+        env={
+            "PROVIDER_CALLBACK_VERIFIED": verified,
+            "RECALL_DEFERRED": deferred,
+            "SESSION_PREP_FRONTEND": prep,
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        capture_output=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == allowed
+    assert bool(summary.read_text()) == (allowed and deferred == "true")
