@@ -46,6 +46,7 @@ from app.configuration.authority import AUTHORITY_KERNEL_SETTINGS
 from app.configuration.medication import held_medication_writes_enabled
 from app.configuration.redis import get_redis
 from app.configuration.scribe_encounters import SCRIBE_ENCOUNTER_SETTINGS
+from app.configuration.public_onboarding import public_onboarding_configured
 from app.configuration.stripe import (
     stripe_billing_configured,
     stripe_portal_configured,
@@ -1512,6 +1513,7 @@ def _practice_payload(
             practice
         ),
         billing_checkout_available_at=stripe_billing.checkout_deferred_until(practice),
+        checkout_required=practice.checkout_required_at is not None,
         entitled=practice.entitled(),
         subscription_status=practice.subscription_status,
         seat_summary=(
@@ -1597,6 +1599,8 @@ class PracticeStatus(BaseModel, extra="forbid"):
     billing_checkout_resumable: bool
     billing_subscription_manageable: bool
     billing_checkout_available_at: datetime | None
+    checkout_required: bool
+    "True when create_practice stamped checkout_required_at under public onboarding."
     entitled: bool
     subscription_status: str | None
     seat_summary: BillingSeatSummary | None
@@ -1891,6 +1895,12 @@ def create_practice(request: Request, data: CreatePracticeBody) -> PracticeStatu
             # must not imply that a not-yet-built capability is active.
             pastoral_pack=False,
             acquisition_source=PracticeAcquisitionSource.public_self_service.value,
+            # Stamp only for practices founded while public onboarding is live.
+            # Existing rows stay NULL forever — never backfill from created_at
+            # or acquisition_source.
+            checkout_required_at=(
+                datetime.now(timezone.utc) if public_onboarding_configured() else None
+            ),
         )
         session.add(practice)
         session.flush()
@@ -2716,6 +2726,7 @@ def lookup_practice(request: Request, data: JoinCodeBody) -> PracticeLookupResul
             billing_checkout_available_at=stripe_billing.checkout_deferred_until(
                 practice
             ),
+            checkout_required=practice.checkout_required_at is not None,
             entitled=practice.entitled(),
             subscription_status=practice.subscription_status,
             seat_summary=None,
@@ -3051,6 +3062,17 @@ def complete_onboarding(request: Request) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The Cosmaneura Inc BAA must be in force before Cosmas will process PHI.",
         )
+    member = _membership_for(doctor)
+    practice = Practice.get(id=member.practice_id) if member else None
+    if (
+        practice is not None
+        and practice.checkout_required_at is not None
+        and not practice.entitled()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Checkout is required before Cosmas can finish onboarding.",
+        )
     doctor_ref = doctor.id
     doctor.onboarding_completed_at = datetime.now(timezone.utc)
     with get_session() as session:
@@ -3186,6 +3208,22 @@ def create_billing_checkout(
             detail=(
                 "This practice already has a Stripe subscription. Use the billing "
                 "portal to update payment or resume service."
+            ),
+        )
+    # Entitled practices without the create-time marker keep today's access and
+    # must not be pushed into Checkout. Lapsed (not entitled) practices may
+    # still open Checkout to return, with or without the marker. Resuming an
+    # already-open session is always allowed.
+    if (
+        practice.entitled()
+        and practice.checkout_required_at is None
+        and not resumable
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This practice does not require Checkout. Existing access is "
+                "unchanged."
             ),
         )
 
