@@ -158,7 +158,7 @@ def source_context(repository: Path, output: Path) -> None:
 
 def prepare_runtime(
     core_image: str, root: Path, builder: str | None = None
-) -> tuple[Path, str, str, str, str, list[str]]:
+) -> tuple[Path, str, str, str, str, str, list[str]]:
     """Run the identical refused-unless-reviewed builder and package path."""
     core_archive = root / "core.tar"
     command(["docker", "image", "save", "--output", str(core_archive), core_image])
@@ -303,7 +303,9 @@ def _load_scribe_module(repository: Path, name: str):
 def fetch_qualified_identity_fixture(destination: Path) -> Path:
     """Download and verify the reviewed offline identity fixture zip."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(SCRIBE_QUALIFIED_IDENTITY_FIXTURE_URL, timeout=60) as response:
+    with urllib.request.urlopen(
+        SCRIBE_QUALIFIED_IDENTITY_FIXTURE_URL, timeout=60
+    ) as response:
         payload = response.read()
     if hashlib.sha256(payload).hexdigest() != SCRIBE_QUALIFIED_IDENTITY_FIXTURE_SHA256:
         raise ValueError("scribe_provider_identity_fixture_rejected")
@@ -313,18 +315,24 @@ def fetch_qualified_identity_fixture(destination: Path) -> Path:
 
 
 def stage_provider_tree(repository: Path, output: Path) -> str:
-    """Prepare sealed receiver files into the final /app/provider layout."""
+    """Prepare sealed receiver files into the final /app/provider layout.
+
+    Uses prepare_receiver_image_context only. The Scribe check module imports
+    httpx for an ASGI smoke that Core's bare python3 build path does not carry;
+    contract identity is the sha256 of receiver-image-manifest.json vs the pin.
+    """
     if output.exists():
         raise ValueError("scribe_provider_output_exists")
     with tempfile.TemporaryDirectory(prefix="core-scribe-provider-") as temporary:
         root = Path(temporary)
-        archive = fetch_qualified_identity_fixture(root / "qualified-native-identity-v1.zip")
+        archive = fetch_qualified_identity_fixture(
+            root / "qualified-native-identity-v1.zip"
+        )
         qualified = root / "qualified-receiver"
         with zipfile.ZipFile(archive) as zipped:
             zipped.extractall(qualified)
         sealed = root / "sealed"
         preparer = _load_scribe_module(repository, "prepare_receiver_image_context")
-        checker = _load_scribe_module(repository, "check_receiver_image_context")
         preparer.prepare_context(
             repository,
             qualified,
@@ -333,10 +341,17 @@ def stage_provider_tree(repository: Path, output: Path) -> str:
             uv_builder_image=SCRIBE_RECEIVER_UV_BUILDER_IMAGE,
             python_runtime_image=SCRIBE_RECEIVER_PYTHON_RUNTIME_IMAGE,
         )
-        checker.inspect_context(sealed, SCRIBE_SOURCE_REVISION)
-        contract = checker.sha256(sealed / "receiver-image-manifest.json")
+        manifest = sealed / "receiver-image-manifest.json"
+        if manifest.is_symlink() or not manifest.is_file():
+            raise ValueError("scribe_provider_manifest_rejected")
+        with manifest.open("rb") as handle:
+            contract = hashlib.file_digest(handle, "sha256").hexdigest()
         if contract != SCRIBE_PROVIDER_CONTRACT_SHA256:
             raise ValueError("scribe_provider_contract_rejected")
+        if not (sealed / "identity-source").is_dir():
+            raise ValueError("scribe_provider_identity_rejected")
+        if not (sealed / "receiver" / "core_bundle_child.py").is_file():
+            raise ValueError("scribe_provider_child_missing")
         output.mkdir(parents=True)
         shutil.copytree(sealed / "receiver", output, dirs_exist_ok=True)
         shutil.copytree(sealed / "identity-source", output / "identity-source")
