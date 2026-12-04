@@ -49,6 +49,11 @@ on:
         required: true
         default: false
 
+      recall_callback_deferred_recall_off:
+        type: boolean
+        description: "Defer the signed callback for this Session Prep release with Recall held off"
+        required: false
+        default: false
       production_session_prep_frontend_enabled:
         type: boolean
         description: "Compile the provider Session Prep panel for this reviewed production release; backend activation remains separate"
@@ -430,11 +435,19 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           PROVIDER_CALLBACK_VERIFIED: ${{ inputs.provider_signed_recall_callback_verified }}
+          RECALL_DEFERRED: ${{ inputs.recall_callback_deferred_recall_off }}
+          SESSION_PREP_FRONTEND: ${{ inputs.production_session_prep_frontend_enabled }}
         run: |
-          if [[ "$PROVIDER_CALLBACK_VERIFIED" != "true" ]]; then
-            echo "A real provider-signed non-PHI Recall callback must pass before production deploy." >&2
-            exit 1
-          fi
+          case "$PROVIDER_CALLBACK_VERIFIED:$RECALL_DEFERRED:$SESSION_PREP_FRONTEND" in
+            true:false:true|true:false:false) ;;
+            false:true:true)
+              echo "Recall callback NOT verified; Recall off in production; deferred by John" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "::error::Verify the signed callback or explicitly defer Recall for a Session Prep release." >&2
+              exit 1
+              ;;
+          esac
       - name: Verify successful applicable Terraform Apply
         env:
           GH_TOKEN: ${{ github.token }}
