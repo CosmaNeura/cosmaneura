@@ -129,7 +129,8 @@ Existing and new active accounts then qualify automatically for their own visits
 Use `.github/workflows/build_and_publish_local.yml` with `release_action=prepare`,
 then `release_action=promote`. Both dispatches include
 `github_hosted_fallback_authorized=true`, the applicable `terraform_apply_run_id`,
-`provider_signed_recall_callback_verified=true`,
+either `provider_signed_recall_callback_verified=true` or the explicit
+`recall_callback_deferred_recall_off=true` attestation while Recall is off,
 `production_session_prep_frontend_enabled=true`, and
 `production_session_prep_reviewed_core_sha` equal to the final reviewed master SHA.
 Promotion also supplies that successful `producer_run_id`, `producer_run_attempt`

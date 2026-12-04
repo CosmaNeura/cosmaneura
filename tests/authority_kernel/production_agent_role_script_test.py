@@ -127,6 +127,13 @@ class FakeClient(role_plan.Client):
         return copy.deepcopy(SOURCE)
 
     def json(self, args: list[str]) -> Any:
+        if args[:3] == ["az", "identity", "list"]:
+            return self.state.get(
+                "inventory", [role_plan.PROVIDER_UAI, role_plan.PUBLIC_UAI]
+            )
+        if args[:2] == ["az", "rest"]:
+            assert "cosmaneura-web-prod-runtime" in args[args.index("--uri") + 1]
+            return self.state.get("public_directory_entries", {"value": []})
         assert args[:3] == ["az", "identity", "show"]
         key = "provider" if role_plan.PROVIDER_UAI in args else "public"
         return copy.deepcopy(self.state[key])
@@ -882,3 +889,34 @@ def test_staging_reconciler_source_is_not_extended_to_production() -> None:
     original = SCRIPT.with_name("reconcile-agent-api-role.sh").read_text()
     assert "--confirm-staging" in original and "provider staging UAI" in original
     assert "production-agent-api-role" not in original
+
+
+def test_dedicated_inventory_plans_only_provider_assignment() -> None:
+    client = FakeClient(fixture(ready=True))
+    client.state["inventory"] = [role_plan.PROVIDER_UAI.lower()]
+    client.state["provider"]["id"] = role_plan.PROVIDER_UAI.lower()
+    plan = role_plan.prepare(client, TARGETS, NOW)
+    assert plan["actions"] == ["assign_fixed_role_to_production_provider"]
+    role_plan.apply(client, TARGETS, plan, NOW + 1, True)
+    assert len(client.writes) == 1
+    assert client.writes[0][:2] == (
+        "POST",
+        f"servicePrincipals/{PRINCIPAL}/appRoleAssignments",
+    )
+
+
+@pytest.mark.parametrize(
+    "inventory,entries",
+    [
+        ([], {"value": []}),
+        ([role_plan.PROVIDER_UAI, "unknown"], {"value": []}),
+        ([role_plan.PROVIDER_UAI], {"value": [{"id": PUBLIC_PRINCIPAL}]}),
+        ([role_plan.PROVIDER_UAI], {"value": [], "@odata.nextLink": "next"}),
+    ],
+)
+def test_ambiguous_dedicated_inventory_refuses(inventory, entries) -> None:
+    client = FakeClient(fixture(ready=True))
+    client.state.update(inventory=inventory, public_directory_entries=entries)
+    with pytest.raises(role_plan.Refused):
+        role_plan.prepare(client, TARGETS, NOW)
+    assert not client.writes
