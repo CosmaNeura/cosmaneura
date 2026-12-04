@@ -45,7 +45,9 @@ def test_pin_and_runtime_module_hash_unchanged():
 def test_vendor_bundle_matches_pinned_sha256():
     vendor = ROOT / SCRIBE_SOURCE_VENDOR
     assert vendor.is_file()
-    assert hashlib.sha256(vendor.read_bytes()).hexdigest() == SCRIBE_SOURCE_VENDOR_SHA256
+    assert (
+        hashlib.sha256(vendor.read_bytes()).hexdigest() == SCRIBE_SOURCE_VENDOR_SHA256
+    )
 
 
 def test_fetch_prefers_vendor_without_network_or_token(tmp_path, monkeypatch):
@@ -101,17 +103,22 @@ def test_remote_fetch_sends_authentication_and_fails_closed_without_it(
     with pytest.raises(ValueError, match="scribe_runtime_source_auth_required"):
         builder.fetch_scribe_source(tmp_path / "missing-auth")
 
-    seen: dict[str, object] = {}
+    seen_argv: list[str] = []
+    seen_token_in_argv = False
+    seen_askpass: str | None = None
+    seen_fetch_token: str | None = None
+    seen_url: str | None = None
 
     def fake_run(arguments, **kwargs):
+        nonlocal seen_token_in_argv, seen_askpass, seen_fetch_token, seen_url
         environment = kwargs["env"]
-        seen["argv"] = list(arguments)
-        seen["token_in_argv"] = any(
+        seen_argv[:] = list(arguments)
+        seen_token_in_argv = any(
             "synthetic-token" in part for part in arguments if isinstance(part, str)
         )
-        seen["askpass"] = environment.get("GIT_ASKPASS")
-        seen["fetch_token"] = environment.get("SCRIBE_FETCH_TOKEN")
-        seen["url"] = arguments[arguments.index("--no-checkout") + 1]
+        seen_askpass = environment.get("GIT_ASKPASS")
+        seen_fetch_token = environment.get("SCRIBE_FETCH_TOKEN")
+        seen_url = arguments[arguments.index("--no-checkout") + 1]
         Path(arguments[-1]).mkdir()
         return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
 
@@ -119,12 +126,13 @@ def test_remote_fetch_sends_authentication_and_fails_closed_without_it(
     monkeypatch.setattr(builder.subprocess, "run", fake_run)
     monkeypatch.setattr(builder, "command", lambda arguments: "")
     builder.fetch_scribe_source(tmp_path / "authed")
-    assert seen["fetch_token"] == "synthetic-token"
-    assert seen["askpass"]
-    assert seen["token_in_argv"] is False
-    assert str(seen["url"]).startswith("https://x-access-token@github.com/")
-    assert "synthetic-token" not in str(seen["url"])
-    assert seen["argv"][:3] == ["git", "clone", "--quiet"]
+    assert seen_fetch_token == "synthetic-token"
+    assert seen_askpass
+    assert seen_token_in_argv is False
+    assert seen_url is not None
+    assert seen_url.startswith("https://x-access-token@github.com/")
+    assert "synthetic-token" not in seen_url
+    assert seen_argv[:3] == ["git", "clone", "--quiet"]
 
 
 def test_remote_auth_failure_is_fail_closed(tmp_path, monkeypatch):

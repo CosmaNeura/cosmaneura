@@ -6,8 +6,7 @@ SCRIBE_SOURCE_REVISION = "45e979fd680ed7b9aa5e3a5a4f6f7e72ff27618f"
 # the required scribe-runtime-real-build check stays green once the upstream
 # repository is private, without a new secret or cross-repo token.
 SCRIBE_SOURCE_VENDOR = (
-    "vendor/cosmaneura-scribe/"
-    "45e979fd680ed7b9aa5e3a5a4f6f7e72ff27618f.bundle"
+    "vendor/cosmaneura-scribe/45e979fd680ed7b9aa5e3a5a4f6f7e72ff27618f.bundle"
 )
 SCRIBE_SOURCE_VENDOR_SHA256 = (
     "2b2d9357e33172872d2ec513cbb3075e3a241b58b6fc994b9cfb2c943c7d7441"
