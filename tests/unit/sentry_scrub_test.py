@@ -189,7 +189,7 @@ def test_scrub_handles_minimal_events() -> None:
 def test_scrub_replaces_url_or_unknown_transaction_names() -> None:
     for source in ("url", "custom", None):
         event = {
-            "transaction": f"GET /external/v1/recall/zak/{SENTINEL}",
+            "transaction": f"GET /external/v1/recall/obf/{SENTINEL}",
             "transaction_info": {"source": source} if source else None,
         }
 

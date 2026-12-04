@@ -10,7 +10,7 @@ ALLOWED_OPERATIONS = {
     "get_meeting",
     "get_user_meetings",
     "get_user_profile",
-    "get_zak_token",
+    "get_obf_token",
     "refresh_token",
     "revoke_token",
 }

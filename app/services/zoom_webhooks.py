@@ -1,7 +1,10 @@
+import json
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+
+import httpx
 
 from app import log
 from app.celery import celery_app
@@ -13,7 +16,7 @@ from app.configuration.zoom import (
 )
 from app.environments import is_production, is_staging
 from app.jobs import merge_window, verify_bot_joined
-from app.routes.recall_callbacks import zak_token_redis_key
+from app.routes.recall_callbacks import obf_token_redis_key
 from app.services import (
     alerting,
     recall,
@@ -51,10 +54,8 @@ from sqlmodel import select
 # Recording resume is deliberately disabled until exact encounter-bound launch
 # authorization exists.
 MERGE_WINDOW_SECONDS = 600
-# Recall fetches the ZAK immediately while joining the just-created bot. Keep
-# its bearer URL valid only for that short join window; the callback consumes
-# it atomically on first use.
-_ZAK_URL_TOKEN_TTL_SECONDS = 5 * 60
+# Recall redeems an already-issued, short-lived OBF token at join time.
+_OBF_URL_TOKEN_TTL_SECONDS = 60
 # Serialize every Recall lifecycle transition for one Zoom meeting.  Recall
 # calls have a 30-second request timeout and start_recording can also wait up
 # to 45 seconds for the bot to become ready, so the lease is deliberately
@@ -749,6 +750,17 @@ def _start_appointment_session(
 
     boundary.require(LAUNCH_NETWORK_BUDGET_SECONDS)
 
+    try:
+        obf_token = zoom_service.get_obf_token(doctor, str(meeting_id))
+    except (zoom_service.ZoomIntegrationInvalid, httpx.HTTPError, ValueError):
+        log.warning(
+            "cannot start appointment: Zoom OBF token unavailable",
+            doctor_ref=provider_log_ref(doctor_id),
+            meeting_ref=provider_log_ref(str(meeting_id)),
+        )
+        return
+    boundary.require(LAUNCH_NETWORK_BUDGET_SECONDS)
+
     appointment = _consume_bound_appointment(
         doctor_id,
         str(meeting_id),
@@ -760,17 +772,17 @@ def _start_appointment_session(
         return
     boundary.require(LAUNCH_NETWORK_BUDGET_SECONDS)
 
-    # Recall fetches the ZAK just-in-time from our /external/v1/recall/zak/{token}
-    # endpoint when the bot joins. The token in the URL is the only auth Recall
-    # sends, so it must be unguessable and short-lived; we map it to the doctor
-    # in Redis with the same TTL as the ZAK itself.
     url_token = secrets.token_urlsafe(32)
-    redis.set(zak_token_redis_key(url_token), doctor_id, ex=_ZAK_URL_TOKEN_TTL_SECONDS)
-    zak_url = f"{API_BASE_URL}/external/v1/recall/zak/{url_token}"
+    redis.set(
+        obf_token_redis_key(url_token),
+        json.dumps([doctor_id, obf_token]),
+        ex=_OBF_URL_TOKEN_TTL_SECONDS,
+    )
+    obf_token_url = f"{API_BASE_URL}/external/v1/recall/obf/{url_token}"
 
     bot_data = recall.create_bot(
         meeting_url=meeting_url,
-        zak_url=zak_url,
+        obf_token_url=obf_token_url,
         manual_recording=True,
         deadline=boundary.operation_deadline,
         before_mutation=lambda: boundary.require(LAUNCH_NETWORK_BUDGET_SECONDS),

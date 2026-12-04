@@ -101,7 +101,7 @@ def test_create_bot_keeps_manual_recording_and_forwards_metadata(monkeypatch):
 
     recall.create_bot(
         meeting_url="https://zoom.us/j/123",
-        zak_url="https://app.cosmaneura.com/external/v1/recall/zak/abc",
+        obf_token_url="https://app.cosmaneura.com/external/v1/recall/obf/abc",
         metadata={"doctor_id": "doctor_x", "meeting_id": "m1"},
     )
 
@@ -110,17 +110,18 @@ def test_create_bot_keeps_manual_recording_and_forwards_metadata(monkeypatch):
         "doctor_id": "doctor_x",
         "meeting_id": "m1",
     }
-    assert payload["bot_name"] == "Cosmas AI Note-Taker"
+    assert payload["bot_name"] == "Cosmas AI Scribe"
     # Recall's Create Bot payload must remain null so creation never starts a
     # recording. Start Recording supplies the full retention configuration.
     assert payload["recording_config"] is None
     zoom_cfg = payload["zoom"]
-    assert zoom_cfg["zak_url"] == (
-        "https://app.cosmaneura.com/external/v1/recall/zak/abc"
+    assert zoom_cfg["obf_token_url"] == (
+        "https://app.cosmaneura.com/external/v1/recall/obf/abc"
     )
     assert zoom_cfg["require_recording_permission"] is True
     assert zoom_cfg["request_recording_permission_on_host_join"] is True
-    assert "zak_token" not in zoom_cfg
+    assert "zak_url" not in zoom_cfg
+    assert "obf_token" not in zoom_cfg
 
 
 def test_create_bot_rejects_automatic_recording(monkeypatch):
@@ -132,7 +133,7 @@ def test_create_bot_rejects_automatic_recording(monkeypatch):
     with pytest.raises(ValueError, match="manual recording"):
         recall.create_bot(
             meeting_url="https://zoom.us/j/123",
-            zak_url="https://app.cosmaneura.com/external/v1/recall/zak/abc",
+            obf_token_url="https://app.cosmaneura.com/external/v1/recall/obf/abc",
             manual_recording=False,
         )
 
