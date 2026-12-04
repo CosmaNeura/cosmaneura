@@ -110,7 +110,7 @@ def test_create_bot_keeps_manual_recording_and_forwards_metadata(monkeypatch):
         "doctor_id": "doctor_x",
         "meeting_id": "m1",
     }
-    assert payload["bot_name"] == "Cosmas AI Scribe"
+    assert payload["bot_name"] == "Cosmas AI Note-Taker"
     # Recall's Create Bot payload must remain null so creation never starts a
     # recording. Start Recording supplies the full retention configuration.
     assert payload["recording_config"] is None
