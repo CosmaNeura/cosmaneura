@@ -116,7 +116,9 @@ if __name__ == "__main__":
     constraints = tmp_path / "constraints.txt"
     constraints.write_text(
         "".join(
-            sorted(f"{dist.metadata['Name']}=={dist.version}\n" for dist in distributions())
+            sorted(
+                f"{dist.metadata['Name']}=={dist.version}\n" for dist in distributions()
+            )
         ),
         encoding="utf-8",
     )
