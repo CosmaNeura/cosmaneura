@@ -177,6 +177,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Free hosted runner disk for the two cold image builds
+        if: runner.environment == 'github-hosted'
+        run: |
+          # This Linux container build never uses the hosted Android SDK.
+          sudo rm -rf -- /usr/local/lib/android/sdk
+          df -h /var/lib/docker
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
