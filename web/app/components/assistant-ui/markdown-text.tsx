@@ -13,12 +13,14 @@ import { FC, memo, useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { TooltipIconButton } from "~/components/assistant-ui/tooltip-icon-button";
+import { MarkdownImageText } from "~/components/shared/NoteMarkdown";
 import { cn } from "~/lib/utils";
 
 const MarkdownTextImpl = () => {
   return (
     <MarkdownTextPrimitive
       remarkPlugins={[remarkGfm]}
+      skipHtml
       className="aui-md"
       components={defaultComponents}
     />
@@ -128,5 +130,6 @@ const defaultComponents = memoizeMarkdownComponents({
       />
     );
   },
+  img: ({ alt }) => <MarkdownImageText alt={alt} />,
   CodeHeader,
 });

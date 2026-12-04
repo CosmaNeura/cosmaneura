@@ -1,5 +1,4 @@
 import { useRef } from "react"
-import Markdown from "react-markdown"
 import type { MetaFunction } from "react-router"
 
 import { Route } from "./+types/detail"
@@ -7,6 +6,7 @@ import { Route } from "./+types/detail"
 import { SidebarInset } from "@/components/ui/sidebar"
 import { CopyButton } from "~/components/shared/CopyButton"
 import { InnerScrollableContent } from "~/components/shared/InnerScrollableContent"
+import { NoteMarkdown } from "~/components/shared/NoteMarkdown"
 import { PageHeader } from "~/components/shared/PageHeader"
 import { StatusBadge } from "~/components/shared/StatusBadge"
 import { intakeDetail } from "~/configuration/client"
@@ -123,7 +123,7 @@ export function IntakeSummary({ summary }: { summary: string }) {
     <div className="space-y-3">
       <CopyButton htmlRef={summaryRef} label="Copy summary" />
       <div ref={summaryRef} className="prose-headings prose max-w-full">
-        <Markdown>{summary}</Markdown>
+        <NoteMarkdown>{summary}</NoteMarkdown>
       </div>
     </div>
   )
