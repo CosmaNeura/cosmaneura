@@ -32,30 +32,30 @@ class _CapturingLog:
         self.records.append({"event": event, **values})
 
 
-def test_recall_zak_access_log_redacts_path_token_and_query() -> None:
+def test_recall_obf_access_log_redacts_path_token_and_query() -> None:
     access_logging = _load_access_logging()
     captured = _CapturingLog()
     setattr(access_logging, "log", captured)
 
     app = FastAPI()
 
-    @app.get("/external/v1/recall/zak/{token}")
-    def recall_zak(token: str) -> dict[str, str]:
+    @app.get("/external/v1/recall/obf/{token}")
+    def recall_obf(token: str) -> dict[str, str]:
         return {"token": token}
 
     access_logging.add_middleware(app)
-    raw_token = "private-zak-bearer-sentinel"
+    raw_token = "private-obf-bearer-sentinel"
     raw_query = "patient-private-query-sentinel"
     with TestClient(app) as client:
         response = client.get(
-            f"/external/v1/recall/zak/{raw_token}?context={raw_query}"
+            f"/external/v1/recall/obf/{raw_token}?context={raw_query}"
         )
 
     assert response.status_code == 200
     serialized = json.dumps(captured.records, sort_keys=True)
     assert raw_token not in serialized
     assert raw_query not in serialized
-    assert "/external/v1/recall/zak/{token}" in serialized
+    assert "/external/v1/recall/obf/{token}" in serialized
     assert "query" not in serialized
 
 
