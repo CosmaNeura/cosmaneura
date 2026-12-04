@@ -26,21 +26,13 @@ def _free_host_port() -> int:
 
 
 def _wait_http(url: str, timeout: float = 30.0) -> httpx.Response:
-    """Poll until the published host port serves HTTP 200.
-
-    Capture non-200 status codes in the failure message so a broken harness
-    (for example FastAPI/structlog mismatch) is distinguishable from a
-    publish-port race.
-    """
-
     deadline = time.time() + timeout
-    last: Exception | int | None = None
+    last: Exception | None = None
     while time.time() < deadline:
         try:
             response = httpx.get(url, timeout=0.5)
             if response.status_code == 200:
                 return response
-            last = response.status_code
         except httpx.HTTPError as exc:
             last = exc
         time.sleep(0.05)
@@ -151,12 +143,7 @@ if __name__ == "__main__":
             image,
             "bash",
             "-lc",
-            # Pin to Core's known-good versions. Unpinned FastAPI pulls a
-            # telemetry path that TypeErrors against structlog.get_logger and
-            # makes /healthcheck return 500 while :80 is still listening.
-            "pip install --quiet"
-            ' "uvicorn==0.34.2" "fastapi==0.141.1"'
-            ' "httpx==0.28.1" "structlog==25.2.0"'
+            "pip install --quiet uvicorn fastapi httpx structlog"
             " && python /port80_harness.py",
         ],
         capture_output=True,
