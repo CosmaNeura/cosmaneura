@@ -5,21 +5,30 @@ Scribe's source is fetched from the reviewed vendor bundle of the immutable
 commit pin (or, when that bundle is absent, an authenticated GitHub fetch).
 Anonymous HTTPS fallback is refused. The OCI is rebuilt from locked
 dependencies, so no published runtime image or tag is needed.
+
+When production api_enabled is true, the final Core layer also ships the sealed
+receiver tree at /app/provider (identity-source + manifests, uid 10001) so the
+bundle child can start. Runtime-only layering (#995) omitted that tree and left
+CHILD_SCRIPT missing while the gateway still spawned it.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.request
 import uuid
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,7 +44,13 @@ from scripts.scribe_runtime_oci import (
 from scripts.scribe_runtime_pin import (
     BUILDKIT_IMAGE,
     DOCKERFILE_FRONTEND,
+    PROVIDER_CONTRACT_LABEL,
     RUNTIME_DIGEST_LABEL,
+    SCRIBE_PROVIDER_CONTRACT_SHA256,
+    SCRIBE_QUALIFIED_IDENTITY_FIXTURE_SHA256,
+    SCRIBE_QUALIFIED_IDENTITY_FIXTURE_URL,
+    SCRIBE_RECEIVER_PYTHON_RUNTIME_IMAGE,
+    SCRIBE_RECEIVER_UV_BUILDER_IMAGE,
     SCRIBE_RUNTIME_IMAGE_DIGEST,
     SCRIBE_SOURCE_REPOSITORY,
     SCRIBE_SOURCE_REVISION,
@@ -193,9 +208,9 @@ def source_context(repository: Path, output: Path) -> None:
     ).splitlines()
     if not names:
         raise ValueError("scribe_runtime_source_missing")
-    # Adapt the sealed runtime subset from prepare_core_bundle_context.py. The
-    # receiver identity checkpoint and migrations are outside the runtime-only
-    # builder target; no receiver context, configuration or identity is invented.
+    # Adapt the sealed runtime subset from prepare_core_bundle_context.py for the
+    # scribe-builder stage. The sealed receiver tree is prepared separately in
+    # stage_provider_tree() and layered beside /opt/scribe/runtime when api is on.
     for name in names:
         source = repository / name
         expected = subprocess.run(
@@ -245,7 +260,7 @@ def source_context(repository: Path, output: Path) -> None:
 
 def prepare_runtime(
     core_image: str, root: Path, builder: str | None = None
-) -> tuple[Path, str, str, str, str, list[str]]:
+) -> tuple[Path, str, str, str, str, str, list[str]]:
     """Run the identical refused-unless-reviewed builder and package path."""
     core_archive = root / "core.tar"
     command(["docker", "image", "save", "--output", str(core_archive), core_image])
@@ -349,7 +364,89 @@ def prepare_runtime(
         raise ValueError("scribe_runtime_built_module_rejected")
     normalize_build_runtime(runtime)
     actual = package(runtime, root / "runtime-oci")
-    return runtime, actual, core_ref, core_context, core_revision, base
+    return runtime, actual, core_ref, core_context, core_revision, core_user, base
+
+
+def _load_scribe_module(repository: Path, name: str):
+    path = repository / "scripts/standalone-provider" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"scribe_provider_{name}", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("scribe_provider_module_unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    # prepare_receiver imports sibling modules by bare name.
+    provider_dir = str(path.parent)
+    if provider_dir not in sys.path:
+        sys.path.insert(0, provider_dir)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fetch_qualified_identity_fixture(destination: Path) -> Path:
+    """Download and verify the reviewed offline identity fixture zip."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(
+        SCRIBE_QUALIFIED_IDENTITY_FIXTURE_URL, timeout=60
+    ) as response:
+        payload = response.read()
+    if hashlib.sha256(payload).hexdigest() != SCRIBE_QUALIFIED_IDENTITY_FIXTURE_SHA256:
+        raise ValueError("scribe_provider_identity_fixture_rejected")
+    destination.write_bytes(payload)
+    destination.chmod(0o644)
+    return destination
+
+
+def stage_provider_tree(repository: Path, output: Path) -> str:
+    """Prepare sealed receiver files into the final /app/provider layout.
+
+    Uses prepare_receiver_image_context only. The Scribe check module imports
+    httpx for an ASGI smoke that Core's bare python3 build path does not carry;
+    contract identity is the sha256 of receiver-image-manifest.json vs the pin.
+    """
+    if output.exists():
+        raise ValueError("scribe_provider_output_exists")
+    with tempfile.TemporaryDirectory(prefix="core-scribe-provider-") as temporary:
+        root = Path(temporary)
+        archive = fetch_qualified_identity_fixture(
+            root / "qualified-native-identity-v1.zip"
+        )
+        qualified = root / "qualified-receiver"
+        with zipfile.ZipFile(archive) as zipped:
+            zipped.extractall(qualified)
+        sealed = root / "sealed"
+        preparer = _load_scribe_module(repository, "prepare_receiver_image_context")
+        preparer.prepare_context(
+            repository,
+            qualified,
+            sealed,
+            source_revision=SCRIBE_SOURCE_REVISION,
+            uv_builder_image=SCRIBE_RECEIVER_UV_BUILDER_IMAGE,
+            python_runtime_image=SCRIBE_RECEIVER_PYTHON_RUNTIME_IMAGE,
+        )
+        manifest = sealed / "receiver-image-manifest.json"
+        if manifest.is_symlink() or not manifest.is_file():
+            raise ValueError("scribe_provider_manifest_rejected")
+        with manifest.open("rb") as handle:
+            contract = hashlib.file_digest(handle, "sha256").hexdigest()
+        if contract != SCRIBE_PROVIDER_CONTRACT_SHA256:
+            raise ValueError("scribe_provider_contract_rejected")
+        if not (sealed / "identity-source").is_dir():
+            raise ValueError("scribe_provider_identity_rejected")
+        if not (sealed / "receiver" / "core_bundle_child.py").is_file():
+            raise ValueError("scribe_provider_child_missing")
+        output.mkdir(parents=True)
+        shutil.copytree(sealed / "receiver", output, dirs_exist_ok=True)
+        shutil.copytree(sealed / "identity-source", output / "identity-source")
+        for name in (
+            "identity-source-manifest.json",
+            "receiver-image-manifest.json",
+        ):
+            shutil.copyfile(sealed / name, output / name)
+            (output / name).chmod(0o644)
+        child = output / "core_bundle_child.py"
+        if not child.is_file():
+            raise ValueError("scribe_provider_child_missing")
+        return contract
 
 
 def derive_runtime_digest(
@@ -397,22 +494,38 @@ def build(
         tempfile.TemporaryDirectory(prefix="core-scribe-build-") as temporary,
     ):
         root = Path(temporary)
-        runtime, actual, core_ref, core_context, core_revision, base = prepare_runtime(
-            core_image, root, selected_builder
-        )
+        (
+            runtime,
+            actual,
+            core_ref,
+            core_context,
+            core_revision,
+            core_user,
+            base,
+        ) = prepare_runtime(core_image, root, selected_builder)
         export = (
             ["--output", "type=oci,dest=" + str(output_oci)]
             if output_oci
             else ["--load", "--tag", output_image]
         )
         verify_runtime(runtime, actual)
+        provider = root / "provider"
+        contract = stage_provider_tree(root / "source", provider)
         runtime_ref = "scribe-runtime@" + SCRIBE_RUNTIME_IMAGE_DIGEST
         layer = root / "layer"
         layer.mkdir()
+        shutil.copytree(provider, layer / "provider")
         (layer / "Dockerfile").write_text(
             f"FROM {core_ref}\n"
+            f"USER 0:0\n"
             f"COPY --from={runtime_ref} /opt/scribe/runtime /opt/scribe/runtime\n"
+            f"COPY --chown=10001:10001 provider /app/provider\n"
+            f"RUN mkdir -p /app/provider-config /opt/scribe/encrypted-audio \\\n"
+            f" && chown 10001:10001 /app/provider-config /opt/scribe/encrypted-audio \\\n"
+            f" && chmod 0700 /app/provider-config /opt/scribe/encrypted-audio\n"
+            f"USER {core_user}\n"
             f'LABEL {RUNTIME_DIGEST_LABEL}="{SCRIBE_RUNTIME_IMAGE_DIGEST}" '
+            f'{PROVIDER_CONTRACT_LABEL}="{contract}" '
             f'com.cosmaneura.core-source-revision="{core_revision}" '
             f'com.cosmaneura.scribe-source-revision="{SCRIBE_SOURCE_REVISION}"\n'
         )
