@@ -306,13 +306,6 @@ jobs:
           python3 scripts/release_verified_candidate_ops.py admit-schema \
             --candidate-sha "$CANDIDATE_SHA" \
             --output "$RUNNER_TEMP/release-artifacts/schema-heads.json"
-      - name: Report disk space after production pull
-        if: always()
-        continue-on-error: true
-        run: |
-          df -h / || true
-          df -h "$GITHUB_WORKSPACE" || true
-          docker system df || true
       - name: Require a production checks receipt for the R2 transition
         env:
           PYTHONPATH: ${{ github.workspace }}/ops/production-checks
@@ -329,6 +322,13 @@ jobs:
           python3 scripts/release_verified_candidate_ops.py record-baseline \
             --baseline "$RUNNER_TEMP/release-artifacts/production-runtime-baseline.json" \
             --candidate-sha "$CANDIDATE_SHA" --running-source-sha "$running_sha"
+      - name: Report disk space after production pull
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h / || true
+          df -h "$GITHUB_WORKSPACE" || true
+          docker system df || true
       - name: Publish scanned image with equivalent Core admission checks
         id: production_digest
         env:
