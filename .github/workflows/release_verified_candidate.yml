@@ -152,6 +152,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Free disk space for the production image and archive
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          # Nixpacks and the image verifier share the runner disk. Neither uses these preinstalled SDKs.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost
+          # Unused images only; candidate/archive/OCI artifacts do not exist yet.
+          sudo docker system prune -af
+          df -h /
+      - name: Report disk space after free-disk
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h / || true
+          df -h "$GITHUB_WORKSPACE" || true
+          docker system df || true
       - uses: ./.github/actions/common-setup
         timeout-minutes: 10
         with:
@@ -176,12 +193,38 @@ jobs:
           chmod 0600 "$JAVASCRIPT_BUILD_ENV_JSON"
           cp -- "$JAVASCRIPT_BUILD_ENV_JSON" \
             "$RUNNER_TEMP/release-artifacts/production-frontend-build.artifact.json"
+      # Threshold 20GB: peak before production pull holds the candidate image in
+      # Docker, scribe's core.tar archive plus its OCI copy, Trivy (scan before
+      # tar save), and the scanned publish tar. Production pull is later, after
+      # the Docker store switch. Hosted runners start near 13GB free and OOM
+      # without Free disk; Free disk restores about 33GB free.
+      - name: Require free disk before production image build
+        run: |
+          set -euo pipefail
+          needed_gb=20
+          workspace_avail_gb=$(df -BG --output=avail "$GITHUB_WORKSPACE" | tail -n 1 | tr -dc '0-9')
+          docker_root=$(docker info -f '{{.DockerRootDir}}')
+          docker_avail_gb=$(df -BG --output=avail "$docker_root" | tail -n 1 | tr -dc '0-9')
+          echo "Workspace free: ${workspace_avail_gb}GB (path=$GITHUB_WORKSPACE)"
+          echo "Docker free: ${docker_avail_gb}GB (root=$docker_root)"
+          echo "Needed: ${needed_gb}GB"
+          if (( workspace_avail_gb < needed_gb || docker_avail_gb < needed_gb )); then
+            echo "::error::Insufficient disk before build: need ${needed_gb}GB free; workspace has ${workspace_avail_gb}GB, Docker has ${docker_avail_gb}GB."
+            exit 1
+          fi
       - name: Build production images from resolved public configuration
         run: just build
         env:
           CONTAINER_REGISTRY_HOST: ${{ vars.CONTAINER_REGISTRY_HOST || secrets.CONTAINER_REGISTRY_HOST }}
           JAVASCRIPT_BUILD_ENV_JSON: ${{ runner.temp }}/production-frontend-build.json
           PYTHON_ENV: production
+      - name: Report disk space after build
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h / || true
+          df -h "$GITHUB_WORKSPACE" || true
+          docker system df || true
       - name: Scan the built production image with Trivy before publish
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
@@ -193,6 +236,13 @@ jobs:
           docker pull "$TRIVY_IMAGE"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
             image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed "$image"
+      - name: Report disk space after Trivy
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h / || true
+          df -h "$GITHUB_WORKSPACE" || true
+          docker system df || true
       - name: Export scanned image archive for publish admission
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
@@ -202,6 +252,13 @@ jobs:
           docker image save --output "$archive" "cosmaneura:${CANDIDATE_SHA}"
           sha256sum "$archive" | awk '{print $1}' > \
             "$RUNNER_TEMP/release-artifacts/scanned-production-image.sha256"
+      - name: Report disk space after tar save
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h / || true
+          df -h "$GITHUB_WORKSPACE" || true
+          docker system df || true
       - name: Enable containerd image store before deep production pulls
         run: |
           # Classic overlay2 refuses images deeper than ~125 layers ("max depth
@@ -249,6 +306,13 @@ jobs:
           python3 scripts/release_verified_candidate_ops.py admit-schema \
             --candidate-sha "$CANDIDATE_SHA" \
             --output "$RUNNER_TEMP/release-artifacts/schema-heads.json"
+      - name: Report disk space after production pull
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h / || true
+          df -h "$GITHUB_WORKSPACE" || true
+          docker system df || true
       - name: Require a production checks receipt for the R2 transition
         env:
           PYTHONPATH: ${{ github.workspace }}/ops/production-checks
