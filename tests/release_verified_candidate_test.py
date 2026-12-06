@@ -382,7 +382,7 @@ def test_verify_ready_hung_read_is_bounded_by_deadline(tmp_path, monkeypatch):
     seen = []
     def hung(args, timeout=None):
         seen.append(timeout)
-        raise subprocess.TimeoutExpired(["az"], timeout)
+        raise subprocess.TimeoutExpired(["az"], timeout or 0.0)
     baseline = tmp_path / "baseline.json"
     evidence = tmp_path / "evidence.json"
     baseline.write_text(json.dumps(baseline_payload()) + "\n")
