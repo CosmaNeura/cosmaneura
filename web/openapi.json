@@ -1416,6 +1416,32 @@
         ]
       }
     },
+    "/internal/v1/notes/v2/get-signed-url": {
+      "post": {
+        "tags": [
+          "private"
+        ],
+        "summary": "Generate Signed Example Note Upload Url V2",
+        "operationId": "generate_signed_example_note_upload_url_v2",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExampleNoteUploadGrant"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/internal/v1/notes/upload-example": {
       "post": {
         "tags": [
@@ -1445,6 +1471,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 160,
               "title": "Note Type"
             }
           }
@@ -1469,32 +1496,6 @@
             }
           }
         }
-      }
-    },
-    "/internal/v1/notes/v2/get-signed-url": {
-      "post": {
-        "tags": [
-          "private"
-        ],
-        "summary": "Generate Signed Example Note Upload Url V2",
-        "operationId": "generate_signed_example_note_upload_url_v2",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ExampleNoteUploadGrant"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
       }
     },
     "/internal/v1/notes/v2/upload-example": {
@@ -5409,6 +5410,7 @@
           },
           "note_type": {
             "type": "string",
+            "maxLength": 160,
             "title": "Note Type"
           }
         },
