@@ -249,3 +249,160 @@ def test_production_schema_revision_env_is_not_read(monkeypatch):
     monkeypatch.setattr(ops, "schema_head", lambda sha: "aaaaaaaaaaaa")
     evidence = ops.schema_evidence("b" * 40, "a" * 40)
     assert evidence["migration_in_release"] is False
+OLD_READY = "cosmaneuraprodregistry.azurecr.io/cosmaneura/cosmaneura@sha256:" + "e" * 64
+WRONG_READY = "cosmaneuraprodregistry.azurecr.io/cosmaneura/cosmaneura@sha256:" + "d" * 64
+class FakeClock:
+    """Synthetic monotonic clock; sleep advances it instead of waiting."""
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+    def clock(self):
+        return self.now
+    def sleep(self, seconds):
+        assert 0 < seconds <= ops.READY_POLL_INTERVAL_S
+        self.sleeps.append(seconds)
+        self.now += seconds
+class FakeAzure:
+    """Synthetic az: image_for(name, show_call_number) -> image on that app's ready revision."""
+    def __init__(self, image_for, clock, read_cost=0.5):
+        self.image_for, self.clock, self.read_cost = image_for, clock, read_cost
+        self.shows: dict[str, int] = {n: 0 for n in ops.APPS}
+        self.calls: list[tuple[str, str]] = []
+    def __call__(self, args, timeout=None):
+        assert timeout is not None and 0 < timeout <= ops.READY_POLL_DEADLINE_S
+        self.clock.now += self.read_cost
+        name = args[args.index("-n") + 1]
+        if args[:2] == ["containerapp", "show"]:
+            self.shows[name] += 1
+            self.calls.append(("show", name))
+            return {"properties": {"latestReadyRevisionName": f"{name}--rev{self.shows[name]}"}}
+        assert args[:3] == ["containerapp", "revision", "show"]
+        self.calls.append(("revision", name))
+        image = self.image_for(name, self.shows[name])
+        if isinstance(image, Exception):
+            raise image
+        return {"properties": {"template": {"containers": [{"image": image}]}}}
+def run_verify(tmp_path, monkeypatch, image_for):
+    baseline = tmp_path / "baseline.json"
+    evidence = tmp_path / "evidence.json"
+    baseline.write_text(json.dumps(baseline_payload()) + "\n")
+    rolled = []
+    monkeypatch.setattr(ops, "rollback", lambda path: rolled.append(path))
+    ok = mock.MagicMock(
+        __enter__=lambda s: s, __exit__=lambda *a: False, status=200,
+        getcode=lambda: 200, read=lambda n=256: b"ok",
+    )
+    monkeypatch.setattr(ops.urllib.request, "urlopen", lambda *a, **k: ok)
+    fake_clock = FakeClock()
+    az = FakeAzure(image_for, fake_clock)
+    monkeypatch.setattr(ops, "az_json", az)
+    raised = None
+    try:
+        ops.verify_ready(
+            EXPECTED, baseline, evidence, sleep=fake_clock.sleep, clock=fake_clock.clock)
+    except SystemExit as exc:
+        raised = exc
+    return raised, rolled, json.loads(evidence.read_text()), fake_clock, az, baseline
+def test_verify_ready_immediate_match_passes_without_sleeping(tmp_path, monkeypatch):
+    raised, rolled, ev, clock, _az, _ = run_verify(tmp_path, monkeypatch, lambda n, i: EXPECTED)
+    assert raised is None and rolled == []
+    assert ev["result"] == "passed" and clock.sleeps == []
+    assert {n: ev["apps"][n]["image"] for n in ops.APPS} == {n: EXPECTED for n in ops.APPS}
+    assert ev["ready_poll"]["rounds"] == 1
+def test_verify_ready_delayed_convergence_passes(tmp_path, monkeypatch):
+    # Old ready revision on the first reads (the 47597075079 race), then the expected digest.
+    converge_at = {ops.APPS[0]: 3, ops.APPS[1]: 2, ops.APPS[2]: 4}
+    def image_for(name, show):
+        return EXPECTED if show >= converge_at[name] else OLD_READY
+    raised, rolled, ev, clock, az, _ = run_verify(tmp_path, monkeypatch, image_for)
+    assert raised is None and rolled == []
+    assert ev["result"] == "passed"
+    assert all(ev["apps"][n]["image"] == EXPECTED for n in ops.APPS)
+    assert az.shows == converge_at  # a converged app is not re-read
+    assert ev["ready_poll"]["rounds"] == 4
+    assert clock.sleeps == [ops.READY_POLL_INTERVAL_S] * 3
+    assert ev["ready_poll"]["elapsed_s"] < ops.READY_POLL_DEADLINE_S
+def test_verify_ready_read_error_on_one_app_rolls_back_without_retry(tmp_path, monkeypatch):
+    bad = ops.APPS[1]
+    def image_for(name, show):
+        if name == bad:
+            return subprocess.CalledProcessError(1, ["az"])
+        return OLD_READY if show == 1 else EXPECTED
+    raised, rolled, ev, clock, az, baseline = run_verify(tmp_path, monkeypatch, image_for)
+    assert raised is not None and raised.code == 1
+    assert rolled == [baseline]
+    assert ev["error"]["type"] == "CalledProcessError" and "result" not in ev
+    assert az.shows[bad] == 1 and clock.sleeps == []  # a failed read is never retried
+def test_verify_ready_missing_ready_revision_rolls_back_immediately(tmp_path, monkeypatch):
+    tmp2 = tmp_path
+    gone = ops.APPS[2]
+    def no_ready(args, timeout=None):
+        name = args[args.index("-n") + 1]
+        if args[:2] == ["containerapp", "show"]:
+            return {"properties": {"latestReadyRevisionName": None if name == gone else f"{name}--r"}}
+        return {"properties": {"template": {"containers": [{"image": OLD_READY}]}}}
+    baseline = tmp2 / "baseline.json"
+    evidence = tmp2 / "evidence.json"
+    baseline.write_text(json.dumps(baseline_payload()) + "\n")
+    rolled2 = []
+    monkeypatch.setattr(ops, "rollback", lambda path: rolled2.append(path))
+    monkeypatch.setattr(ops, "az_json", no_ready)
+    fake_clock = FakeClock()
+    with pytest.raises(SystemExit):
+        ops.verify_ready(EXPECTED, baseline, evidence, sleep=fake_clock.sleep, clock=fake_clock.clock)
+    assert rolled2 == [baseline] and fake_clock.sleeps == []
+    assert json.loads(evidence.read_text())["apps"][gone] == {"error": "missing_ready_revision"}
+def test_verify_ready_timeout_on_later_app_rolls_back(tmp_path, monkeypatch, capsys):
+    last = ops.APPS[2]
+    def image_for(name, show):
+        if name == last:
+            return OLD_READY
+        return EXPECTED if show >= 2 else OLD_READY
+    raised, rolled, ev, clock, az, baseline = run_verify(tmp_path, monkeypatch, image_for)
+    assert raised is not None and raised.code == 1
+    assert rolled == [baseline]
+    assert "result" not in ev
+    assert ev["ready_poll"]["timed_out"] == [last]
+    assert ev["apps"][ops.APPS[0]]["image"] == EXPECTED and ev["apps"][ops.APPS[1]]["image"] == EXPECTED
+    assert ev["apps"][last]["image"] == OLD_READY
+    # hard deadline: no read or sleep runs past 120s from the start of polling
+    assert clock.now - 1000.0 <= ops.READY_POLL_DEADLINE_S + az.read_cost
+    assert sum(clock.sleeps) < ops.READY_POLL_DEADLINE_S
+    assert az.shows[last] >= 20
+    assert f"{last} ready revision digest mismatch after 120s" in capsys.readouterr().err
+def test_verify_ready_wrong_digest_never_passes(tmp_path, monkeypatch):
+    raised, rolled, ev, _clock, _az, baseline = run_verify(
+        tmp_path, monkeypatch, lambda n, i: WRONG_READY)
+    assert raised is not None and rolled == [baseline]
+    assert "result" not in ev
+    assert sorted(ev["ready_poll"]["timed_out"]) == sorted(ops.APPS)
+    assert all(ev["apps"][n]["image"] == WRONG_READY for n in ops.APPS)
+def test_verify_ready_hung_read_is_bounded_by_deadline(tmp_path, monkeypatch):
+    # A read that would outlive the deadline gets a subprocess timeout <= remaining time.
+    seen = []
+    def hung(args, timeout=None):
+        seen.append(timeout)
+        raise subprocess.TimeoutExpired(["az"], timeout)
+    baseline = tmp_path / "baseline.json"
+    evidence = tmp_path / "evidence.json"
+    baseline.write_text(json.dumps(baseline_payload()) + "\n")
+    rolled = []
+    monkeypatch.setattr(ops, "rollback", lambda path: rolled.append(path))
+    monkeypatch.setattr(ops, "az_json", hung)
+    ok = mock.MagicMock(
+        __enter__=lambda s: s, __exit__=lambda *a: False, status=200,
+        getcode=lambda: 200, read=lambda n=256: b"ok",
+    )
+    monkeypatch.setattr(ops.urllib.request, "urlopen", lambda *a, **k: ok)
+    fake_clock = FakeClock()
+    with pytest.raises(SystemExit):
+        ops.verify_ready(EXPECTED, baseline, evidence, sleep=fake_clock.sleep, clock=fake_clock.clock)
+    assert rolled == [baseline] and seen == [ops.READY_POLL_DEADLINE_S]
+def test_az_json_passes_timeout_to_subprocess(monkeypatch):
+    seen = {}
+    def fake_check_output(args, text, timeout):
+        seen["timeout"] = timeout
+        return "{}"
+    monkeypatch.setattr(ops.subprocess, "check_output", fake_check_output)
+    assert ops.az_json(["containerapp", "show"], timeout=7.5) == {}
+    assert seen == {"timeout": 7.5}
