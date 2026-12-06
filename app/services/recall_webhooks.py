@@ -170,12 +170,11 @@ def handle_transcript_done(payload: dict[str, Any]) -> None:
 
     entries = _map_transcript_entries(raw_entries)
     try:
-        entries = transcribe_job.label_speakers(entries)
-    except Exception as exc:
-        log.warning(
-            "speaker labeling failed, keeping provider labels",
-            error_type=type(exc).__name__,
+        entries = transcribe_job.label_speakers(
+            entries, clinician_label=_host_speaker_label(raw_entries)
         )
+    except transcribe_job.SpeakerRolesUnbound:
+        entries = transcribe_job.unverified_speakers(entries)
 
     try:
         result = recall_webhook_operations.persist_transcript(
@@ -226,18 +225,53 @@ def handle_transcript_failed(payload: dict[str, Any]) -> None:
     raise PermanentWebhookError("provider_transcript_failed")
 
 
+def _speaker_label(segment: dict) -> str:
+    participant = segment.get("participant")
+    return str(
+        participant.get("name")
+        if isinstance(participant, dict) and participant.get("name")
+        else "Unknown"
+    )
+
+
+def _spoken_segments(raw_data: list[dict]) -> list[dict]:
+    return [
+        segment
+        for segment in raw_data
+        if isinstance(segment.get("words"), list) and segment["words"]
+    ]
+
+
+def _host_speaker_label(raw_data: list[dict]) -> str | None:
+    """The speaker label of the Zoom meeting host, when Recall binds it exactly.
+
+    Recall reports ``participant.is_host`` from Zoom on every segment; speech
+    cannot change it. Refuse when a label covers more than one participant id
+    (a shared or copied display name), when a label's host flag changes, or
+    when the host is not exactly one label.
+    """
+    ids: dict[str, set[str]] = {}
+    host_flags: dict[str, set[bool]] = {}
+    for segment in _spoken_segments(raw_data):
+        label = _speaker_label(segment)
+        participant = segment.get("participant")
+        participant = participant if isinstance(participant, dict) else {}
+        ids.setdefault(label, set()).add(repr(participant.get("id")))
+        host_flags.setdefault(label, set()).add(participant.get("is_host") is True)
+
+    if any(len(values) != 1 for values in ids.values()):
+        return None
+    if any(len(flags) != 1 for flags in host_flags.values()):
+        return None
+    hosts = [label for label, flags in host_flags.items() if flags == {True}]
+    return hosts[0] if len(hosts) == 1 else None
+
+
 def _map_transcript_entries(raw_data: list[dict]) -> list[TranscriptEntry]:
     entries = []
-    for segment in raw_data:
-        participant = segment.get("participant")
-        speaker = (
-            participant.get("name")
-            if isinstance(participant, dict) and participant.get("name")
-            else "Unknown"
-        )
-        words = segment.get("words") or []
-        if not isinstance(words, list) or not words:
-            continue
+    for segment in _spoken_segments(raw_data):
+        speaker = _speaker_label(segment)
+        words = segment["words"]
         try:
             content = " ".join(str(word["text"]) for word in words)
             start_ms = int(words[0]["start_timestamp"]["relative"] * 1000)
