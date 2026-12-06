@@ -174,7 +174,7 @@ from app.models.note_type_customization import (
     default_customization,
 )
 from app.models.organization_access import ProviderOrganization
-from app.models.patient import Patient
+from app.models.patient import PATIENT_NAME_MAX_LENGTH, Patient
 from app.models.patient_medication import (
     MedicationKind,
     MedicationSource,
@@ -853,7 +853,7 @@ class VisitAudioUploadRequest(BaseModel, extra="forbid"):
         pattern=r"^[A-Za-z0-9_-]+$",
     )
     appointment_date: datetime
-    patient_name: str
+    patient_name: str = Field(max_length=PATIENT_NAME_MAX_LENGTH)
     date_of_birth: datetime
 
 
