@@ -46,3 +46,24 @@ def test_production_cohort_is_preserved(monkeypatch):
         assert zoom_webhooks.zoom_bot_email_allowed(email)
     assert not zoom_webhooks.zoom_bot_email_allowed("zoom-reviewer@cosmaneura.com")
     assert not zoom_webhooks.zoom_bot_email_allowed("unknown@example.com")
+
+
+def test_production_cohort_is_cut_to_the_owner_for_the_test_window(monkeypatch):
+    """Temporary cut; restore steps are in docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md."""
+    monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: False)
+    monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True)
+    assert zoom_webhooks.PROD_ZOOM_EMAILS == frozenset({"john@cosmaneura.com"})
+    assert zoom_webhooks.zoom_bot_email_allowed(" John@Cosmaneura.com ")
+    for email in (
+        "dev@cosmaneura.com",
+        "greg@mycatholicdoctor.com",
+        "kathleen@mycatholicdoctor.com",
+        "ortegaoscar14@gmail.com",
+        "sweeman@fiathealth.org",
+        "christa.thornberry@mycatholicdoctor.com",
+        "maura.buete@mycatholicdoctor.com",
+        "sherin.george@mycatholicdoctor.com",
+        None,
+        "",
+    ):
+        assert not zoom_webhooks.zoom_bot_email_allowed(email)
