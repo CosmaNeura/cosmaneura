@@ -7,8 +7,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
 _SCRIPTS = Path(__file__).resolve().parent
@@ -27,13 +29,15 @@ APPS = ("cosmaneura-prod-app", "cosmaneura-prod-worker", "cosmaneura-prod-schedu
 RG, HEALTH = "cosmaneura-prod", "https://app.cosmaneura.com/healthcheck"
 POLICY = "Image rollback restores prior digests/revisions only; Alembic is forward-only."
 REVISION_LABEL = "org.opencontainers.image.revision"
+# Azure can lag moving latestReadyRevisionName after deploy.sh sees the new revision Healthy.
+READY_POLL_INTERVAL_S, READY_POLL_DEADLINE_S = 5.0, 120.0
 def refuse(message: str) -> NoReturn:
     print(message, file=sys.stderr)
     raise SystemExit(1)
-def run(args: list[str]) -> str:
-    return subprocess.check_output(args, text=True).strip()
-def az_json(args: list[str]) -> Any:
-    return json.loads(run(["az", *args, "--output", "json"]))
+def run(args: list[str], timeout: float | None = None) -> str:
+    return subprocess.check_output(args, text=True, timeout=timeout).strip()
+def az_json(args: list[str], timeout: float | None = None) -> Any:
+    return json.loads(run(["az", *args, "--output", "json"], timeout=timeout))
 def schema_head(sha: str) -> str:
     if not SHA.fullmatch(sha):
         refuse("Invalid SHA for schema-head lookup.")
@@ -218,7 +222,14 @@ def rollback(baseline_path: Path) -> None:
             failures.append(f"{name}: {type(exc).__name__}: {exc}")
     if failures:
         refuse("Rollback failed for one or more apps:\n" + "\n".join(failures))
-def verify_ready(expected_image: str, baseline_path: Path, evidence_path: Path) -> None:
+def verify_ready(
+    expected_image: str,
+    baseline_path: Path,
+    evidence_path: Path,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
     if not IMAGE_REF.fullmatch(expected_image):
         refuse("Expected image must be an immutable production digest ref.")
     baseline = json.loads(baseline_path.read_text())
@@ -258,26 +269,57 @@ def verify_ready(expected_image: str, baseline_path: Path, evidence_path: Path) 
         }
         if status != 200:
             fail("Healthcheck returned a non-200 status.")
-        for name in APPS:
-            props = az_json(["containerapp", "show", "-n", name, "-g", RG])["properties"]
-            ready = props.get("latestReadyRevisionName")
-            if not ready:
-                evidence["apps"][name] = {"error": "missing_ready_revision"}
-                fail(f"{name} has no ready revision.")
-            revision = az_json(
-                ["containerapp", "revision", "show", "-n", name, "-g", RG, "--revision", ready])
-            containers = (
-                ((revision.get("properties") or {}).get("template") or {})
-                .get("containers")
-                or []
-            )
-            if not containers:
-                evidence["apps"][name] = {"error": "empty_containers", "latestReadyRevisionName": ready}
-                fail(f"{name} ready revision has no containers.")
-            image = containers[0].get("image")
-            evidence["apps"][name] = {"latestReadyRevisionName": ready, "image": image}
-            if image != expected_image:
-                fail(f"{name} ready revision digest mismatch.")
+        # Poll until every app's ready revision carries expected_image, within one hard deadline.
+        # Only "ready revision on another image" is retried; a read error, a missing ready
+        # revision, empty containers or the deadline all go straight to fail() and rollback.
+        started = clock()
+        deadline = started + READY_POLL_DEADLINE_S
+        poll: dict[str, Any] = {"interval_s": READY_POLL_INTERVAL_S, "deadline_s": READY_POLL_DEADLINE_S, "rounds": 0}
+        evidence["ready_poll"] = poll
+        pending = list(APPS)
+        while True:
+            poll["rounds"] += 1
+            for name in list(pending):
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    break
+                props = az_json(
+                    ["containerapp", "show", "-n", name, "-g", RG], timeout=remaining)["properties"]
+                ready = props.get("latestReadyRevisionName")
+                if not ready:
+                    evidence["apps"][name] = {"error": "missing_ready_revision"}
+                    fail(f"{name} has no ready revision.")
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    break
+                revision = az_json(
+                    ["containerapp", "revision", "show", "-n", name, "-g", RG, "--revision", ready],
+                    timeout=remaining)
+                containers = (
+                    ((revision.get("properties") or {}).get("template") or {})
+                    .get("containers")
+                    or []
+                )
+                if not containers:
+                    evidence["apps"][name] = {"error": "empty_containers", "latestReadyRevisionName": ready}
+                    fail(f"{name} ready revision has no containers.")
+                image = containers[0].get("image")
+                evidence["apps"][name] = {
+                    "latestReadyRevisionName": ready, "image": image, "polls": poll["rounds"]}
+                if image == expected_image:
+                    pending.remove(name)
+            poll["elapsed_s"] = round(clock() - started, 3)
+            if not pending:
+                break
+            remaining = deadline - clock()
+            if remaining <= 0:
+                poll["timed_out"] = list(pending)
+                fail(
+                    f"{pending[0]} ready revision digest mismatch after "
+                    f"{READY_POLL_DEADLINE_S:g}s (unconverged: {', '.join(pending)}).")
+            sleep(min(READY_POLL_INTERVAL_S, remaining))
+        if any(evidence["apps"][name].get("image") != expected_image for name in APPS):
+            fail("Ready revision digest check incomplete.")
         evidence["result"] = "passed"
         evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
         print(json.dumps(evidence, indent=2, sort_keys=True))
