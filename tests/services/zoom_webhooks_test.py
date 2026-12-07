@@ -2778,7 +2778,9 @@ def test_prod_allows_allowlisted_doctor(
     """In production, an email on the prod allowlist gets a bot."""
     from app.services import zoom_webhooks
 
-    _doctor_with_zoom_email("greg@mycatholicdoctor.com")
+    # The prod allowlist is cut to the owner for the test window; see
+    # docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md.
+    _doctor_with_zoom_email("john@cosmaneura.com")
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True, raising=False)
 
     _run_meeting_flow(zoom_webhooks)

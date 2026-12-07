@@ -80,18 +80,13 @@ STAGING_ZOOM_EMAILS = frozenset(
         "scribe-lab-b+clerk_test@cosmaneura.com",
     }
 )
+# TEMPORARY test-window cut: only the owner's account keeps the production
+# meeting bot. The other 8 accounts get no bot, and nothing else changes for
+# them. To put the exact original 9 back, follow
+# docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md (docs/ZOOM_BOT_ALLOWLIST_RESTORE.patch).
 PROD_ZOOM_EMAILS = frozenset(
     {
-        "dev@cosmaneura.com",
-        "greg@mycatholicdoctor.com",
-        "kathleen@mycatholicdoctor.com",
         "john@cosmaneura.com",
-        "ortegaoscar14@gmail.com",
-        # Pilot cohort
-        "sweeman@fiathealth.org",
-        "christa.thornberry@mycatholicdoctor.com",
-        "maura.buete@mycatholicdoctor.com",
-        "sherin.george@mycatholicdoctor.com",
     }
 )
 
