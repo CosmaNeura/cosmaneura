@@ -156,7 +156,7 @@ from app.models.baa import (
     BaaAcceptance,
     BaaVersion,
 )
-from app.models.doctor import Doctor, Terminology
+from app.models.doctor import MAX_BIOGRAPHY_LENGTH, Doctor, Terminology
 from app.models.doctor_note_file import DoctorNoteFile
 from app.models.doctor_note_schema import DoctorNoteSchema
 from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
@@ -1300,7 +1300,7 @@ def update_note_customization(
 
 
 class UpdateSettingsData(BaseModel, extra="forbid"):
-    biography: str | None
+    biography: str | None = Field(max_length=MAX_BIOGRAPHY_LENGTH)
     # optional so existing clients that only send biography keep working
     has_natmed_subscription: bool | None = None
     # optional so clients that only update the biography keep working

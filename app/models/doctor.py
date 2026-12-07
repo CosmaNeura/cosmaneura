@@ -14,6 +14,9 @@ import sqlalchemy as sa
 from activemodel import BaseModel
 from activemodel.mixins import SoftDeletionMixin, TimestampsMixin, TypeIDMixin
 from activemodel.types import TypeIDType
+from sqlalchemy import event
+from sqlalchemy.orm import Session as OrmSession
+from sqlalchemy.orm.attributes import instance_dict
 from sqlmodel import Column, Field
 
 # NOTE we use usr_ for our prefix to avoid confusion
@@ -21,6 +24,9 @@ CLERK_OBJECT_PREFIX = "user_"
 
 # let's do it Stripe style :)
 API_KEY_PREFIX = "sk_live"
+
+# The biography is copied into every intake and visit-note model prompt.
+MAX_BIOGRAPHY_LENGTH = 4000
 
 
 class DoctorRole(str, Enum):
@@ -69,7 +75,7 @@ class Doctor(
         default=None,
     )
 
-    biography: str | None
+    biography: str | None = Field(max_length=MAX_BIOGRAPHY_LENGTH)
     "what type of doctor is this, what specialist, what they focus on, etc. Used for the intake process."
 
     has_natmed_subscription: bool = Field(default=False)
@@ -107,3 +113,24 @@ class Doctor(
             )
 
     # TODO should also check to ensure the value does not change, I think sqlalchemy stores this state somewhere?
+
+
+class BiographyTooLongError(sa.exc.SQLAlchemyError):
+    """A doctor biography longer than MAX_BIOGRAPHY_LENGTH was refused.
+
+    A SQLAlchemyError so callers handle it like the column's own rejection.
+    """
+
+
+@event.listens_for(OrmSession, "before_flush")
+def _reject_oversized_biography(session: OrmSession, flush_context, instances) -> None:
+    # before_flush runs before the flush transaction opens, so a refusal here
+    # leaves the instance unexpired. Raw SQL is bounded by the column itself.
+    for instance in (*session.new, *session.dirty):
+        if not isinstance(instance, Doctor):
+            continue
+        biography = instance_dict(instance).get("biography")
+        if biography is not None and len(biography) > MAX_BIOGRAPHY_LENGTH:
+            raise BiographyTooLongError(
+                f"doctor biography exceeds {MAX_BIOGRAPHY_LENGTH} characters"
+            )
