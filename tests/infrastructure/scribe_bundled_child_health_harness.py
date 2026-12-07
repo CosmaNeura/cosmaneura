@@ -176,6 +176,13 @@ def main() -> None:
         raise SystemExit("gateway_listen_timeout")
 
     _wait_health(HEALTH_TIMEOUT)
+    # The gateway attaches its child client on its own health poll; wait for it
+    # so the route probe cannot race that poll and see the pre-attach 503.
+    attach_deadline = time.time() + HEALTH_TIMEOUT
+    while gateway.client is None and time.time() < attach_deadline:
+        time.sleep(0.05)
+    if gateway.client is None:
+        raise SystemExit("gateway_attach_timeout")
     process = gateway.process
     if process is None or process.poll() is not None:
         raise SystemExit("child_process_missing")
