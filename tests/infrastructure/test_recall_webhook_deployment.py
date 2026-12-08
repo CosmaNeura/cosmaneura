@@ -880,6 +880,7 @@ def test_privileged_build_uses_only_checksum_verified_pinned_nixpacks() -> None:
 
     privileged_paths = (
         ".github/actions/common-setup/action.yml",
+        ".github/actions/common-setup/apt-install.sh",
         ".github/actions/install-nixpacks/action.yml",
         ".github/actions/install-op/action.yml",
         ".github/workflows/build_and_publish.yml",
