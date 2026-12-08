@@ -2,8 +2,10 @@ name: Terraform Apply
 
 # Production apply is deliberately manual. Pull requests receive secretless
 # validation and a provider-mocked static plan. The founder must then
-# run infra_production_plan_local.yml on the exact current master commit and supply
-# that successful run ID and immutable attestation digest here. Only the
+# run infra_production_plan_local.yml on the exact current master commit.
+# Apply accepts an optional successful plan run ID and attestation digest; when
+# both are left empty it resolves the newest successful founder-started plan
+# for this exact master SHA (and refuses if a newer plan run exists). Only the
 # founder account may start or rerun either production workflow. This workflow
 # independently recomputes a saved plan and applies it only when its canonical
 # digest, configuration, provider lock, and state identity exactly match the
@@ -17,12 +19,12 @@ on:
     inputs:
       production_plan_run_id:
         type: string
-        description: "Successful Terraform Production Plan run for the exact current master commit"
-        required: true
+        description: "Optional. Successful Terraform Production Plan run for the exact current master commit. Leave empty with the digest empty to auto-resolve."
+        required: false
       production_plan_artifact_digest:
         type: string
-        description: "sha256: digest shown by the reviewed production-plan run"
-        required: true
+        description: "Optional. sha256: digest shown by the reviewed production-plan run. Leave empty with the run id empty to auto-resolve."
+        required: false
 
 permissions:
   contents: read
@@ -121,6 +123,9 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          # Resolve optional inputs (both empty → newest successful plan for this SHA).
+          # Typed values pass through; a single filled input fails closed.
+          eval "$(python3 ops/production-checks/plan_lookup.py --export)"
           if [[ ! "$PRODUCTION_PLAN_RUN_ID" =~ ^[0-9]+$ ]]; then
             echo "The production plan run ID must be numeric." >&2
             exit 1
@@ -184,13 +189,13 @@ jobs:
           name: ${{ steps.plan_evidence.outputs.artifact_name }}
           path: infra/reviewed-attestation
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.production_plan_run_id }}
+          run-id: ${{ steps.plan_evidence.outputs.run_id }}
 
       - name: Validate attestation identity and shape
         working-directory: infra
         env:
           ARTIFACT_NAME: ${{ steps.plan_evidence.outputs.artifact_name }}
-          PRODUCTION_PLAN_RUN_ID: ${{ inputs.production_plan_run_id }}
+          PRODUCTION_PLAN_RUN_ID: ${{ steps.plan_evidence.outputs.run_id }}
           PRODUCTION_PLAN_RUN_ATTEMPT: ${{ steps.plan_evidence.outputs.run_attempt }}
           TARGET_SHA: ${{ github.sha }}
         run: |

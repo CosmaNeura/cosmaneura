@@ -615,7 +615,12 @@ def test_production_apply_is_manual_and_bound_to_exact_plan_and_master(
     assert "  workflow_dispatch:" in trigger
     assert "production_plan_run_id:" in trigger
     assert "production_plan_artifact_digest:" in trigger
-    assert "required: true" in trigger
+    # T1: both plan evidence inputs are optional so Apply can resolve the newest
+    # successful plan for this SHA when both are left empty. Partial input still
+    # fails closed inside plan_lookup.py; every other Apply guard is unchanged.
+    assert "required: false" in trigger
+    assert "required: true" not in trigger
+    assert "ops/production-checks/plan_lookup.py" in apply_job
     assert "github.ref == 'refs/heads/master'" in apply_job
     assert "needs.authorize-production.result == 'success'" in apply_job
     assert "environment: production" in apply_job
