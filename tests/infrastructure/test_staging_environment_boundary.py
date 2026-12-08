@@ -136,6 +136,52 @@ class StagingEnvironmentBoundaryTests(unittest.TestCase):
             )
             self.assertEqual(m.scan_repository(root), [])
 
+    def test_scribe_synthetic_paths_are_scanned(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _staging_tree(root)
+            planted = {
+                "scripts/scribe_synthetic/nested/helper.py": (
+                    f'URL = "https://{m.LIVE_APP_HOST}"\n',
+                    "live_app_host",
+                ),
+                "scripts/scribe_synthetic/client-audio.mjs": (
+                    f'const issuer = "https://{m.LIVE_CLERK_HOST}";\n',
+                    "live_clerk_host",
+                ),
+                "tests/offline/scribe_synthetic_seed_test.py": (
+                    f'KEY = "{m.LIVE_SECRET_KEY_PREFIX}invented"\n',
+                    "live_secret_key_prefix",
+                ),
+                "docs/scribe-synthetic-testing.md": (
+                    f"Open https://{m.LIVE_CHAT_HOST}\n",
+                    "live_chat_host",
+                ),
+            }
+            for relative, (text, _) in planted.items():
+                _write(root / relative, text)
+            scanned = {m.relative_posix(root, path) for path in m.iter_scan_paths(root)}
+            findings = m.scan_repository(root)
+            for relative, (_, label) in planted.items():
+                self.assertIn(relative, scanned)
+                self.assertIn(f"{relative}:1: forbidden `{label}`", findings)
+            self.assertEqual(len(findings), len(planted))
+            self.assertEqual(m.main(["--root", str(root)]), 1)
+
+    def test_current_repository_scans_scribe_synthetic_paths(self):
+        scanned = {m.relative_posix(ROOT, path) for path in m.iter_scan_paths(ROOT)}
+        for relative in (
+            "scripts/scribe_synthetic/capture-clients.sh",
+            "scripts/scribe_synthetic/client-audio.mjs",
+            "scripts/scribe_synthetic/prepare_execution.py",
+            "scripts/scribe_synthetic/recognize.py",
+            "scripts/scribe_synthetic/seed.py",
+            "scripts/scribe_synthetic/test-staging-speech.sh",
+            "tests/offline/scribe_synthetic_seed_test.py",
+            "docs/scribe-synthetic-testing.md",
+        ):
+            self.assertIn(relative, scanned)
+
     def test_current_repository_boundary_holds(self):
         findings = m.scan_repository(ROOT)
         self.assertEqual(
