@@ -31,7 +31,7 @@ wiped, and the test suite uses its own `test` database.
 
 ## Superseded interim fix (2026-06-09)
 
-Added the team's real staging accounts (`dev@cosmaneura.com`, `ortegaoscar14@gmail.com`)
+Added the team's real staging accounts (`dev@cosmaneura.com`, `clinician-b@example.test`)
 to `CLERK_ALL_USERS_TO_PRESERVE` (`tests/constants.py`, commit `5eecdff`) so the cleanup
 stops deleting them. Test-only change; no production runtime impact. This keeps the
 team's sign-ins stable but does NOT protect any other staging user's account. The

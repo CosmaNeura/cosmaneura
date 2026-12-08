@@ -1,4 +1,5 @@
 import { getDeploymentEnvironment } from "./deployment-environment"
+import { isEmailInAllowlist } from "./email-allowlist"
 
 // Per-environment allowlist for the provider reference toolkit (medication
 // registry + resource panel, and the interaction/lab tools that build on it).
@@ -18,30 +19,32 @@ import { getDeploymentEnvironment } from "./deployment-environment"
 // builds run `react-router build` with no --mode, so MODE is always
 // "production" and a MODE check would never see staging.
 
-const STAGING_REFERENCE_TOOLKIT_EMAILS = new Set([
-  "john@cosmaneura.com",
-  "dev@cosmaneura.com",
-  "greg@mycatholicdoctor.com",
-  "kathleen@mycatholicdoctor.com",
+// Cohorts are stored as one-way digests (see email-allowlist.ts), not
+// plaintext addresses.
+const STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS: ReadonlySet<string> = new Set([
+  "98b2d6355547e19446f010500cfb3df8ce41f89f7df64c885422a9cca7303971",
+  "f33f302a32f1ab45181e26d4de1f8f3329442f8103b4b501d933c40097efb3ff",
+  "7c1a5ab29792a625654ac2bae2094def383f87a41bd65a1fa4626f8bcbeb8f1a",
+  "8c30a75e12fcab0ccc925975fdb8aa5b40580c8cbb245fd58a7d4f80a636f3aa",
 ])
 
 // Empty until the staging pilot validates the feature.
-const PROD_REFERENCE_TOOLKIT_EMAILS = new Set<string>([])
+const PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS: ReadonlySet<string> =
+  new Set<string>([])
 
 export function isReferenceToolkitEnabled(
   email: string | null | undefined,
 ): boolean {
   if (!email) return false
 
-  const normalized = email.toLowerCase()
   const environment = getDeploymentEnvironment()
 
   if (environment === "staging") {
-    return STAGING_REFERENCE_TOOLKIT_EMAILS.has(normalized)
+    return isEmailInAllowlist(email, STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
   }
 
   if (environment === "production") {
-    return PROD_REFERENCE_TOOLKIT_EMAILS.has(normalized)
+    return isEmailInAllowlist(email, PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
   }
 
   // Only explicit local dev / test targets are ungated, matching the server.

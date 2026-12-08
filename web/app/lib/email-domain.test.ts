@@ -10,26 +10,21 @@ import {
 
 describe("email domain matching", () => {
   it("extracts a normalized domain", () => {
-    expect(extractEmailDomain("Claire@MyCatholicDoctor.com")).toBe(
-      MCD_EMAIL_DOMAIN,
-    )
+    expect(extractEmailDomain("Clinician-A@Example.Test")).toBe("example.test")
   })
 
   it("allows exact domain and subdomains, not lookalikes", () => {
+    expect(emailMatchesDomain("np@nashua.example.test", "example.test")).toBe(
+      true,
+    )
     expect(
-      emailMatchesDomain("np@nashua.mycatholicdoctor.com", MCD_EMAIL_DOMAIN),
-    ).toBe(true)
-    expect(
-      emailMatchesDomain(
-        "attacker@evil-mycatholicdoctor.com",
-        MCD_EMAIL_DOMAIN,
-      ),
+      emailMatchesDomain("attacker@evil-example.test", "example.test"),
     ).toBe(false)
-    expect(emailMatchesDomain("doc@gmail.com", MCD_EMAIL_DOMAIN)).toBe(false)
+    expect(emailMatchesDomain("doc@other.example", "example.test")).toBe(false)
   })
 
   it("identifies MCD inboxes", () => {
-    expect(isMcdEmail("lead@mycatholicdoctor.com")).toBe(true)
+    expect(isMcdEmail(`clinician-a@${MCD_EMAIL_DOMAIN}`)).toBe(true)
     expect(isMcdEmail(null)).toBe(false)
     expect(emailMatchesDomain("a@b.com", null)).toBe(false)
   })
