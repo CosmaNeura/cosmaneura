@@ -46,11 +46,28 @@ def clinician(users, password):
     return user.id
 
 
+def insert_owned(session, model, values, owner):
+    from sqlalchemy import and_
+    from sqlalchemy.dialects.postgresql import insert
+
+    # On a colliding primary key inspect only the ownership predicates.
+    # PostgreSQL returns no row if any of them fails. The caller rolls back
+    # the whole fixture transaction and never hydrates the other record.
+    statement = insert(model).values(**values)
+    result = session.execute(
+        statement.on_conflict_do_update(
+            index_elements=[model.id],
+            set_=owner,
+            where=and_(*(getattr(model, key) == value for key, value in owner.items())),
+        ).returning(model.id)
+    ).scalar_one_or_none()
+    if result is None:
+        raise ValueError("Synthetic record ownership mismatch")
+
+
 def seed_rows(session, clerk_id):
     from datetime import UTC, datetime
 
-    from sqlalchemy import and_
-    from sqlalchemy.dialects.postgresql import insert
     from typeid import TypeID
 
     from app.models.appointment import Appointment
@@ -62,30 +79,13 @@ def seed_rows(session, clerk_id):
             TypeID.from_uuid(uuid5(NAMESPACE_URL, f"{MARKER}/{kind}/{name}"), kind)
         )
 
-    def insert_owned(model, values, owner):
-        # On a colliding primary key inspect only the ownership predicates.
-        # PostgreSQL returns no row if any of them fails. The caller rolls back
-        # the whole fixture transaction and never hydrates the other record.
-        statement = insert(model).values(**values)
-        result = session.execute(
-            statement.on_conflict_do_update(
-                index_elements=[model.id],
-                set_=owner,
-                where=and_(
-                    *(getattr(model, key) == value for key, value in owner.items())
-                ),
-            ).returning(model.id)
-        ).scalar_one_or_none()
-        if result is None:
-            raise ValueError("Synthetic record ownership mismatch")
-
     doctor_id = record_id("doctor", "clinician")
-    doctor_scope = {"email": EMAIL, "clerk_id": clerk_id}
-    insert_owned(Doctor, {"id": doctor_id, **doctor_scope}, doctor_scope)
+    doctor_scope = {"email": EMAIL, "clerk_id": clerk_id, "biography": MARKER}
+    insert_owned(session, Doctor, {"id": doctor_id, **doctor_scope}, doctor_scope)
     for name in PATIENTS:
         patient_id = record_id("patient", name)
         scope = {"doctor_id": doctor_id, "name": f"SYNTHETIC SCRIBE - {name}"}
-        insert_owned(Patient, {"id": patient_id, **scope}, scope)
+        insert_owned(session, Patient, {"id": patient_id, **scope}, scope)
         visit_scope = {
             "doctor_id": doctor_id,
             "patient_id": patient_id,
@@ -93,6 +93,7 @@ def seed_rows(session, clerk_id):
             "external_id": f"{MARKER}/{name}",
         }
         insert_owned(
+            session,
             Appointment,
             {
                 "id": record_id("appointment", name),
@@ -117,10 +118,10 @@ def main(argv=None):
         password = os.environ.get("QA_SCRIBE_PASSWORD", "")
         if len(password) < 16:
             raise ValueError("Missing test-account password")
+        from app.configuration.clerk import clerk
+
         from activemodel.session_manager import get_session
         from sqlalchemy import text
-
-        from app.configuration.clerk import clerk
 
         with get_session() as session:
             if (

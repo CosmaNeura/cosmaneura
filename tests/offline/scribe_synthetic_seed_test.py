@@ -60,3 +60,41 @@ def test_rerun_preserves_owned_clerk_identity():
     assert users.create.call_args.kwargs["private_metadata"] == {
         "synthetic_seed": seed.MARKER
     }
+
+
+def test_database_upsert_refuses_other_owner_and_preserves_rows():
+    from sqlalchemy import Column, String, create_engine, select
+    from sqlalchemy.orm import DeclarativeBase, Session
+
+    class Base(DeclarativeBase):
+        pass
+
+    class Fixture(Base):
+        __tablename__ = "fixture"
+        id = Column(String, primary_key=True)
+        owner = Column(String, nullable=False)
+        name = Column(String, nullable=False)
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    owned = {"owner": seed.MARKER}
+    with Session(engine) as session:
+        session.add(Fixture(id="collision", owner="other", name="untouched"))
+        session.commit()
+        for _ in range(2):
+            seed.insert_owned(
+                session, Fixture, {"id": "ours", "name": "sample", **owned}, owned
+            )
+        session.commit()
+        with pytest.raises(ValueError, match="ownership"):
+            seed.insert_owned(
+                session, Fixture, {"id": "collision", "name": "sample", **owned}, owned
+            )
+        session.rollback()
+        rows = session.execute(
+            select(Fixture.id, Fixture.owner, Fixture.name).order_by(Fixture.id)
+        ).all()
+        assert rows == [
+            ("collision", "other", "untouched"),
+            ("ours", seed.MARKER, "sample"),
+        ]

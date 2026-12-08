@@ -31,3 +31,9 @@ The same command runs as a separate job in the protected staging candidate workf
 ## Check the production devices
 
 Use the production (P) desktop build and the production iPhone build with the existing authorized synthetic account. Open a different unused synthetic visit on each. Start recording, read the supplied synthetic Alex Sample script, stop, and open Transcript within ten minutes. Stop immediately on any unspoken text. Record the exact on-screen error if the app cannot reach recording. A successful staging provider check alone gives no evidence about sign-in, audio capture, upload, or the transcript displayed on either device.
+
+Read the following script on each device:
+
+> This is a synthetic test recording for Cosmaneura. Today is Tuesday, the eighth of December. The patient is a fictional person named Alex Sample. Alex reports a mild headache for three days, rated four out of ten. Alex takes one blue test tablet each morning. No fever, no cough. The plan is to drink water, rest, and follow up in two weeks. End of test.
+
+For each device record one result: `transcript matches`, `transcript wrong or empty`, or the exact on-screen message. Compare the original transcript, including negations and numbers, before making any edits.
