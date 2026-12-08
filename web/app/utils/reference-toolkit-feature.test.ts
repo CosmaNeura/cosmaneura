@@ -1,33 +1,55 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  PROD_BETA,
+  STAGING_TOOLKIT,
+  STAGING_TOOLKIT_DIGESTS,
+  onlyIn,
+} from "../../test/allowlist-aliases"
+import {
   isReferenceLabsEnabled,
   isReferenceToolkitEnabled,
 } from "./reference-toolkit-feature"
 
+// Real cohort members are reached through synthetic aliases (see
+// test/allowlist-aliases.ts); every other address is hashed by the real code.
+vi.mock("./email-allowlist", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./email-allowlist")>()
+  const { aliasDigest } = await import("../../test/allowlist-aliases")
+  return {
+    ...actual,
+    isEmailInAllowlist: (email: string, digests: ReadonlySet<string>) =>
+      digests.has(aliasDigest(email) ?? actual.emailDigest(email)),
+  }
+})
+
 const STAGING_URL = "https://staging-app.cosmaneura.com/"
 const PROD_URL = "https://app.cosmaneura.com/"
 const LOCAL_URL = "https://api.cosma.localhost/"
+const TOOLKIT = [...STAGING_TOOLKIT.keys()]
+const MEMBER = TOOLKIT[0]
+const BETA_NOT_TOOLKIT = onlyIn(PROD_BETA, STAGING_TOOLKIT_DIGESTS)
 
 describe("isReferenceToolkitEnabled", () => {
   afterEach(() => vi.unstubAllEnvs())
 
-  it("enables the pilot cohort on staging", () => {
+  it("enables every member of the 4-entry pilot cohort on staging", () => {
     vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-    expect(isReferenceToolkitEnabled("kathleen@mycatholicdoctor.com")).toBe(
-      true,
-    )
-    expect(isReferenceToolkitEnabled("john@cosmaneura.com")).toBe(true)
+    expect(TOOLKIT).toHaveLength(4)
+    for (const alias of TOOLKIT) {
+      expect(isReferenceToolkitEnabled(alias)).toBe(true)
+    }
   })
 
   it("disables everyone else on staging", () => {
     vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
     expect(isReferenceToolkitEnabled("stranger@example.com")).toBe(false)
+    expect(isReferenceToolkitEnabled("pilot-a@example.test")).toBe(false)
   })
 
   it("matches emails case-insensitively", () => {
     vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-    expect(isReferenceToolkitEnabled("John@Cosmaneura.com")).toBe(true)
+    expect(isReferenceToolkitEnabled(MEMBER.toUpperCase())).toBe(true)
   })
 
   // The server keeps its production cohort empty until the staging pilot
@@ -36,10 +58,9 @@ describe("isReferenceToolkitEnabled", () => {
   // than trusting whichever list this module happens to read.
   it("is closed to everyone in production, including the staging cohort", () => {
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-    expect(isReferenceToolkitEnabled("john@cosmaneura.com")).toBe(false)
-    expect(isReferenceToolkitEnabled("kathleen@mycatholicdoctor.com")).toBe(
-      false,
-    )
+    for (const alias of TOOLKIT) {
+      expect(isReferenceToolkitEnabled(alias)).toBe(false)
+    }
     expect(isReferenceToolkitEnabled("stranger@example.com")).toBe(false)
   })
 
@@ -47,10 +68,10 @@ describe("isReferenceToolkitEnabled", () => {
   // the engagement badge) must not inherit toolkit access from it.
   it("does not inherit access from the shared beta allowlist", () => {
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-    expect(isReferenceToolkitEnabled("sweeman@fiathealth.org")).toBe(false)
-    expect(
-      isReferenceToolkitEnabled("christa.thornberry@mycatholicdoctor.com"),
-    ).toBe(false)
+    expect(BETA_NOT_TOOLKIT.length).toBeGreaterThan(0)
+    for (const alias of PROD_BETA.keys()) {
+      expect(isReferenceToolkitEnabled(alias)).toBe(false)
+    }
   })
 
   it("is ungated in local dev, matching the server", () => {
@@ -81,7 +102,7 @@ describe("isReferenceToolkitEnabled", () => {
   ])("keeps toolkit and labs closed for an untrusted target: %s", (url) => {
     vi.stubEnv("VITE_PYTHON_URL", url)
     vi.stubEnv("VITE_REFERENCE_LABS_ENABLED", "true")
-    for (const email of ["john@cosmaneura.com", "stranger@example.com"]) {
+    for (const email of [MEMBER, "stranger@example.com"]) {
       expect(isReferenceToolkitEnabled(email)).toBe(false)
       expect(isReferenceLabsEnabled(email)).toBe(false)
     }
@@ -96,17 +117,17 @@ describe("independent lab release gate", () => {
     (value) => {
       vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
       vi.stubEnv("VITE_REFERENCE_LABS_ENABLED", value)
-      expect(isReferenceToolkitEnabled("john@cosmaneura.com")).toBe(true)
-      expect(isReferenceLabsEnabled("john@cosmaneura.com")).toBe(false)
+      expect(isReferenceToolkitEnabled(MEMBER)).toBe(true)
+      expect(isReferenceLabsEnabled(MEMBER)).toBe(false)
     },
   )
 
   it("requires the existing cohort even when the lab build flag is on", () => {
     vi.stubEnv("VITE_REFERENCE_LABS_ENABLED", "true")
     vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-    expect(isReferenceLabsEnabled("john@cosmaneura.com")).toBe(true)
+    expect(isReferenceLabsEnabled(MEMBER)).toBe(true)
     expect(isReferenceLabsEnabled("stranger@example.com")).toBe(false)
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-    expect(isReferenceLabsEnabled("john@cosmaneura.com")).toBe(false)
+    expect(isReferenceLabsEnabled(MEMBER)).toBe(false)
   })
 })
