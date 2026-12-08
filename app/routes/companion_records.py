@@ -134,6 +134,8 @@ class RecordBoundary:
         async def fail(status: int) -> None:
             deadline.cancel()
             messages.clear()
+            # Build the static response first so the grace covers only the send.
+            response = problem(status)
             error_deadline = time.monotonic() + ERROR_SEND_SECONDS
             output_open = True
 
@@ -146,7 +148,7 @@ class RecordBoundary:
 
             try:
                 await self._within(
-                    problem(status)(scope, receive, static_send),
+                    response(scope, receive, static_send),
                     error_deadline - time.monotonic(),
                 )
             except TimeoutError:
