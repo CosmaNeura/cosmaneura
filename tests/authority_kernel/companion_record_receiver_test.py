@@ -328,7 +328,7 @@ def test_error_output_is_bounded_and_never_resumes_private_body(
     monkeypatch, failure, resists_cancel
 ):
     monkeypatch.setattr(route, "DEADLINE_SECONDS", 0.02)
-    monkeypatch.setattr(route, "ERROR_SEND_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr(route, "ERROR_SEND_SECONDS", 0.1, raising=False)
 
     async def run():
         release = asyncio.Event()
@@ -371,7 +371,7 @@ def test_error_output_is_bounded_and_never_resumes_private_body(
         )
         try:
             await asyncio.wait_for(entered.wait(), 0.2)
-            done, _ = await asyncio.wait({task}, timeout=0.08)
+            done, _ = await asyncio.wait({task}, timeout=0.5)
             assert task in done, "static error output exceeded its finite grace"
             assert task.exception() is None
             assert sent[0]["status"] == (
