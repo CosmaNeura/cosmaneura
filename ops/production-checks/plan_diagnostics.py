@@ -100,5 +100,6 @@ def render(stream, infra=INFRA):
 
 
 if __name__ == "__main__":
-    for diagnostic in render(sys.stdin.buffer):
-        print(diagnostic)
+    # The workflow suppresses this process's stdout and stderr. Only this
+    # explicit report can reach either GitHub output surface.
+    Path(sys.argv[1]).write_text("\n".join(render(sys.stdin.buffer)) + "\n")

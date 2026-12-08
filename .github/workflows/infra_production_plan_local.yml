@@ -198,7 +198,7 @@ jobs:
           trap 'rm -f "$diagnostics"' EXIT
           set +e
           tofu plan -no-color -json -input=false -detailed-exitcode -out=tfplan.bin 2>&1 |
-            python3 ../ops/production-checks/plan_diagnostics.py > "$diagnostics" 2>/dev/null
+            python3 ../ops/production-checks/plan_diagnostics.py "$diagnostics" >/dev/null 2>&1
           statuses=("${PIPESTATUS[@]}")
           set -e
           plan_exit=${statuses[0]}
