@@ -4,6 +4,8 @@ on:
   # Use the trusted default-branch workflow; never execute pull-request code.
   pull_request_target:
     types: [opened, reopened, synchronize, edited, ready_for_review]
+  merge_group:
+    types: [checks_requested]
 
 permissions: {}
 
@@ -12,17 +14,48 @@ jobs:
     name: change-budget
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # contents:read is only used to git-diff merge_group base/head. The
+    # pull_request_target path still uses trusted event metrics and never checks out.
+    permissions:
+      contents: read
     env:
+      EVENT_NAME: ${{ github.event_name }}
       ADDITIONS: ${{ github.event.pull_request.additions }}
       DELETIONS: ${{ github.event.pull_request.deletions }}
       CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+      BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      HEAD_SHA: ${{ github.event.merge_group.head_sha }}
       MAX_CHANGED_LINES: '2000'
       MAX_CHANGED_FILES: '50'
     steps:
+      - name: Check out merge-group tip for trusted diff metrics
+        if: github.event_name == 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Require a reviewable change
         shell: bash
         run: |
           set -euo pipefail
+
+          if [[ "${EVENT_NAME}" == "merge_group" ]]; then
+            if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ || ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Missing or invalid merge-group SHAs"
+              exit 1
+            fi
+            ADDITIONS="$(
+              git diff --numstat "${BASE_SHA}" "${HEAD_SHA}" \
+                | awk 'BEGIN { added = 0 } $1 ~ /^[0-9]+$/ { added += $1 } END { print added }'
+            )"
+            DELETIONS="$(
+              git diff --numstat "${BASE_SHA}" "${HEAD_SHA}" \
+                | awk 'BEGIN { deleted = 0 } $2 ~ /^[0-9]+$/ { deleted += $2 } END { print deleted }'
+            )"
+            CHANGED_FILES="$(
+              git diff --name-only "${BASE_SHA}" "${HEAD_SHA}" | wc -l | tr -d ' '
+            )"
+          fi
 
           for metric_name in ADDITIONS DELETIONS CHANGED_FILES; do
             metric_value="${!metric_name:-}"
