@@ -2778,9 +2778,16 @@ def test_prod_allows_allowlisted_doctor(
     """In production, an email on the prod allowlist gets a bot."""
     from app.services import zoom_webhooks
 
-    # The prod allowlist is cut to the owner for the test window; see
-    # docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md.
-    _doctor_with_zoom_email("john@cosmaneura.com")
+    # The prod allowlist is cut to one built-in digest for the test window; see
+    # docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md. Use a synthetic owner entry.
+    from app.services.email_allowlist import email_digest
+
+    _doctor_with_zoom_email("pilot-owner@example.test")
+    monkeypatch.setattr(
+        zoom_webhooks,
+        "PROD_ZOOM_EMAIL_DIGESTS",
+        frozenset({email_digest("pilot-owner@example.test")}),
+    )
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True, raising=False)
 
     _run_meeting_flow(zoom_webhooks)
