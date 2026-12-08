@@ -123,7 +123,9 @@ def test_change_budget_resolves_merge_group_diff_from_base_and_head_sha() -> Non
     assert "actions/checkout@" in checkout["uses"]
 
     script = next(
-        step for step in job["steps"] if step.get("name") == "Require a reviewable change"
+        step
+        for step in job["steps"]
+        if step.get("name") == "Require a reviewable change"
     )["run"]
     assert '"${EVENT_NAME}" == "merge_group"' in script
     assert 'git diff --numstat "${BASE_SHA}" "${HEAD_SHA}"' in script
