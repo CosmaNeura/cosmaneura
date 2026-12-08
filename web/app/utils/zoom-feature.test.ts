@@ -1,7 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import {
+  PROD_BETA,
+  STAGING_BETA,
+  STAGING_BETA_DIGESTS,
+  onlyIn,
+} from "../../test/allowlist-aliases"
 import { isBetaUserEnabled } from "./beta-access"
 import { isZoomEnabled } from "./zoom-feature"
+
+// Real cohort members are reached through synthetic aliases (see
+// test/allowlist-aliases.ts); every other address is hashed by the real code.
+vi.mock("./email-allowlist", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./email-allowlist")>()
+  const { aliasDigest } = await import("../../test/allowlist-aliases")
+  return {
+    ...actual,
+    isEmailInAllowlist: (email: string, digests: ReadonlySet<string>) =>
+      digests.has(aliasDigest(email) ?? actual.emailDigest(email)),
+  }
+})
 
 // Staging and production have separate allowlists, so the environment must be
 // detected reliably. import.meta.env.MODE is always "production" in deployed
@@ -14,13 +32,7 @@ const LAB_EMAILS = [
   "scribe-lab-b+clerk_test@cosmaneura.com",
 ]
 
-const PROD_ALLOWED = [
-  "dev@cosmaneura.com",
-  "greg@mycatholicdoctor.com",
-  "kathleen@mycatholicdoctor.com",
-  "john@cosmaneura.com",
-  "ortegaoscar14@gmail.com",
-]
+const PROD_ONLY = onlyIn(PROD_BETA, STAGING_BETA_DIGESTS)
 
 describe("isZoomEnabled", () => {
   afterEach(() => vi.unstubAllEnvs())
@@ -68,26 +80,26 @@ describe("isZoomEnabled", () => {
       expect(isZoomEnabled("zoom-reviewer@cosmaneura.com")).toBe(true)
     })
 
-    it("enables the session-prep/terminology pilot cohort", () => {
+    it("enables every member of the staging beta cohort", () => {
       vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-      expect(isZoomEnabled("john@cosmaneura.com")).toBe(true)
-      expect(isZoomEnabled("dev@cosmaneura.com")).toBe(true)
-      expect(isZoomEnabled("greg@mycatholicdoctor.com")).toBe(true)
-      expect(isZoomEnabled("kathleen@mycatholicdoctor.com")).toBe(true)
+      for (const alias of STAGING_BETA.keys()) {
+        expect(isZoomEnabled(alias)).toBe(true)
+      }
     })
 
     it("disables everyone else, including other prod-allowlisted users", () => {
       vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-      expect(isZoomEnabled("sweeman@fiathealth.org")).toBe(false)
+      for (const alias of PROD_ONLY) expect(isZoomEnabled(alias)).toBe(false)
+      expect(isZoomEnabled("pilot-a@example.test")).toBe(false)
       expect(isZoomEnabled("stranger@example.com")).toBe(false)
     })
   })
 
   describe("production — only the explicit allowlist", () => {
-    it("enables every allowlisted email", () => {
+    it("enables every allowlisted entry", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      for (const email of PROD_ALLOWED) {
-        expect(isZoomEnabled(email)).toBe(true)
+      for (const alias of PROD_BETA.keys()) {
+        expect(isZoomEnabled(alias)).toBe(true)
       }
     })
 
@@ -98,12 +110,16 @@ describe("isZoomEnabled", () => {
 
     it("disables anyone not on the allowlist", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      expect(isZoomEnabled("random@clinic.com")).toBe(false)
+      expect(isZoomEnabled("random@example.test")).toBe(false)
+      expect(isZoomEnabled("pilot-a@example.test")).toBe(false)
     })
 
     it("is case-insensitive", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      expect(isZoomEnabled("Greg@MyCatholicDoctor.com")).toBe(true)
+      expect(isZoomEnabled(PROD_ONLY[0].toUpperCase())).toBe(true)
+      vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
+      // Real digest path, no alias:
+      expect(isZoomEnabled("ZOOM-REVIEWER@cosmaneura.com")).toBe(true)
     })
   })
 

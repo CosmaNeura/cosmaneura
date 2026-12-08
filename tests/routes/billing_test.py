@@ -670,6 +670,9 @@ def test_final_48_hours_checkout_extends_trial_without_charging_early(
     practice.billing_exempt = False
     requested_at = datetime.now(timezone.utc)
     practice.trial_ends_at = requested_at + timedelta(hours=47)
+    # This path covers newly marked practices that still owe Checkout during
+    # the final trial window. Unmarked entitled practices are refused instead.
+    practice.checkout_required_at = requested_at
     practice.save()
 
     checkout = authenticated_client.post(
@@ -695,6 +698,10 @@ def test_final_48_hours_checkout_extends_trial_without_charging_early(
 
 @pytest.mark.usefixtures("stripe_configured")
 def test_checkout_requires_recognized_origin(authenticated_client: TestClient):
+    practice = _own_practice(_dev_doctor())
+    # Reach the origin check: unmarked entitled practices refuse earlier.
+    practice.checkout_required_at = datetime.now(timezone.utc)
+    practice.save()
     response = authenticated_client.post(
         api_app.url_path_for("create_billing_checkout"),
         json={},

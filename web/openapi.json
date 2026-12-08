@@ -7355,6 +7355,10 @@
             ],
             "title": "Billing Checkout Available At"
           },
+          "checkout_required": {
+            "type": "boolean",
+            "title": "Checkout Required"
+          },
           "entitled": {
             "type": "boolean",
             "title": "Entitled"
@@ -7408,6 +7412,7 @@
           "billing_checkout_resumable",
           "billing_subscription_manageable",
           "billing_checkout_available_at",
+          "checkout_required",
           "entitled",
           "subscription_status",
           "seat_summary"

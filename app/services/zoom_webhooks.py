@@ -12,6 +12,7 @@ from app.configuration.redis import get_redis
 from app.configuration.server import API_BASE_URL
 from app.configuration.zoom import (
     ZOOM_DURABLE_CAPTURE_BINDINGS_ENABLED,
+    ZOOM_PROD_EXTRA_EMAIL_DIGESTS,
     ZOOM_WATCHDOG_ENABLED,
 )
 from app.environments import is_production, is_staging
@@ -26,6 +27,7 @@ from app.services import (
 )
 from app.services import zoom as zoom_service
 from app.services.doctor_access import doctor_access_in_force
+from app.services.email_allowlist import email_in_allowlist
 from app.services.external_webhook_inbox import (
     PermanentWebhookError,
     RetryableWebhookError,
@@ -80,13 +82,14 @@ STAGING_ZOOM_EMAILS = frozenset(
         "scribe-lab-b+clerk_test@cosmaneura.com",
     }
 )
-# TEMPORARY test-window cut: only the owner's account keeps the production
-# meeting bot. The other 8 accounts get no bot, and nothing else changes for
-# them. To put the exact original 9 back, follow
-# docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md (docs/ZOOM_BOT_ALLOWLIST_RESTORE.patch).
-PROD_ZOOM_EMAILS = frozenset(
+# TEMPORARY test-window cut: by default only the owner's account keeps the
+# production meeting bot (one built-in entry, stored as a one-way digest; see
+# app/services/email_allowlist.py). Other accounts are added by configuration,
+# not code: set ZOOM_PROD_EXTRA_EMAIL_DIGESTS (app/configuration/zoom.py). Steps
+# are in docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md.
+PROD_ZOOM_EMAIL_DIGESTS = frozenset(
     {
-        "john@cosmaneura.com",
+        "98b2d6355547e19446f010500cfb3df8ce41f89f7df64c885422a9cca7303971",
     }
 )
 
@@ -99,7 +102,9 @@ def zoom_bot_email_allowed(email: str | None) -> bool:
     if is_staging():
         return normalized_email in STAGING_ZOOM_EMAILS
     if is_production():
-        return normalized_email in PROD_ZOOM_EMAILS
+        return email_in_allowlist(
+            normalized_email, PROD_ZOOM_EMAIL_DIGESTS | ZOOM_PROD_EXTRA_EMAIL_DIGESTS
+        )
     # Development/test never dispatches a real bot unless the provider clients
     # are explicitly substituted, so local integration tests stay ungated.
     return True
