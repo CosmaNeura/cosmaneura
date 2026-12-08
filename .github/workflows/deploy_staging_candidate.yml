@@ -594,6 +594,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Free runner disk space for the staging image and archive
+        run: |
+          df -h /
+          # These SDKs share the Docker filesystem and are unused by this build.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
       - name: Set up protected-master build runner without shared caches
         uses: ./.github/actions/common-setup
         timeout-minutes: 10
@@ -1948,3 +1955,34 @@ jobs:
           if-no-files-found: error
           overwrite: false
           retention-days: 90
+
+  synthetic-speech:
+    name: Staging synthetic Azure Speech
+    needs: authorize
+    runs-on: ubuntu-24.04
+    environment: staging
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.verified_revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.5.0'
+          package-manager-cache: false
+      - name: Capture the desktop and iOS synthetic recordings
+        shell: bash
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/scribe-tools" --ignore-scripts --no-audit --no-fund npm@11.5.2
+          PATH="$RUNNER_TEMP/scribe-tools/bin:$PATH" bash scripts/scribe_synthetic/capture-clients.sh "$RUNNER_TEMP/scribe-audio"
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID || secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify both client transcripts with private staging Azure Speech
+        run: bash scripts/scribe_synthetic/test-staging-speech.sh "$RUNNER_TEMP/scribe-audio"

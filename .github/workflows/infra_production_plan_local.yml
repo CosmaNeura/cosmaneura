@@ -61,6 +61,7 @@ jobs:
       id-token: write
     env:
       DURABLE_WEBHOOK_INBOX_ENABLED: "false"
+      TF_CLI_ARGS_plan: "-var-file=session-prep.production.tfvars"
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
       TF_LOG: "OFF"

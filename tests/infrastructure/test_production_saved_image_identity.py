@@ -25,7 +25,7 @@ def sha(value):
     return "sha256:" + hashlib.sha256(value).hexdigest()
 
 
-def fixture(runtime=None, *, engine="containerd"):
+def fixture(runtime=None, *, engine="containerd", layer_count=1):
     runtime = runtime or {
         "Labels": {"org.opencontainers.image.revision": "a" * 40},
         "Env": ["PYTHON_ENV=production"],
@@ -36,7 +36,7 @@ def fixture(runtime=None, *, engine="containerd"):
         entry.size = 17
         tar.addfile(entry, io.BytesIO(b"synthetic source\n"))
     expanded = layer.getvalue()
-    rootfs = {"type": "layers", "diff_ids": [sha(expanded)]}
+    rootfs = {"type": "layers", "diff_ids": [sha(expanded)] * layer_count}
     config = {
         "architecture": "amd64",
         "os": "linux",
@@ -60,7 +60,8 @@ def fixture(runtime=None, *, engine="containerd"):
                 "digest": sha(compressed),
                 "size": len(compressed),
             }
-        ],
+        ]
+        * layer_count,
     }
     manifest_raw = encoded(manifest)
     manifest_digest = sha(manifest_raw)
@@ -101,7 +102,7 @@ def fixture(runtime=None, *, engine="containerd"):
         [
             {
                 "Config": config_name,
-                "Layers": [layer_name],
+                "Layers": [layer_name] * layer_count,
                 "RepoTags": ["synthetic:test"],
             }
         ]
@@ -139,6 +140,44 @@ def test_config_digest_comes_from_actual_bytes_on_both_engines(tmp_path, engine)
     assert (inspected["Id"] == verified["config_digest"]) == (engine == "classic")
     identity.published_manifest_identity(remote, sha(remote), verified)
     identity.published_manifest_identity(remote + b"\n", sha(remote), verified)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "missing_map",
+        "missing_entry",
+        "wrong_digest",
+        "extra_field",
+        "extra_id",
+    ],
+)
+def test_docker_layer_sources_bind_each_repeated_position(tmp_path, case):
+    inspected, entries, remote = fixture(layer_count=2)
+    diff_id = inspected["RootFS"]["Layers"][0]
+    layer = json.loads(remote)["layers"][0]
+    catalogue = json.loads(entries["manifest.json"])
+    sources = {diff_id: layer}
+    if case != "missing_map":
+        catalogue[0]["LayerSources"] = sources
+    if case == "missing_entry":
+        sources.clear()
+    elif case == "wrong_digest":
+        layer["digest"] = "sha256:" + "0" * 64
+    elif case == "extra_field":
+        layer["urls"] = []
+    elif case == "extra_id":
+        sources["sha256:" + "0" * 64] = layer
+    entries["manifest.json"] = encoded(catalogue)
+    archive = save(tmp_path / "image.tar", entries)
+    if case == "valid":
+        verified = identity.saved_image_identity(archive, inspected)
+        assert verified["diff_ids"] == [diff_id, diff_id]
+        identity.published_manifest_identity(remote, sha(remote), verified)
+    else:
+        with pytest.raises(identity.ImageIdentityRefused):
+            identity.saved_image_identity(archive, inspected)
 
 
 @pytest.mark.parametrize(
