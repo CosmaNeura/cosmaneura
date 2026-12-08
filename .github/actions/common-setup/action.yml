@@ -35,6 +35,10 @@ runs:
     # download: a ~3min hang fetching ffmpeg's deps has blown the 5min
     # common-setup timeout. Cap each connection at 30s and retry up to 3 times
     # so a stalled fetch aborts and retries instead of hanging to the timeout.
+    # apt-install.sh limits update/install to the Ubuntu archive sources, so
+    # the runner image's third-party repos (Microsoft, PPAs, ...) are never
+    # fetched; every requested package is in Ubuntu main/universe. One outer
+    # 480s cap leaves room in the callers' 10-minute common-setup timeout.
     - shell: bash
       env:
         APT_OPTS: "-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
@@ -57,8 +61,10 @@ runs:
             exit 0
           fi
         fi
-        sudo apt-get $APT_OPTS update -qq
-        sudo apt-get $APT_OPTS install -y --no-install-recommends $APT_PACKAGES
+        if ! sudo timeout -k 10 480 bash "$GITHUB_ACTION_PATH/apt-install.sh" "$APT_OPTS" "$APT_PACKAGES"; then
+          echo "::error::apt update/install from the Ubuntu archive failed or exceeded 480s."
+          exit 1
+        fi
     # Install an exact 1Password CLI package and verify its official published
     # checksum before any protected workflow binds a service-account token.
     - uses: ./.github/actions/install-op
