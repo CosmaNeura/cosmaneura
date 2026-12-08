@@ -68,16 +68,12 @@ def insert_owned(session, model, values, owner):
 def seed_rows(session, clerk_id):
     from datetime import UTC, datetime
 
-    from typeid import TypeID
-
     from app.models.appointment import Appointment
     from app.models.doctor import Doctor
     from app.models.patient import Patient
 
     def record_id(kind, name):
-        return str(
-            TypeID.from_uuid(uuid5(NAMESPACE_URL, f"{MARKER}/{kind}/{name}"), kind)
-        )
+        return uuid5(NAMESPACE_URL, f"{MARKER}/{kind}/{name}")
 
     doctor_id = record_id("doctor", "clinician")
     doctor_scope = {"email": EMAIL, "clerk_id": clerk_id, "biography": MARKER}
