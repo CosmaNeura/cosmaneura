@@ -2,7 +2,7 @@
 
 from decouple import config
 
-# Optional doctor-email equality exclusion for the appointments-without-notes
-# SQL helper. Empty default keeps the real address out of the tree; production
-# sets this via env when that exclusion must remain active.
+# Required doctor-email equality exclusion for the appointments-without-notes
+# SQL helper. Empty default keeps the real address out of the tree; the helper
+# refuses to build that query until production sets this env var.
 CONSOLE_EXCLUDED_DOCTOR_EMAIL = config("CONSOLE_EXCLUDED_DOCTOR_EMAIL", default="")

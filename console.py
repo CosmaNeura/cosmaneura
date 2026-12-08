@@ -81,8 +81,9 @@ def process_appointments_without_notes(data):
         Calls summarize.perform for each valid transcript_id and schema_id pair.
 
     Build the SQL used to generate the content for this query with
-    ``app.utils.console_sql.appointments_without_notes_sql``. Optional equality
-    exclusion comes from ``CONSOLE_EXCLUDED_DOCTOR_EMAIL`` (empty by default).
+    ``app.utils.console_sql.appointments_without_notes_sql``. That helper
+    requires ``CONSOLE_EXCLUDED_DOCTOR_EMAIL`` and refuses unfiltered results
+    when it is unset.
     """
     import app.jobs.summarize
 

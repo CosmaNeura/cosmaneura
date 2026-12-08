@@ -2,6 +2,24 @@
 
 from app.configuration.console import CONSOLE_EXCLUDED_DOCTOR_EMAIL
 
+_MISSING_EXCLUSION = (
+    "CONSOLE_EXCLUDED_DOCTOR_EMAIL must be set to build the "
+    "appointments-without-notes query; refusing unfiltered results"
+)
+
+
+def _resolved_excluded_doctor_email(
+    excluded_doctor_email: str | None = None,
+) -> str:
+    if excluded_doctor_email is None:
+        email = CONSOLE_EXCLUDED_DOCTOR_EMAIL
+    else:
+        email = excluded_doctor_email
+    email = (email or "").strip()
+    if not email:
+        raise RuntimeError(_MISSING_EXCLUSION)
+    return email
+
 
 def appointments_without_notes_email_filters(
     excluded_doctor_email: str | None = None,
@@ -9,33 +27,27 @@ def appointments_without_notes_email_filters(
     """Return WHERE fragments that constrain doctor emails for the REPL query.
 
     When ``excluded_doctor_email`` is omitted, the configured
-    ``CONSOLE_EXCLUDED_DOCTOR_EMAIL`` value is used. An empty/unset value omits
-    the equality filter (fail-safe: no hard-coded address, staff-domain and
-    null checks still apply). When set, the equality exclusion is included.
+    ``CONSOLE_EXCLUDED_DOCTOR_EMAIL`` value is used. An empty/unset value
+    raises so the query never runs without the equality exclusion. When set,
+    the equality exclusion and staff-domain filters are included.
     """
-    if excluded_doctor_email is None:
-        email = CONSOLE_EXCLUDED_DOCTOR_EMAIL
-    else:
-        email = excluded_doctor_email
-    email = (email or "").strip()
-
-    clauses: list[str] = []
-    if email:
-        safe = email.replace("'", "''")
-        clauses.append(f"d.email != '{safe}'")
-    clauses.extend(
-        [
-            "d.email NOT LIKE '%cosmaneura.com'",
-            "d.email IS NOT NULL",
-        ]
-    )
-    return clauses
+    email = _resolved_excluded_doctor_email(excluded_doctor_email)
+    safe = email.replace("'", "''")
+    return [
+        f"d.email != '{safe}'",
+        "d.email NOT LIKE '%cosmaneura.com'",
+        "d.email IS NOT NULL",
+    ]
 
 
 def appointments_without_notes_sql(
     excluded_doctor_email: str | None = None,
 ) -> str:
-    """Build the documented appointments-without-notes SELECT used in the REPL."""
+    """Build the documented appointments-without-notes SELECT used in the REPL.
+
+    Refuses when ``CONSOLE_EXCLUDED_DOCTOR_EMAIL`` is unset/empty so unfiltered
+    results are never returned.
+    """
     email_filters = "\n    AND ".join(
         appointments_without_notes_email_filters(excluded_doctor_email)
     )
