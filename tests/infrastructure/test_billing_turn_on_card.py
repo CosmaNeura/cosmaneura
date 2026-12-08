@@ -362,7 +362,11 @@ def test_checkout_required_at_card_state_matches_tree():
     marker = [
         item for item in source["settings"] if item["name"] == "checkout_required_at"
     ]
-    assert marker and marker[0]["status"] == "pending"
+    assert marker
+    expected_status = (
+        "present" if "checkout_required_at" in _app_python_text() else "pending"
+    )
+    assert marker[0]["status"] == expected_status
     card = CARD.read_text(encoding="utf-8")
     assert "checkout_required_at" in card
     if "checkout_required_at" in _app_python_text():

@@ -2,7 +2,7 @@
 
 Existing users tonight: every current practice stays on emailed invoice; no card is asked for and no new step or wall appears.
 
-This card applies only once PR #1079 (checkout_required_at) is merged and deployed. Until then, do not start Stage B.
+PR #1079 (checkout_required_at) is in this code. Confirm it is deployed to production before starting Stage B.
 
 Practices on a trial or comp can no longer pay early; the Pay now button is hidden. Their access does not change.
 
@@ -26,7 +26,7 @@ Production flags are plain lines in .env.production.backend. A Terraform Product
 
 Preconditions checklist. Items marked John he checks himself in the Stripe dashboard and 1Password; no agent reads them. Items marked Team (CoS) the Chief of Staff checks.
 
-- [ ] **pr_1079_merged_and_deployed** (Team): PR #1079 is merged to master and its release is live in production (required before Stage B)
+- [ ] **pr_1079_merged_and_deployed** (Team): PR #1079 is merged to master (fee2b56a, 8 Dec 2026); confirm its release is live in production before Stage B
 - [ ] **live_prices** (Team (CoS)): Live $90 public and $60 MCD prices exist and are the price-id and mcd-price-id fields (CoS verified the prices). The product's default price is still the old $89; that is safe because Checkout and invoices always send an explicit price id and never use the product default.
 - [ ] **onepassword_item** (John): One production 1Password item holds the fields secret-key, webhook-secret, account-id, price-id, mcd-price-id and legacy-price-ids (values never leave 1Password). The portal id is not a secret and lives in the env file instead
 - [ ] **portal_saved** (John): Step 0. Save the customer portal in the Stripe dashboard at https://dashboard.stripe.com/settings/billing/portal (live mode), with login link off, customer information updates off, switching plans off, pausing off, and cancellation off or at period end only.
@@ -76,7 +76,7 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 - `STRIPE_API_VERSION` (`app/configuration/stripe.py`) — must equal SUPPORTED_STRIPE_API_VERSION for runtime readiness.
 - `price_id_for_practice` (`app/services/stripe_billing.py`) — maps origin_channel mcd -> STRIPE_MCD_PRICE_ID; direct/catholic -> STRIPE_PRICE_ID. Checkout always sends line_items[0][price] from this function and invoices send items[0][price]; nothing reads a product default price. A missing or equal price id refuses Checkout before any Stripe call.
 - `bill-by-invoice` (`app/cli/__init__.py`) — operator emailed-invoice lane; defaults to dry-run; --no-dry-run creates send_invoice subscription.
-- `checkout_required_at` (`app/models/practice.py`, **pending #1079**) — create-time Checkout marker added by PR #1079. Lands with PR #1079. Existing practices stay NULL forever (no backfill), so entitled existing practices are refused new Checkout (409) and see no Pay now button. Lapsed practices may still use Checkout to come back.
+- `checkout_required_at` (`app/models/practice.py`) — create-time Checkout marker added by PR #1079. Added by PR #1079 (merged to master 8 Dec 2026). Existing practices stay NULL forever (no backfill), so entitled existing practices are refused new Checkout (409) and see no Pay now button. Lapsed practices may still use Checkout to come back.
 
 ## Secrets (name only — never paste values)
 
