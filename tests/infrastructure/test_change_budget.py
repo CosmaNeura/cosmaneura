@@ -36,12 +36,18 @@ def _run_budget(
     additions: str | None,
     deletions: str | None,
     changed_files: str | None,
+    event_name: str | None = "pull_request_target",
+    base_sha: str | None = None,
+    head_sha: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     for name, value in {
         "ADDITIONS": additions,
         "DELETIONS": deletions,
         "CHANGED_FILES": changed_files,
+        "EVENT_NAME": event_name,
+        "BASE_SHA": base_sha,
+        "HEAD_SHA": head_sha,
     }.items():
         if value is None:
             environment.pop(name, None)
@@ -69,18 +75,37 @@ def test_change_budget_uses_only_trusted_event_metadata() -> None:
     trigger = source[: source.index("permissions:")]
 
     assert "pull_request_target:" in trigger
+    assert "merge_group:" in trigger
     assert "\n  pull_request:" not in trigger
     assert "workflow_dispatch" not in trigger
     assert "permissions: {}" in source
     assert _workflow_limit("MAX_CHANGED_LINES") == "2000"
     assert _workflow_limit("MAX_CHANGED_FILES") == "50"
-    assert "uses:" not in source
-    assert "checkout" not in source
     assert "github.event.pull_request.head" not in source
+    assert "Check out merge-group tip for trusted diff metrics" in source
+    assert "if: github.event_name == 'merge_group'" in source
+    assert source.index("if: github.event_name == 'merge_group'") < source.index(
+        "actions/checkout@"
+    )
 
     normalized = source.lower()
     for escape in ("label", "checkbox", "admin", "continue-on-error"):
         assert escape not in normalized
+
+
+def test_change_budget_merge_group_requires_valid_shas(tmp_path: Path) -> None:
+    result = _run_budget(
+        tmp_path,
+        additions="1",
+        deletions="0",
+        changed_files="1",
+        event_name="merge_group",
+        base_sha="not-a-sha",
+        head_sha="0" * 40,
+    )
+
+    assert result.returncode != 0
+    assert "Missing or invalid merge-group SHAs" in result.stdout
 
 
 @pytest.mark.parametrize(

@@ -12,10 +12,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 HOSTED_PR_WORKFLOWS = {
-    "pull_request_checks.yml": "pull_request",
-    "change-budget.yml": "pull_request_target",
-    "infra_plan.yml": "pull_request",
-    "staging_environment_boundary.yml": "pull_request",
+    "pull_request_checks.yml": {"pull_request", "merge_group"},
+    "change-budget.yml": {"pull_request_target", "merge_group"},
+    "infra_plan.yml": {"pull_request"},
+    "staging_environment_boundary.yml": {"pull_request"},
 }
 spec = importlib.util.spec_from_file_location(
     "local_release_runner", ROOT / "scripts/local_release_runner.py"
@@ -94,13 +94,17 @@ def test_every_tracked_workflow_requires_approved_compute() -> None:
                 assert labels == expected_labels, path
 
 
-@pytest.mark.parametrize("filename,event", HOSTED_PR_WORKFLOWS.items())
+@pytest.mark.parametrize("filename,events", HOSTED_PR_WORKFLOWS.items())
 def test_hosted_pr_checks_preserve_unprivileged_event_boundary(
-    filename: str, event: str
+    filename: str, events: set[str]
 ) -> None:
     source = (ROOT / ".github/workflows" / filename).read_text()
     workflow = yaml.safe_load(source)
-    assert set(workflow.get("on", workflow.get(True, {}))) == {event}
+    assert set(workflow.get("on", workflow.get(True, {}))) == events
+    if "merge_group" in events:
+        assert workflow.get("on", workflow.get(True, {}))["merge_group"] == {
+            "types": ["checks_requested"]
+        }
     for scope in [workflow, *workflow["jobs"].values()]:
         assert scope.get("permissions", {}) in ({}, {"contents": "read"})
         assert "environment" not in scope
