@@ -19,7 +19,7 @@ def _run(
     run_id: int = 101,
     attempt: int = 1,
     status: str = "completed",
-    conclusion: str | None = "success",
+    conclusion: str = "success",
     head_sha: str = TARGET_SHA,
     actor: str = FOUNDER,
     triggering_actor: str | None = None,
@@ -100,7 +100,10 @@ class PlanLookupTests(unittest.TestCase):
         self.assertIn("No successful Terraform Production Plan run", stderr.getvalue())
 
     def test_newer_run_exists(self):
-        newer = _run(run_id=202, status="in_progress", conclusion=None)
+        # GitHub leaves conclusion null while a run is in progress; do not pass
+        # None through the str-typed helper parameter.
+        newer = _run(run_id=202, status="in_progress")
+        newer["conclusion"] = None
         older = _run(run_id=101)
         responses = {
             f"actions/workflows/infra_production_plan_local.yml/runs?branch=master&event=workflow_dispatch&head_sha={TARGET_SHA}&per_page=100": {
@@ -113,6 +116,15 @@ class PlanLookupTests(unittest.TestCase):
                 PlanLookup.resolve("", "", TARGET_SHA, lookup=responses.__getitem__)
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("newer Terraform Production Plan run exists", stderr.getvalue())
+
+    def test_missing_token_fails_closed(self):
+        stderr = io.StringIO()
+        with self.assertRaises(SystemExit) as raised:
+            with patch("sys.stderr", stderr):
+                PlanLookup.resolve("", "", TARGET_SHA, lookup=None, token=None)
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("::error::", stderr.getvalue())
+        self.assertIn("GitHub token is required", stderr.getvalue())
 
     def test_sha_mismatch(self):
         run = _run(head_sha=OTHER_SHA)

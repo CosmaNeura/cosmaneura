@@ -235,11 +235,11 @@ class PlanLookup:
 
         resolved_lookup = lookup
         if resolved_lookup is None:
-            if not token:
+            github_token = PlanLookup.normalize_input(token)
+            if not github_token:
                 PlanLookup.fail(
                     "GitHub token is required to resolve the production plan run."
                 )
-            github_token = token
 
             def api_lookup(path: str) -> object:
                 return PlanLookup.api(path, github_token)
