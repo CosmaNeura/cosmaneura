@@ -171,6 +171,10 @@ settings:
     status: present
     code: app/configuration/stripe.py
     role: pinned customer portal configuration (bpc_...); required for acquisition readiness
+    note: >-
+      The code never uses the account default portal implicitly. It requires a
+      bpc_ id, checks its safe shape, and passes it on every portal session.
+      Infra refuses the integration without it.
   - name: STRIPE_LIVE_MODE
     status: present
     code: app/configuration/stripe.py
@@ -183,6 +187,10 @@ settings:
     status: present
     code: app/services/stripe_billing.py
     role: maps origin_channel mcd -> STRIPE_MCD_PRICE_ID; direct/catholic -> STRIPE_PRICE_ID
+    note: >-
+      Checkout always sends line_items[0][price] from this function and
+      invoices send items[0][price]; nothing reads a product default price.
+      A missing or equal price id refuses Checkout before any Stripe call.
   - name: bill-by-invoice
     status: present
     code: app/cli/__init__.py
@@ -198,26 +206,42 @@ settings:
 
 # Preconditions before Stage A (one-time, outside the click steps).
 # who: john = John checks in the Stripe dashboard or 1Password; no agent reads
-# these. who: team = the CTO/Build Lead confirms from GitHub.
+# these. who: team = the CTO/Build Lead confirms from GitHub. who: cos = the
+# Chief of Staff checks it for the team.
 preconditions_heading: >-
-  Preconditions checklist. John checks the Stripe and 1Password items himself
-  in the Stripe dashboard and 1Password; no agent reads them.
+  Preconditions checklist. Items marked John he checks himself in the Stripe
+  dashboard and 1Password; no agent reads them. Items marked Team (CoS) the
+  Chief of Staff checks.
 preconditions:
   - id: pr_1079_merged_and_deployed
     who: team
     check: "PR #1079 is merged to master and its release is live in production (required before Stage B)"
   - id: live_prices
-    who: john
-    check: Live $90 public and $60 MCD prices exist in Stripe; today's $89 price id is in the legacy-price-ids field
+    who: cos
+    check: >-
+      Live $90 public and $60 MCD prices exist and are the price-id and
+      mcd-price-id fields (CoS verified the prices). The product's default
+      price is still the old $89; that is safe because Checkout and invoices
+      always send an explicit price id and never use the product default.
   - id: onepassword_item
     who: john
     check: >-
       One production 1Password item holds the fields secret-key, webhook-secret,
       account-id, price-id, mcd-price-id, legacy-price-ids and
       portal-configuration-id (values never leave 1Password)
-  - id: portal_pinned
+  - id: portal_saved
     who: john
-    check: STRIPE_PORTAL_CONFIGURATION_ID points at a reviewed bpc_ configuration
+    check: >-
+      Save the customer portal in the Stripe dashboard at
+      https://dashboard.stripe.com/settings/billing/portal (live mode), with
+      login link off, customer information updates off, switching plans off,
+      pausing off, and cancellation off or at period end only.
+  - id: portal_id_resolved
+    who: team
+    check: >-
+      The saved portal's bpc_ id is found by a read-only Stripe list call in
+      a script (ticket T3) and set as STRIPE_PORTAL_CONFIGURATION_ID. Never
+      pasted by John.
   - id: webhook_endpoint
     who: john
     check: The live Stripe webhook endpoint for the production API exists and its signing secret is the webhook-secret field
@@ -289,6 +313,13 @@ gaps:
       inputs (required, no default, no lookup). Both are shown on the Plan run
       summary. A scoped ticket (Apply resolves the Plan run for the same master
       commit) removes the copy; until it ships the copy step stays.
+  - id: portal_id_not_yet_resolved
+    severity: blocking_for_stage_a
+    detail: >-
+      Live mode has no saved portal configuration yet, and the integration
+      cannot turn on without a bpc_ id. After John saves the portal, ticket T3
+      resolves the id with a read-only Stripe list call; nothing writes to
+      Stripe.
   - id: public_onboarding_not_wired_in_prod
     severity: informational
     detail: >-

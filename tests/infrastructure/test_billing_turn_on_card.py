@@ -410,15 +410,15 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
     card = CARD.read_text(encoding="utf-8")
     assert "no agent reads them" in card
     by_id = {item["id"]: item for item in source["preconditions"]}
-    for item_id in (
-        "live_prices",
-        "onepassword_item",
-        "portal_pinned",
-        "webhook_endpoint",
-    ):
+    for item_id in ("onepassword_item", "webhook_endpoint", "portal_saved"):
         assert by_id[item_id]["who"] == "john"
         assert f"- [ ] **{item_id}** (John):" in card
-    assert all(item["who"] in {"john", "team"} for item in by_id.values())
+    assert by_id["live_prices"]["who"] == "cos"
+    assert "- [ ] **live_prices** (Team (CoS)):" in card
+    assert by_id["portal_id_resolved"]["who"] == "team"
+    assert "https://dashboard.stripe.com/settings/billing/portal" in card
+    assert "portal_pinned" not in by_id
+    assert all(item["who"] in {"john", "team", "cos"} for item in by_id.values())
     # Guard against YAML treating " #1079" as a comment and truncating text.
     assert "PR #1079 is merged to master" in card
     assert "added by PR #1079." in card
@@ -435,3 +435,72 @@ def test_apply_copy_step_stays_on_card_while_inputs_are_required():
     if "required: true" in block:
         assert "2 copies" in card
         assert "apply_needs_two_copies" in card
+
+
+def test_checkout_sends_explicit_price_and_never_product_default():
+    """Checkout and invoices always pass an explicit configured price id."""
+    billing = (ROOT / "app/services/stripe_billing.py").read_text(encoding="utf-8")
+    invoices = (ROOT / "app/services/invoice_billing.py").read_text(encoding="utf-8")
+    assert '"line_items[0][price]": price_id_for_practice(practice)' in billing
+    assert '"items[0][price]": price_id' in invoices
+    for text in (billing, invoices):
+        assert "default_price" not in text
+        assert "price_data" not in text
+
+
+@pytest.mark.parametrize(
+    "public,mcd",
+    [
+        ("", "price_synthetic_mcd"),
+        ("price_synthetic_public", ""),
+        ("price_synthetic_same", "price_synthetic_same"),
+    ],
+)
+def test_checkout_fails_closed_when_a_price_id_is_missing(monkeypatch, public, mcd):
+    """No price id (or one price for both tiers) refuses before any Stripe call."""
+    from app.configuration import stripe as stripe_config
+    from app.services import stripe_billing
+
+    for name, value in {
+        "STRIPE_INTEGRATION_ENABLED": True,
+        "STRIPE_BILLING_ENABLED": True,
+        "STRIPE_SECRET_KEY": "sk_test_" + "synthetic",
+        "STRIPE_LIVE_MODE": False,
+        "STRIPE_ACCOUNT_ID": "acct_synthetic",
+        "STRIPE_WEBHOOK_SECRET": "whsec_" + "synthetic",
+        "STRIPE_PORTAL_CONFIGURATION_ID": "bpc_synthetic",
+        "STRIPE_API_VERSION": stripe_config.SUPPORTED_STRIPE_API_VERSION,
+        "STRIPE_PRICE_ID": public,
+        "STRIPE_MCD_PRICE_ID": mcd,
+    }.items():
+        monkeypatch.setattr(stripe_config, name, value)
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        stripe_billing, "_request", lambda *args, **kwargs: calls.append(args)
+    )
+    # Synthetic plain trial: not managed, no stored binding, no open session.
+    monkeypatch.setattr(
+        stripe_billing, "_public_checkout_is_managed", lambda *a, **k: False
+    )
+    monkeypatch.setattr(
+        stripe_billing, "_invoice_checkout_is_managed", lambda *a: False
+    )
+    monkeypatch.setattr(
+        stripe_billing, "_has_core_subscription_projection", lambda p: False
+    )
+    with pytest.raises(
+        (stripe_billing.StripeNotConfigured, stripe_billing.StripeStateInvalid)
+    ):
+        stripe_billing.create_checkout_session(
+            _synthetic_practice(
+                id="practice_synthetic", stripe_checkout_session_id=None
+            ),
+            customer_email="synthetic@example.invalid",
+            success_url="https://example.invalid/ok",
+            cancel_url="https://example.invalid/cancel",
+            now=NOW,
+        )
+    assert calls == []
+    with pytest.raises(stripe_billing.StripeStateInvalid):
+        stripe_billing._validate_runtime_price(require_active=True)
+    assert calls == []
