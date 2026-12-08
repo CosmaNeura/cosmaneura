@@ -265,6 +265,12 @@ class Practice(BaseModel, TimestampsMixin, TypeIDMixin("practice"), table=True):
     )
     "Set when late Checkout was refused after owner self-delete; preserves unbound local trial without relying on owner_reassignment_needed_at"
 
+    checkout_required_at: datetime | None = Field(
+        default=None,
+        sa_type=sa.DateTime(timezone=True),  # type: ignore
+    )
+    "Set only at create_practice when public onboarding is configured; NULL means never offered Checkout while entitled"
+
     def negotiated_baa_in_force(self, *, at: datetime | None = None) -> bool:
         """Whether the negotiated instrument itself is effective now."""
 
