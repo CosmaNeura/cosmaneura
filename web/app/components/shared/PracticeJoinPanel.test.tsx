@@ -39,6 +39,7 @@ function practice(overrides: Partial<PracticeStatus> = {}): PracticeStatus {
     billing_checkout_resumable: false,
     billing_subscription_manageable: false,
     billing_checkout_available_at: null,
+    checkout_required: false,
     entitled: true,
     subscription_status: null,
     seat_summary: null,
@@ -242,7 +243,10 @@ describe("PracticeJoinPanel billing recovery", () => {
   })
 
   it("keeps checkout open during the final 48 hours with truthful copy", () => {
-    const shortTrial = practice({ trial_ends_at: "2026-08-22T19:00:00Z" })
+    const shortTrial = practice({
+      trial_ends_at: "2026-08-22T19:00:00Z",
+      checkout_required: true,
+    })
     expect(billingActionKind(shortTrial, NOW)).toBe("checkout")
     vi.useFakeTimers()
     vi.setSystemTime(NOW)
@@ -263,7 +267,7 @@ describe("PracticeJoinPanel billing recovery", () => {
     vi.mocked(createBillingCheckout).mockReturnValue(new Promise(() => {}))
     render(
       <PracticeJoinPanel
-        practice={practice()}
+        practice={practice({ checkout_required: true })}
         showBillingActions
         billingReturnTo="/schedule?view=week#today"
       />,
@@ -314,6 +318,77 @@ describe("PracticeJoinPanel billing recovery", () => {
       screen.getByText(/does not accept reusable join-code enrollment/i),
     ).toBeInTheDocument()
     expect(screen.queryByText("TESTCODE")).not.toBeInTheDocument()
+  })
+})
+
+describe("PracticeJoinPanel checkout_required marker", () => {
+  it.each([
+    ["legacy trial", { trial_ends_at: "2099-01-01T00:00:00Z", entitled: true }],
+    [
+      "billing exempt",
+      { billing_exempt: true, billing_exempt_active: true, entitled: true },
+    ],
+    ["pilot grant", { pilot_access_grant_active: true, entitled: false }],
+  ] as const)(
+    "keeps an existing entitled %s out of Checkout when unmarked",
+    (_kind, overrides) => {
+      const status = practice({
+        billing_enabled: true,
+        billing_management_enabled: true,
+        checkout_required: false,
+        ...overrides,
+      })
+      expect(billingActionKind(status, NOW)).not.toBe("checkout")
+      render(<PracticeJoinPanel practice={status} showBillingActions />)
+      expect(
+        screen.queryByRole("button", { name: /add payment now/i }),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: /reactivate cosmas/i }),
+      ).not.toBeInTheDocument()
+    },
+  )
+
+  it("offers Checkout to a newly marked entitled practice", () => {
+    const status = practice({
+      billing_enabled: true,
+      checkout_required: true,
+      entitled: true,
+      trial_ends_at: "2099-01-01T00:00:00Z",
+    })
+    expect(billingActionKind(status, NOW)).toBe("checkout")
+    render(<PracticeJoinPanel practice={status} showBillingActions />)
+    expect(
+      screen.getByRole("button", { name: /add payment now/i }),
+    ).toBeInTheDocument()
+  })
+
+  it("still offers Checkout to a lapsed unmarked practice", () => {
+    const status = practice({
+      billing_enabled: true,
+      checkout_required: false,
+      entitled: false,
+      trial_ends_at: "2026-08-01T00:00:00Z",
+    })
+    expect(billingActionKind(status, NOW)).toBe("checkout")
+    render(<PracticeJoinPanel practice={status} showBillingActions />)
+    expect(
+      screen.getByRole("button", { name: /reactivate cosmas/i }),
+    ).toBeInTheDocument()
+  })
+
+  it("still resumes an open Checkout session for an unmarked entitled practice", () => {
+    const status = practice({
+      billing_enabled: true,
+      checkout_required: false,
+      entitled: true,
+      billing_checkout_resumable: true,
+    })
+    expect(billingActionKind(status, NOW)).toBe("checkout")
+    render(<PracticeJoinPanel practice={status} showBillingActions />)
+    expect(
+      screen.getByRole("button", { name: /resume checkout/i }),
+    ).toBeInTheDocument()
   })
 })
 
