@@ -16,6 +16,7 @@ MIGRATION_PATH = (
 )
 FOLLOW_UP_REVISION = "5708b4399768"
 PARENT_REVISION = "5f3c9a1e7b24"
+CURRENT_HEAD = "1428fc150406"
 FOLLOW_UP_INDEX = "uq_practice_access_audit_stripe_checkout_follow_up"
 REFUND_INDEX = "uq_practice_access_audit_stripe_refund_needed"
 
@@ -69,10 +70,11 @@ def test_follow_up_unique_index_survives_roundtrip():
     from sqlalchemy.orm import close_all_sessions
 
     config = Config("alembic.ini")
-    assert _version() == FOLLOW_UP_REVISION
+    assert _version() == CURRENT_HEAD
     assert FOLLOW_UP_INDEX in _indexes("practice_access_audit")
     assert REFUND_INDEX in _indexes("practice_access_audit")
     assert "late_checkout_refused_at" in _cols("practice")
+    assert "checkout_required_at" in _cols("practice")
     try:
         close_all_sessions()
         get_engine().dispose()
@@ -81,11 +83,13 @@ def test_follow_up_unique_index_survives_roundtrip():
         assert FOLLOW_UP_INDEX not in _indexes("practice_access_audit")
         assert REFUND_INDEX not in _indexes("practice_access_audit")
         assert "late_checkout_refused_at" not in _cols("practice")
+        assert "checkout_required_at" not in _cols("practice")
     finally:
         close_all_sessions()
         get_engine().dispose()
         command.upgrade(config, "head")
-    assert _version() == FOLLOW_UP_REVISION
+    assert _version() == CURRENT_HEAD
     assert FOLLOW_UP_INDEX in _indexes("practice_access_audit")
     assert REFUND_INDEX in _indexes("practice_access_audit")
     assert "late_checkout_refused_at" in _cols("practice")
+    assert "checkout_required_at" in _cols("practice")

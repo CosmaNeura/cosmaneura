@@ -49,6 +49,7 @@ export type PracticeStatus = {
   billing_checkout_resumable: boolean
   billing_subscription_manageable: boolean
   billing_checkout_available_at: string | null
+  checkout_required: boolean
   entitled: boolean
   subscription_status: string | null
   seat_summary: BillingSeatSummary | null
