@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The default runs the image's reviewed baseline. Supply the two WAVs produced
+# by capture-clients.sh for the stricter client-to-transcript check.
+[[ $# -le 1 ]]
 job=scribe-staging-synthetic-stt
 target=(--resource-group cosmaneura-staging --name "$job")
 # Verify the reviewed fixture runner, including arguments, before starting it.
@@ -16,7 +19,15 @@ az containerapp job show "${target[@]}" --only-show-errors -o json |
       .command == ["python", "-m", "cosmaneura_scribe.speech_smoke_runner"] and
       (.args // []) == [])' >/dev/null
 
-execution=$(az containerapp job start "${target[@]}" --only-show-errors --query name -o tsv)
+launch=()
+if [[ $# == 1 ]]; then
+  execution_file=$(mktemp)
+  trap 'rm -f "$execution_file"' EXIT
+  az containerapp job show "${target[@]}" --only-show-errors -o json |
+    python3 scripts/scribe_synthetic/prepare_execution.py "$1" > "$execution_file"
+  launch=(--yaml "$execution_file")
+fi
+execution=$(az containerapp job start "${target[@]}" ${launch[@]+"${launch[@]}"} --only-show-errors --query name -o tsv)
 [[ "$execution" == "$job-"* ]]
 for ((attempt=0; attempt<60; attempt++)); do
   state=$(az containerapp job execution show "${target[@]}" --job-execution-name "$execution" \

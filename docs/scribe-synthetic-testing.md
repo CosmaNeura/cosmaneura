@@ -28,6 +28,17 @@ bash scripts/scribe_synthetic/test-staging-speech.sh
 
 The same command runs as a separate job in the protected staging candidate workflow after candidate authorization. For a standalone check, invoke the command directly. It starts the manual Container Apps job `scribe-staging-synthetic-stt` and waits for that execution. The pinned worker image verifies two bundled WAVs and their reference transcripts, calls Azure Speech over the staging private endpoint, and requires segments, positive duration and a word error rate of at most 25% per clip.
 
+### Compare desktop and iOS source transcripts
+
+Use Node 24 and npm 11.5.2 for the Scribe revision pinned in Core. From the repository root, choose a new private output directory and run:
+
+```sh
+bash scripts/scribe_synthetic/capture-clients.sh "$SYNTHETIC_AUDIO_DIR"
+bash scripts/scribe_synthetic/test-staging-speech.sh "$SYNTHETIC_AUDIO_DIR"
+```
+
+The desktop test feeds short mixed PCM packets through the released desktop capture source. The iOS test drains a short microphone recording through its native microphone capture source. Both replace hardware input with pinned synthetic speech, require the emitted samples to match the input, and retain the actual emitted WAV. The staging execution accepts only those two exact WAV hashes and sends the adapter outputs to Azure Speech. It compares each returned normalized source transcript to the full corresponding reference. Case and punctuation are ignored. Added, missing, or substituted words fail the test. Run the Azure command from reviewed code on the protected staging runner. This test covers capture encoding, recognition and source normalization. The device checks below cover sign-in, recording controls, visit upload and transcript display.
+
 ## Check the production devices
 
 Use the production (P) desktop build and the production iPhone build with the existing authorized synthetic account. Open a different unused synthetic visit on each. Start recording, read the supplied synthetic Alex Sample script, stop, and open Transcript within ten minutes. Stop immediately on any unspoken text. Record the exact on-screen error if the app cannot reach recording. A successful staging provider check alone gives no evidence about sign-in, audio capture, upload, or the transcript displayed on either device.
