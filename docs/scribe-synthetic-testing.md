@@ -1,0 +1,33 @@
+# Synthetic Scribe testing
+
+## Provision the test account
+
+Use a dedicated synthetic Core database named `cosmaneura_scribe_synthetic` and a dedicated Clerk test instance. Keep this database outside production reporting and analytics exports. Never point a production application at it. Use the existing staging QA environment setup, with `PYTHON_ENV=staging`, `QA_SYNTHETIC_ONLY=yes`, `AUTO_MIGRATE_ON_STARTUP=false`, `STRIPE_LIVE_MODE=false`, a test Stripe key, and the independently verified `QA_CLERK_KEY_SHA256`. Supply the target database URL, Clerk test key and `QA_SCRIBE_PASSWORD` through the environment. Keep credentials out of shell history.
+
+From the repository root, run:
+
+```sh
+uv run python -m scripts.scribe_synthetic.seed --apply --database-host "$SYNTHETIC_DB_HOST"
+```
+
+The command creates one test identity and two labeled patients with existing visits. A rerun keeps their identifiers. An ownership conflict aborts the transaction. Rerun after correcting the target if the Clerk identity was created before a database failure. This command never runs during deployment or during the staging Speech check.
+
+Run the offline guards with:
+
+```sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run python -m pytest --noconftest tests/offline/scribe_synthetic_seed_test.py
+```
+
+## Check staging Speech
+
+With the staging Azure identity selected, run:
+
+```sh
+bash scripts/scribe_synthetic/test-staging-speech.sh
+```
+
+The same command runs as a separate job in the protected staging candidate workflow after candidate authorization. For a standalone check, invoke the command directly. It starts the manual Container Apps job `scribe-staging-synthetic-stt` and waits for that execution. The pinned worker image verifies two bundled WAVs and their reference transcripts, calls Azure Speech over the staging private endpoint, and requires segments, positive duration and a word error rate of at most 25% per clip.
+
+## Check the production devices
+
+Use the production (P) desktop build and the production iPhone build with the existing authorized synthetic account. Open a different unused synthetic visit on each. Start recording, read the supplied synthetic Alex Sample script, stop, and open Transcript within ten minutes. Stop immediately on any unspoken text. Record the exact on-screen error if the app cannot reach recording. A successful staging provider check alone gives no evidence about sign-in, audio capture, upload, or the transcript displayed on either device.
