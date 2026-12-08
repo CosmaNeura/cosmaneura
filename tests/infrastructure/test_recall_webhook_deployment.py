@@ -794,6 +794,18 @@ def test_production_plan_uploads_only_nonsecret_immutable_attestation() -> None:
     assert "plan.txt" not in plan_workflow
     assert "render_plan.py" in plan_step
     assert ">/dev/null 2>&1" in plan_step
+    # Stage B drain gate: after plan, before attestation; dry-run only; same OP token.
+    stage_b_start = plan_workflow.index("Stage B Stripe checkout drain preflight")
+    stage_b_end = plan_workflow.index("\n      - name:", stage_b_start)
+    stage_b_step = plan_workflow[stage_b_start:stage_b_end]
+    assert plan_start < stage_b_start < upload_start
+    assert "stage_b_preflight.py" in stage_b_step
+    assert "--apply" not in stage_b_step
+    assert (
+        "OP_SERVICE_ACCOUNT_TOKEN: "
+        "${{ secrets.OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN }}" in stage_b_step
+    )
+    assert plan_workflow.count("secrets.OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN") == 2
     assert 'artifact_sha256_hex="${ARTIFACT_DIGEST#sha256:}"' in digest_step
     assert '[[ ! "$artifact_sha256_hex" =~ ^[0-9a-f]{64}$ ]]' in digest_step
     assert 'normalized_artifact_digest="sha256:$artifact_sha256_hex"' in digest_step

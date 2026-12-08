@@ -209,6 +209,25 @@ jobs:
             exit 1
           }
 
+      # Stage B (Stripe acquisition on): dry-run checkout drain only. Uses the
+      # same OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN path as the plan step so
+      # .env.production.backend can resolve Stripe coordinates when integration
+      # is on. Never passes --apply; fails closed unless ready_for_acquisition.
+      - name: Stage B Stripe checkout drain preflight
+        working-directory: infra
+        env:
+          PYTHONPATH: ${{ github.workspace }}/ops/production-checks
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN }}
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tofu show -json tfplan.bin 2>/dev/null |
+            python3 ../ops/production-checks/stage_b_preflight.py \
+              --operator-ref "plan-${GITHUB_RUN_ID}-${GITHUB_SHA}"
+
       - name: Create nonsecret reviewed-plan attestation
         working-directory: infra
         env:

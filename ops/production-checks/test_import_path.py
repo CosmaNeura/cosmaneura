@@ -49,6 +49,7 @@ PRODUCTION_CHECK_SCRIPTS = (
     "carrier.py",
     "probe_image.py",
     "render_plan.py",
+    "stage_b_preflight.py",
 )
 PRODUCTION_CHECK_RE = re.compile(
     r"python3\s+(?:\.\./)?ops/production-checks/("
@@ -185,6 +186,11 @@ class ScriptImportUnderSafepathTests(unittest.TestCase):
                 "--help",
             ],
             "render_plan.py": [sys.executable, str(PACKAGE / "render_plan.py")],
+            "stage_b_preflight.py": [
+                sys.executable,
+                str(PACKAGE / "stage_b_preflight.py"),
+                "--help",
+            ],
         }
         seen = {step[3] for step in production_check_steps()}
         self.assertTrue(seen)
