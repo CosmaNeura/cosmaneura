@@ -93,6 +93,12 @@ any change, confirm the properties above before relying on the portal.
    part of the code deployment.
 2. Confirm every prior revision has stopped serving. Record the later of that
    time and the time acquisition was disabled as `DRAIN_STARTED_AT` in UTC.
+   When preparing the Stage B flip PR, also set non-secret
+   `STRIPE_DRAIN_STARTED_AT` in `.env.production.backend` to that same ISO-8601
+   UTC timestamp (for example `2026-08-24T12:00:00Z`). Do not put the value in
+   this activation-automation PR; it ships with the billing-on flip. The
+   production Plan reads that reviewed config value and fails closed unless it
+   is at least 24 hours and 5 minutes before Plan time.
 3. Wait at least 24 hours and 5 minutes. Twenty-four hours is Stripe's maximum
    Checkout Session lifetime; the extra five minutes is the rollout safety
    buffer. A browser with an old URL may still complete during this interval,
@@ -112,6 +118,21 @@ any change, confirm the properties above before relying on the portal.
    recognizes CosmaNeura sessions by a valid `practice_` reference or any exact
    inventoried price, including the retired website's direct Checkout links.
    It never prints raw session or practice identifiers.
+
+### Production Plan Stage B gate
+
+When a founder-dispatched production Plan sees
+`STRIPE_BILLING_ENABLED=true` in reviewed config (the false→true flip, or any
+later plan while acquisition stays on), Plan itself runs
+`scripts/stripe_checkout_activation_preflight.py` in **dry-run only** through
+`ops/production-checks/stage_b_preflight.py`. Stripe secrets resolve only
+through the existing plan-step
+`OP_SERVICE_ACCOUNT_TOKEN` → `secrets.OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN` path
+and the integration-on `op://` block in `.env.production.backend`. No extra
+operator click, no `--apply`, and no session expiration. Plan fails closed with
+a clear `::error::` unless `ready_for_acquisition` is true and
+`STRIPE_DRAIN_STARTED_AT` is old enough. While billing stays `false` (current
+production), the step logs a skip line and does nothing.
 
 ```sh
 STRIPE_SECRET_KEY='...' \
