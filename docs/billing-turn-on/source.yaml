@@ -227,21 +227,23 @@ preconditions:
     who: john
     check: >-
       One production 1Password item holds the fields secret-key, webhook-secret,
-      account-id, price-id, mcd-price-id, legacy-price-ids and
-      portal-configuration-id (values never leave 1Password)
+      account-id, price-id, mcd-price-id and legacy-price-ids (values never
+      leave 1Password). The portal id is not a secret and lives in the env
+      file instead
   - id: portal_saved
     who: john
     check: >-
-      Save the customer portal in the Stripe dashboard at
+      Step 0. Save the customer portal in the Stripe dashboard at
       https://dashboard.stripe.com/settings/billing/portal (live mode), with
       login link off, customer information updates off, switching plans off,
       pausing off, and cancellation off or at period end only.
-  - id: portal_id_resolved
-    who: team
+  - id: portal_id_checked
+    who: cos
     check: >-
-      The saved portal's bpc_ id is found by a read-only Stripe list call in
-      a script (ticket T3) and set as STRIPE_PORTAL_CONFIGURATION_ID. Never
-      pasted by John.
+      Step 0b. CoS reads the live bpc_ id read-only with the Stripe connector
+      and checks it against the settings the code requires
+      (app/services/stripe_billing.py:3185-3272). The Build Lead puts that id
+      in the Stage A flip PR as plain, non-secret config. John never pastes it.
   - id: webhook_endpoint
     who: john
     check: The live Stripe webhook endpoint for the production API exists and its signing secret is the webhook-secret field
@@ -253,8 +255,11 @@ stages:
   - id: A
     title: Stage A - integration on, billing still off
     pr_change: >-
-      .env.production.backend:108 STRIPE_INTEGRATION_ENABLED false -> true and
-      :110 STRIPE_BILLING_ITEM_ID empty -> the production item id
+      .env.production.backend:108 STRIPE_INTEGRATION_ENABLED false -> true,
+      :110 STRIPE_BILLING_ITEM_ID empty -> the production item id, and :116
+      STRIPE_PORTAL_CONFIGURATION_ID empty -> the bpc_ id from step 0b (plain,
+      non-secret), with the portal-configuration-id op:// line (:131) removed
+      so 1Password cannot override it
     live_users: >-
       Existing practices keep access and stay on invoice; no card is asked for.
       Webhooks and seat counts start mirroring existing Stripe subscriptions,
@@ -313,13 +318,16 @@ gaps:
       inputs (required, no default, no lookup). Both are shown on the Plan run
       summary. A scoped ticket (Apply resolves the Plan run for the same master
       commit) removes the copy; until it ships the copy step stays.
-  - id: portal_id_not_yet_resolved
-    severity: blocking_for_stage_a
+  - id: portal_id_fail_closed
+    severity: informational
     detail: >-
-      Live mode has no saved portal configuration yet, and the integration
-      cannot turn on without a bpc_ id. After John saves the portal, ticket T3
-      resolves the id with a read-only Stripe list call; nothing writes to
-      Stripe.
+      A missing or non-bpc_ id fails closed. The Plan refuses (infra/main.tf:75,
+      enforced at :858 and :1302), and the app reports portal and billing not
+      ready (app/configuration/stripe.py:86-106), so no Checkout. Wrong portal
+      settings are caught only when a portal session opens
+      (app/services/stripe_billing.py:3185-3272, :3279), which refuses the
+      session. Neither the Plan nor the readiness flags check the settings, so
+      step 0b is the settings check before Stage A.
   - id: public_onboarding_not_wired_in_prod
     severity: informational
     detail: >-

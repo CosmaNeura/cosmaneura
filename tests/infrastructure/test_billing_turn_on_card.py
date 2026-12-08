@@ -415,7 +415,16 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
         assert f"- [ ] **{item_id}** (John):" in card
     assert by_id["live_prices"]["who"] == "cos"
     assert "- [ ] **live_prices** (Team (CoS)):" in card
-    assert by_id["portal_id_resolved"]["who"] == "team"
+    assert by_id["portal_id_checked"]["who"] == "cos"
+    assert "- [ ] **portal_id_checked** (Team (CoS)):" in card
+    assert "T3" not in card
+    env = PROD_ENV.read_text(encoding="utf-8").splitlines()
+    # The Stage A PR edits these lines; keep the card's line numbers honest.
+    assert env[115] == "export STRIPE_PORTAL_CONFIGURATION_ID="
+    assert "portal-configuration-id" in env[130]
+    assert ".env.production.backend:108" in card and ":116" in card
+    main_tf = (ROOT / "infra/main.tf").read_text(encoding="utf-8").splitlines()
+    assert '"STRIPE_PORTAL_CONFIGURATION_ID"' in main_tf[74] and '"bpc_"' in main_tf[74]
     assert "https://dashboard.stripe.com/settings/billing/portal" in card
     assert "portal_pinned" not in by_id
     assert all(item["who"] in {"john", "team", "cos"} for item in by_id.values())
