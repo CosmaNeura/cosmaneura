@@ -5,6 +5,8 @@ name: Pull Request Checks
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -33,6 +35,7 @@ jobs:
     steps:
       - id: decide
         env:
+          # merge_group always selects full: LIGHT is only true for unlabeled draft PRs.
           LIGHT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           if [[ "$LIGHT" == "true" ]]; then
@@ -186,7 +189,7 @@ jobs:
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           persist-credentials: false
       - uses: ./.github/actions/common-setup
         with:
