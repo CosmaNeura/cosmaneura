@@ -51,7 +51,13 @@ export function billingActionKind(
   ) {
     return "deferred"
   }
-  return "checkout"
+  // Entitled practices without the create-time Checkout marker keep today's
+  // access — no "Add payment now". Resumable sessions already returned above.
+  // Checkout here is only for newly marked practices or lapsed (not entitled).
+  if (practice.checkout_required || !practice.entitled) {
+    return "checkout"
+  }
+  return "none"
 }
 
 function formatMoney(minorUnits: number, currency: string) {
