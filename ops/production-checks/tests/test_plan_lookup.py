@@ -6,7 +6,6 @@ import io
 import unittest
 from unittest.mock import patch
 
-import plan_lookup
 from plan_lookup import FOUNDER, PLAN_WORKFLOW_NAME, PLAN_WORKFLOW_PATH, PlanLookup
 
 TARGET_SHA = "a" * 40
@@ -20,7 +19,7 @@ def _run(
     run_id: int = 101,
     attempt: int = 1,
     status: str = "completed",
-    conclusion: str = "success",
+    conclusion: str | None = "success",
     head_sha: str = TARGET_SHA,
     actor: str = FOUNDER,
     triggering_actor: str | None = None,
@@ -38,12 +37,21 @@ def _run(
         "head_sha": head_sha,
         "run_attempt": attempt,
         "actor": {"login": actor},
-        "triggering_actor": {"login": FOUNDER if triggering_actor is None else triggering_actor},
+        "triggering_actor": {
+            "login": FOUNDER if triggering_actor is None else triggering_actor
+        },
     }
 
 
-def _artifacts(run_id: int = 101, attempt: int = 1, digest: str = DIGEST, *, expired: bool = False, omit_digest: bool = False):
-    item = {
+def _artifacts(
+    run_id: int = 101,
+    attempt: int = 1,
+    digest: str = DIGEST,
+    *,
+    expired: bool = False,
+    omit_digest: bool = False,
+):
+    item: dict = {
         "name": PlanLookup.artifact_name(run_id, attempt, TARGET_SHA),
         "expired": expired,
     }
@@ -62,7 +70,9 @@ class PlanLookupTests(unittest.TestCase):
             f"actions/runs/{run['id']}/artifacts?per_page=100": _artifacts(),
         }
         lookup = responses.__getitem__
-        resolved_id, resolved_digest = PlanLookup.resolve("", "", TARGET_SHA, lookup=lookup)
+        resolved_id, resolved_digest = PlanLookup.resolve(
+            "", "", TARGET_SHA, lookup=lookup
+        )
         self.assertEqual(resolved_id, "101")
         self.assertEqual(resolved_digest, DIGEST)
 
@@ -81,8 +91,9 @@ class PlanLookupTests(unittest.TestCase):
                 "workflow_runs": []
             }
         }
+        stderr = io.StringIO()
         with self.assertRaises(SystemExit) as raised:
-            with patch("sys.stderr", io.StringIO()) as stderr:
+            with patch("sys.stderr", stderr):
                 PlanLookup.resolve("", "", TARGET_SHA, lookup=responses.__getitem__)
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("::error::", stderr.getvalue())
@@ -96,8 +107,9 @@ class PlanLookupTests(unittest.TestCase):
                 "workflow_runs": [newer, older]
             }
         }
+        stderr = io.StringIO()
         with self.assertRaises(SystemExit) as raised:
-            with patch("sys.stderr", io.StringIO()) as stderr:
+            with patch("sys.stderr", stderr):
                 PlanLookup.resolve("", "", TARGET_SHA, lookup=responses.__getitem__)
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("newer Terraform Production Plan run exists", stderr.getvalue())
@@ -109,8 +121,9 @@ class PlanLookupTests(unittest.TestCase):
                 "workflow_runs": [run]
             }
         }
+        stderr = io.StringIO()
         with self.assertRaises(SystemExit) as raised:
-            with patch("sys.stderr", io.StringIO()) as stderr:
+            with patch("sys.stderr", stderr):
                 PlanLookup.resolve("", "", TARGET_SHA, lookup=responses.__getitem__)
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("head SHA does not match", stderr.getvalue())
@@ -122,8 +135,9 @@ class PlanLookupTests(unittest.TestCase):
                 "workflow_runs": [run]
             }
         }
+        stderr = io.StringIO()
         with self.assertRaises(SystemExit) as raised:
-            with patch("sys.stderr", io.StringIO()) as stderr:
+            with patch("sys.stderr", stderr):
                 PlanLookup.resolve("", "", TARGET_SHA, lookup=responses.__getitem__)
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("allowed founder actor", stderr.getvalue())
@@ -136,8 +150,9 @@ class PlanLookupTests(unittest.TestCase):
             },
             f"actions/runs/{run['id']}/artifacts?per_page=100": {"artifacts": []},
         }
+        stderr = io.StringIO()
         with self.assertRaises(SystemExit) as raised:
-            with patch("sys.stderr", io.StringIO()) as stderr:
+            with patch("sys.stderr", stderr):
                 PlanLookup.resolve("", "", TARGET_SHA, lookup=responses.__getitem__)
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("exactly one live attestation artifact", stderr.getvalue())
@@ -161,8 +176,9 @@ class PlanLookupTests(unittest.TestCase):
                     listing_path: {"workflow_runs": [run]},
                     artifact_path: artifacts,
                 }
+                stderr = io.StringIO()
                 with self.assertRaises(SystemExit) as raised:
-                    with patch("sys.stderr", io.StringIO()) as stderr:
+                    with patch("sys.stderr", stderr):
                         PlanLookup.resolve(
                             "", "", TARGET_SHA, lookup=responses.__getitem__
                         )
@@ -170,15 +186,24 @@ class PlanLookupTests(unittest.TestCase):
                 self.assertIn("::error::", stderr.getvalue())
 
     def test_one_input_only(self):
-        for run_id, digest in (("101", ""), ("", DIGEST), ("101", None), (None, DIGEST)):
+        for run_id, digest in (
+            ("101", ""),
+            ("", DIGEST),
+            ("101", None),
+            (None, DIGEST),
+        ):
             with self.subTest(run_id=run_id, digest=digest):
+                stderr = io.StringIO()
                 with self.assertRaises(SystemExit) as raised:
-                    with patch("sys.stderr", io.StringIO()) as stderr:
+                    with patch("sys.stderr", stderr):
                         PlanLookup.resolve(
                             run_id, digest, TARGET_SHA, lookup=lambda _path: {}
                         )
                 self.assertEqual(raised.exception.code, 1)
-                self.assertIn("both production_plan_run_id and production_plan_artifact_digest", stderr.getvalue())
+                self.assertIn(
+                    "both production_plan_run_id and production_plan_artifact_digest",
+                    stderr.getvalue(),
+                )
 
 
 if __name__ == "__main__":

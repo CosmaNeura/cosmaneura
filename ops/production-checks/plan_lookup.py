@@ -14,6 +14,8 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from typing import NoReturn
 
 REPOSITORY = "CosmaNeura/cosmaneura"
 FOUNDER = "JohnClem"
@@ -24,18 +26,19 @@ API_ROOT = f"https://api.github.com/repos/{REPOSITORY}/"
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+Lookup = Callable[[str], object]
 
 
 class PlanLookup:
     """Static helpers that resolve or validate production-plan evidence inputs."""
 
     @staticmethod
-    def fail(message: str) -> None:
+    def fail(message: str) -> NoReturn:
         print(f"::error::{message}", file=sys.stderr)
         raise SystemExit(1)
 
     @staticmethod
-    def api(path: str, token: str):
+    def api(path: str, token: str) -> object:
         request = urllib.request.Request(
             API_ROOT + path,
             headers={
@@ -54,7 +57,9 @@ class PlanLookup:
         except urllib.error.URLError:
             PlanLookup.fail("GitHub API lookup failed for production plan evidence.")
         if len(body) > 2 * 1024 * 1024:
-            PlanLookup.fail("GitHub API response for production plan evidence was too large.")
+            PlanLookup.fail(
+                "GitHub API response for production plan evidence was too large."
+            )
         try:
             return json.loads(body)
         except json.JSONDecodeError:
@@ -73,9 +78,16 @@ class PlanLookup:
         )
 
     @staticmethod
+    def _login(value: object) -> str | None:
+        if not isinstance(value, dict):
+            return None
+        login = value.get("login")
+        return login if isinstance(login, str) else None
+
+    @staticmethod
     def require_founder_actors(run: dict) -> None:
-        actor = (run.get("actor") or {}).get("login")
-        triggering = (run.get("triggering_actor") or {}).get("login")
+        actor = PlanLookup._login(run.get("actor"))
+        triggering = PlanLookup._login(run.get("triggering_actor"))
         if actor != FOUNDER or triggering != FOUNDER:
             PlanLookup.fail(
                 "The resolved production plan run was not started by the allowed founder actor."
@@ -84,9 +96,7 @@ class PlanLookup:
     @staticmethod
     def require_plan_shape(run: dict, target_sha: str) -> None:
         if run.get("name") != PLAN_WORKFLOW_NAME:
-            PlanLookup.fail(
-                "The resolved run is not named Terraform Production Plan."
-            )
+            PlanLookup.fail("The resolved run is not named Terraform Production Plan.")
         if run.get("path") != PLAN_WORKFLOW_PATH:
             PlanLookup.fail(
                 "The resolved run is not the protected production plan workflow."
@@ -110,15 +120,21 @@ class PlanLookup:
             )
 
     @staticmethod
-    def read_attestation_digest(run: dict, target_sha: str, lookup) -> str:
+    def read_attestation_digest(run: dict, target_sha: str, lookup: Lookup) -> str:
         run_id = run["id"]
         attempt = run["run_attempt"]
         expected_name = PlanLookup.artifact_name(run_id, attempt, target_sha)
         artifacts = lookup(f"actions/runs/{run_id}/artifacts?per_page=100")
+        if not isinstance(artifacts, dict):
+            PlanLookup.fail(
+                "GitHub returned malformed production plan artifact metadata."
+            )
         matches = [
             item
             for item in artifacts.get("artifacts") or []
-            if item.get("name") == expected_name and item.get("expired") is False
+            if isinstance(item, dict)
+            and item.get("name") == expected_name
+            and item.get("expired") is False
         ]
         if len(matches) != 1:
             PlanLookup.fail(
@@ -132,7 +148,7 @@ class PlanLookup:
         return digest
 
     @staticmethod
-    def find_newest_successful_plan(target_sha: str, lookup) -> dict:
+    def find_newest_successful_plan(target_sha: str, lookup: Lookup) -> dict:
         if not SHA_RE.fullmatch(target_sha):
             PlanLookup.fail("Apply target SHA is missing or malformed.")
 
@@ -140,6 +156,8 @@ class PlanLookup:
             f"actions/workflows/{PLAN_WORKFLOW}/runs?"
             f"branch=master&event=workflow_dispatch&head_sha={target_sha}&per_page=100"
         )
+        if not isinstance(listing, dict):
+            PlanLookup.fail("GitHub returned malformed production plan run listings.")
         runs = listing.get("workflow_runs")
         if not isinstance(runs, list):
             PlanLookup.fail("GitHub returned malformed production plan run listings.")
@@ -148,22 +166,19 @@ class PlanLookup:
                 "No successful Terraform Production Plan run exists for this exact master commit."
             )
 
-        newest_successful = None
-        newest_successful_index = None
+        newest_successful: dict | None = None
+        newest_successful_index: int | None = None
         for index, run in enumerate(runs):
             if not isinstance(run, dict):
                 PlanLookup.fail("GitHub returned a malformed production plan run.")
-            if (
-                run.get("status") == "completed"
-                and run.get("conclusion") == "success"
-            ):
+            if run.get("status") == "completed" and run.get("conclusion") == "success":
                 PlanLookup.require_founder_actors(run)
                 PlanLookup.require_plan_shape(run, target_sha)
                 newest_successful = run
                 newest_successful_index = index
                 break
 
-        if newest_successful is None:
+        if newest_successful is None or newest_successful_index is None:
             # Prefer an explicit wrong-actor diagnosis when the newest matching
             # completed/success candidate fails only the founder check.
             for run in runs:
@@ -197,7 +212,7 @@ class PlanLookup:
         digest: str | None,
         target_sha: str,
         *,
-        lookup=None,
+        lookup: Lookup | None = None,
         token: str | None = None,
     ) -> tuple[str, str]:
         """Return (run_id, digest). Lookup only when both inputs are empty."""
@@ -218,15 +233,23 @@ class PlanLookup:
                 )
             return normalized_run_id, normalized_digest
 
-        if lookup is None:
+        resolved_lookup = lookup
+        if resolved_lookup is None:
             if not token:
-                PlanLookup.fail("GitHub token is required to resolve the production plan run.")
+                PlanLookup.fail(
+                    "GitHub token is required to resolve the production plan run."
+                )
+            github_token = token
 
-            def lookup(path: str, _token: str = token):
-                return PlanLookup.api(path, _token)
+            def api_lookup(path: str) -> object:
+                return PlanLookup.api(path, github_token)
 
-        run = PlanLookup.find_newest_successful_plan(target_sha, lookup)
-        resolved_digest = PlanLookup.read_attestation_digest(run, target_sha, lookup)
+            resolved_lookup = api_lookup
+
+        run = PlanLookup.find_newest_successful_plan(target_sha, resolved_lookup)
+        resolved_digest = PlanLookup.read_attestation_digest(
+            run, target_sha, resolved_lookup
+        )
         return str(run["id"]), resolved_digest
 
 
