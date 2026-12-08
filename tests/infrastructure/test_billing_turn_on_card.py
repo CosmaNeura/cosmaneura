@@ -403,3 +403,35 @@ def test_preflight_script_and_activation_doc_are_linked():
     assert "stripe_checkout_activation_preflight.py" in card
     activation = (ROOT / "docs/stripe-billing-activation.md").read_text()
     assert "docs/billing-turn-on/CARD.md" in activation
+
+
+def test_preconditions_are_a_john_checklist_agents_never_read():
+    source = _source()
+    card = CARD.read_text(encoding="utf-8")
+    assert "no agent reads them" in card
+    by_id = {item["id"]: item for item in source["preconditions"]}
+    for item_id in (
+        "live_prices",
+        "onepassword_item",
+        "portal_pinned",
+        "webhook_endpoint",
+    ):
+        assert by_id[item_id]["who"] == "john"
+        assert f"- [ ] **{item_id}** (John):" in card
+    assert all(item["who"] in {"john", "team"} for item in by_id.values())
+    # Guard against YAML treating " #1079" as a comment and truncating text.
+    assert "PR #1079 is merged to master" in card
+    assert "added by PR #1079." in card
+
+
+def test_apply_copy_step_stays_on_card_while_inputs_are_required():
+    """Honest card: the copy step stays until Apply resolves the Plan run itself."""
+    apply = (ROOT / ".github/workflows/infra_apply_local.yml").read_text(
+        encoding="utf-8"
+    )
+    block = apply[apply.index("production_plan_run_id:") :]
+    block = block[: block.index("permissions:")]
+    card = CARD.read_text(encoding="utf-8")
+    if "required: true" in block:
+        assert "2 copies" in card
+        assert "apply_needs_two_copies" in card

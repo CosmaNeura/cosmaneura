@@ -24,12 +24,14 @@ Production flags are plain lines in .env.production.backend. A Terraform Product
 
 ## Preconditions
 
-- **pr_1079_merged_and_deployed:** PR
-- **live_prices:** Live $90 public and $60 MCD prices exist in Stripe; today's $89 price id is in the legacy-price-ids field
-- **onepassword_item:** One production 1Password item holds the fields secret-key, webhook-secret, account-id, price-id, mcd-price-id, legacy-price-ids and portal-configuration-id (values never leave 1Password)
-- **portal_pinned:** STRIPE_PORTAL_CONFIGURATION_ID points at a reviewed bpc_ configuration
-- **webhook_endpoint:** The live Stripe webhook endpoint for the production API exists and its signing secret is the webhook-secret field
-- **master_quiet:** Nothing else merges to master between the Plan run and the Apply run (both admit only the exact master tip)
+Preconditions checklist. John checks the Stripe and 1Password items himself in the Stripe dashboard and 1Password; no agent reads them.
+
+- [ ] **pr_1079_merged_and_deployed** (Team): PR #1079 is merged to master and its release is live in production (required before Stage B)
+- [ ] **live_prices** (John): Live $90 public and $60 MCD prices exist in Stripe; today's $89 price id is in the legacy-price-ids field
+- [ ] **onepassword_item** (John): One production 1Password item holds the fields secret-key, webhook-secret, account-id, price-id, mcd-price-id, legacy-price-ids and portal-configuration-id (values never leave 1Password)
+- [ ] **portal_pinned** (John): STRIPE_PORTAL_CONFIGURATION_ID points at a reviewed bpc_ configuration
+- [ ] **webhook_endpoint** (John): The live Stripe webhook endpoint for the production API exists and its signing secret is the webhook-secret field
+- [ ] **master_quiet** (Team): Nothing else merges to master between the Plan run and the Apply run (both admit only the exact master tip)
 
 ## John's steps (same three for each stage)
 
@@ -73,7 +75,7 @@ Production flags are plain lines in .env.production.backend. A Terraform Product
 - `STRIPE_API_VERSION` (`app/configuration/stripe.py`) — must equal SUPPORTED_STRIPE_API_VERSION for runtime readiness.
 - `price_id_for_practice` (`app/services/stripe_billing.py`) — maps origin_channel mcd -> STRIPE_MCD_PRICE_ID; direct/catholic -> STRIPE_PRICE_ID.
 - `bill-by-invoice` (`app/cli/__init__.py`) — operator emailed-invoice lane; defaults to dry-run; --no-dry-run creates send_invoice subscription.
-- `checkout_required_at` (`app/models/practice.py`, **pending #1079**) — create-time Checkout marker added by PR. Lands with PR #1079. Existing practices stay NULL forever (no backfill), so entitled existing practices are refused new Checkout (409) and see no Pay now button. Lapsed practices may still use Checkout to come back.
+- `checkout_required_at` (`app/models/practice.py`, **pending #1079**) — create-time Checkout marker added by PR #1079. Lands with PR #1079. Existing practices stay NULL forever (no backfill), so entitled existing practices are refused new Checkout (409) and see no Pay now button. Lapsed practices may still use Checkout to come back.
 
 ## Secrets (name only — never paste values)
 
@@ -91,8 +93,8 @@ Production flags are plain lines in .env.production.backend. A Terraform Product
 
 ## Gaps found in code (do not invent names)
 
-- **drain_preflight_needs_shell** (blocking_for_stage_b): Stage B needs scripts/stripe_checkout_activation_preflight.py to report ready_for_acquisition true. It runs in a shell with the live Stripe secret key; no workflow runs it. Someone with the key must run it, or a separate ticket must wrap it in a founder-dispatched workflow.
-- **apply_needs_two_copies** (informational): Terraform Apply requires the Plan run id and attestation digest as typed inputs. Both are shown on the Plan run summary; removing the copy needs a separate workflow ticket.
+- **drain_preflight_needs_shell** (blocking_for_stage_b): Stage B needs scripts/stripe_checkout_activation_preflight.py to report ready_for_acquisition true. Today no workflow runs it. The production Plan step already reaches the Stripe 1Password item through its existing 1Password service account once Stage A is live, so a scoped ticket (Stage B preflight inside the Plan, fail closed, no extra click) can run it without new secret wiring. Until that ships, do not start Stage B.
+- **apply_needs_two_copies** (informational): Terraform Apply requires the Plan run id and attestation digest as typed inputs (required, no default, no lookup). Both are shown on the Plan run summary. A scoped ticket (Apply resolves the Plan run for the same master commit) removes the copy; until it ships the copy step stays.
 - **public_onboarding_not_wired_in_prod** (informational): PUBLIC_ONBOARDING_ENABLED is absent from production config, so new practices are not stamped checkout_required_at and the public onboarding router stays off after Stage B. Opening the public lane is a separate ticket.
 
 ## Related

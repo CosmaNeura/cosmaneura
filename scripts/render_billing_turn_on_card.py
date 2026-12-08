@@ -101,9 +101,12 @@ def render_card(source: dict, *, marker_present: bool | None = None) -> str:
         + ")"
     )
 
-    lines.extend(["", "## Preconditions", ""])
+    lines.extend(
+        ["", "## Preconditions", "", _flat(source["preconditions_heading"]), ""]
+    )
     for item in source["preconditions"]:
-        lines.append(f"- **{item['id']}:** {_flat(item['check'])}")
+        who = "John" if item["who"] == "john" else "Team"
+        lines.append(f"- [ ] **{item['id']}** ({who}): {_flat(item['check'])}")
 
     lines.extend(["", "## John's steps (same three for each stage)", ""])
     for step in source["john_steps_per_stage"]:

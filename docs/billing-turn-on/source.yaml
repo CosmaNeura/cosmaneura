@@ -190,28 +190,39 @@ settings:
   - name: checkout_required_at
     status: pending
     code: app/models/practice.py
-    role: create-time Checkout marker added by PR #1079
+    role: "create-time Checkout marker added by PR #1079"
     note: >-
       Lands with PR #1079. Existing practices stay NULL forever (no backfill),
       so entitled existing practices are refused new Checkout (409) and see no
       Pay now button. Lapsed practices may still use Checkout to come back.
 
 # Preconditions before Stage A (one-time, outside the click steps).
+# who: john = John checks in the Stripe dashboard or 1Password; no agent reads
+# these. who: team = the CTO/Build Lead confirms from GitHub.
+preconditions_heading: >-
+  Preconditions checklist. John checks the Stripe and 1Password items himself
+  in the Stripe dashboard and 1Password; no agent reads them.
 preconditions:
   - id: pr_1079_merged_and_deployed
-    check: PR #1079 is merged to master and its release is live in production (required before Stage B)
+    who: team
+    check: "PR #1079 is merged to master and its release is live in production (required before Stage B)"
   - id: live_prices
+    who: john
     check: Live $90 public and $60 MCD prices exist in Stripe; today's $89 price id is in the legacy-price-ids field
   - id: onepassword_item
+    who: john
     check: >-
       One production 1Password item holds the fields secret-key, webhook-secret,
       account-id, price-id, mcd-price-id, legacy-price-ids and
       portal-configuration-id (values never leave 1Password)
   - id: portal_pinned
+    who: john
     check: STRIPE_PORTAL_CONFIGURATION_ID points at a reviewed bpc_ configuration
   - id: webhook_endpoint
+    who: john
     check: The live Stripe webhook endpoint for the production API exists and its signing secret is the webhook-secret field
   - id: master_quiet
+    who: team
     check: Nothing else merges to master between the Plan run and the Apply run (both admit only the exact master tip)
 
 stages:
@@ -266,15 +277,18 @@ gaps:
     severity: blocking_for_stage_b
     detail: >-
       Stage B needs scripts/stripe_checkout_activation_preflight.py to report
-      ready_for_acquisition true. It runs in a shell with the live Stripe secret
-      key; no workflow runs it. Someone with the key must run it, or a separate
-      ticket must wrap it in a founder-dispatched workflow.
+      ready_for_acquisition true. Today no workflow runs it. The production
+      Plan step already reaches the Stripe 1Password item through its existing
+      1Password service account once Stage A is live, so a scoped ticket
+      (Stage B preflight inside the Plan, fail closed, no extra click) can run
+      it without new secret wiring. Until that ships, do not start Stage B.
   - id: apply_needs_two_copies
     severity: informational
     detail: >-
       Terraform Apply requires the Plan run id and attestation digest as typed
-      inputs. Both are shown on the Plan run summary; removing the copy needs a
-      separate workflow ticket.
+      inputs (required, no default, no lookup). Both are shown on the Plan run
+      summary. A scoped ticket (Apply resolves the Plan run for the same master
+      commit) removes the copy; until it ships the copy step stays.
   - id: public_onboarding_not_wired_in_prod
     severity: informational
     detail: >-
