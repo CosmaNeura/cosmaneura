@@ -35,10 +35,17 @@ runs:
     # download: a ~3min hang fetching ffmpeg's deps has blown the 5min
     # common-setup timeout. Cap each connection at 30s and retry up to 3 times
     # so a stalled fetch aborts and retries instead of hanging to the timeout.
+    # Per-connection timeouts don't catch a slow trickle, so each apt-get call
+    # also gets a wall-clock cap, and the update+install pair is tried 3 times.
+    # Worst case: 3 x (45+5 + 75+5)s + 5s + 10s backoff = 405s, leaving ~195s
+    # of the callers' 10-minute common-setup timeout for the other steps.
     - shell: bash
       env:
         APT_OPTS: "-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
         APT_PACKAGES: ${{ inputs.apt-packages }}
+        APT_TRIES: "3"
+        APT_UPDATE_TIMEOUT: "45"
+        APT_INSTALL_TIMEOUT: "75"
       run: |
         # PR checks can reuse the runner image's requested host tools. Avoid an
         # unrelated mirror update when nothing needs installing. Other events
@@ -57,8 +64,18 @@ runs:
             exit 0
           fi
         fi
-        sudo apt-get $APT_OPTS update -qq
-        sudo apt-get $APT_OPTS install -y --no-install-recommends $APT_PACKAGES
+        for try in $(seq 1 "$APT_TRIES"); do
+          # APT_OPTS and APT_PACKAGES are intentionally word-split.
+          # shellcheck disable=SC2086
+          if sudo timeout -k 5 "$APT_UPDATE_TIMEOUT" apt-get $APT_OPTS update -qq &&
+            sudo timeout -k 5 "$APT_INSTALL_TIMEOUT" apt-get $APT_OPTS install -y --no-install-recommends $APT_PACKAGES; then
+            exit 0
+          fi
+          echo "::warning::apt update/install try $try/$APT_TRIES failed or timed out."
+          if (( try < APT_TRIES )); then sleep $((5 * try)); fi
+        done
+        echo "::error::apt update/install failed after $APT_TRIES tries."
+        exit 1
     # Install an exact 1Password CLI package and verify its official published
     # checksum before any protected workflow binds a service-account token.
     - uses: ./.github/actions/install-op
