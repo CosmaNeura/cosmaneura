@@ -245,6 +245,50 @@ class EvaluateGateTests(unittest.TestCase):
         self.assertIn("::error::", stderr.getvalue())
         self.assertIn("STRIPE_BILLING_ENABLED", stderr.getvalue())
 
+    def test_none_billing_after_fails_closed(self):
+        with self.assertRaises(StageBPreflightError) as ctx:
+            StageBPreflight.require_env_matches_plan_after(
+                config_billing_raw="true",
+                billing_after=None,
+            )
+        self.assertIn("missing or empty", str(ctx.exception))
+
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            code = StageBPreflight.evaluate(
+                plan=_plan(before="false", after="true", omit_after_billing=True),
+                config_text=_config(billing="true"),
+                repo_root=REPO_ROOT,
+                operator_ref="synthetic-change",
+                now=NOW,
+                runner=lambda *a, **k: self.fail("preflight must not run"),
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("::error::", stderr.getvalue())
+        self.assertNotIn("running checkout drain preflight", stderr.getvalue())
+
+    def test_empty_billing_after_fails_closed(self):
+        with self.assertRaises(StageBPreflightError) as ctx:
+            StageBPreflight.require_env_matches_plan_after(
+                config_billing_raw="false",
+                billing_after="",
+            )
+        self.assertIn("missing or empty", str(ctx.exception))
+
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            code = StageBPreflight.evaluate(
+                plan=_plan(before="false", after=""),
+                config_text=_config(billing="false"),
+                repo_root=REPO_ROOT,
+                operator_ref="synthetic-change",
+                now=NOW,
+                runner=lambda *a, **k: self.fail("preflight must not run"),
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("::error::", stderr.getvalue())
+        self.assertIn("STRIPE_BILLING_ENABLED", stderr.getvalue())
+
     def test_unreadable_change_block_fails_closed(self):
         stderr = io.StringIO()
         with patch("sys.stderr", stderr):

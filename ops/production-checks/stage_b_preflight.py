@@ -161,11 +161,11 @@ class StageBPreflight:
     @staticmethod
     def api_billing_before_after(
         plan: Mapping[str, Any],
-    ) -> tuple[str | None, str | None]:
+    ) -> tuple[str | None, str]:
         """Return API container STRIPE_BILLING_ENABLED before/after from plan JSON.
 
         Requires the API app resource. Before may be absent (not-true). After must
-        carry the billing attribute.
+        carry a non-empty billing attribute; None or empty fails closed.
         """
         change = StageBPreflight.require_api_app_change(plan)
         before_state = change.get("before")
@@ -180,7 +180,7 @@ class StageBPreflight:
         after = StageBPreflight._env_value_from_container_state(
             after_state, BILLING_ENV_NAME
         )
-        if after is None:
+        if after is None or not after.strip():
             raise StageBPreflightError(
                 f"{API_APP_ADDRESS} after state is missing {BILLING_ENV_NAME}"
             )
@@ -195,9 +195,13 @@ class StageBPreflight:
 
     @staticmethod
     def require_env_matches_plan_after(
-        *, config_billing_raw: str | None, billing_after: str
+        *, config_billing_raw: str | None, billing_after: str | None
     ) -> None:
-        """Fail closed when reviewed .env billing disagrees with plan after."""
+        """Fail closed when plan after is missing/empty or disagrees with .env."""
+        if billing_after is None or not str(billing_after).strip():
+            raise StageBPreflightError(
+                f"{BILLING_ENV_NAME} plan after value is missing or empty"
+            )
         config_on = StageBPreflight.is_truthy(config_billing_raw)
         plan_on = StageBPreflight.is_truthy(billing_after)
         if config_on != plan_on:
