@@ -1,8 +1,10 @@
 """Rebuild the reviewed Scribe runtime locally, verify its OCI pin, layer Core.
 
 No registry writes, runtime settings, application startup or release commands.
-Scribe's source is public and fetched by immutable commit. The OCI is rebuilt
-from its locked dependencies, so no published runtime image or tag is needed.
+Scribe's source is fetched from the reviewed vendor bundle of the immutable
+commit pin (or, when that bundle is absent, an authenticated GitHub fetch).
+Anonymous HTTPS fallback is refused. The OCI is rebuilt from locked
+dependencies, so no published runtime image or tag is needed.
 
 When production api_enabled is true, the final Core layer also ships the sealed
 receiver tree at /app/provider (identity-source + manifests, uid 10001) so the
@@ -16,6 +18,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import stat
@@ -51,8 +54,107 @@ from scripts.scribe_runtime_pin import (
     SCRIBE_RUNTIME_IMAGE_DIGEST,
     SCRIBE_SOURCE_REPOSITORY,
     SCRIBE_SOURCE_REVISION,
+    SCRIBE_SOURCE_VENDOR,
+    SCRIBE_SOURCE_VENDOR_SHA256,
     UV_BUILDER_IMAGE,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def source_auth_token() -> str | None:
+    """Return a fetch token from the environment without printing it."""
+    for key in ("GITHUB_TOKEN", "GH_TOKEN"):
+        value = os.environ.get(key)
+        if value:
+            return value
+    return None
+
+
+def clone_scribe_source(
+    source: str, destination: Path, *, token: str | None = None
+) -> None:
+    """Clone Scribe source. Remote clones require a token; never log it."""
+    if token is None:
+        command(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--no-checkout",
+                source,
+                str(destination),
+            ]
+        )
+        return
+    if not source.startswith("https://"):
+        raise ValueError("scribe_runtime_source_auth_unsupported")
+    # Username in the URL; password only via GIT_ASKPASS so argv/logs stay clean.
+    authenticated = "https://x-access-token@" + source.removeprefix("https://")
+    with tempfile.TemporaryDirectory(prefix="core-scribe-askpass-") as temporary:
+        askpass = Path(temporary) / "askpass"
+        askpass.write_text("#!/bin/sh\nprintf '%s\\n' \"$SCRIBE_FETCH_TOKEN\"\n")
+        askpass.chmod(0o700)
+        environment = dict(os.environ)
+        for key in (
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            "OP_SOCK",
+            "OP_CONNECT_TOKEN",
+            "SENTRY_AUTH_TOKEN",
+            "SENTRY_ORG",
+            "SENTRY_PROJECT",
+        ):
+            environment.pop(key, None)
+        environment["SCRIBE_FETCH_TOKEN"] = token
+        environment["GIT_ASKPASS"] = str(askpass)
+        environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment["GIT_CONFIG_COUNT"] = "1"
+        environment["GIT_CONFIG_KEY_0"] = "credential.helper"
+        environment["GIT_CONFIG_VALUE_0"] = ""
+        result = subprocess.run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--no-checkout",
+                authenticated,
+                str(destination),
+            ],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        if result.returncode:
+            raise ValueError("scribe_runtime_source_auth_rejected")
+
+
+def fetch_scribe_source(destination: Path) -> None:
+    """Fetch the pinned revision; prefer the hash-checked vendor bundle."""
+    vendor = ROOT / SCRIBE_SOURCE_VENDOR
+    if vendor.is_file():
+        actual = hashlib.sha256(vendor.read_bytes()).hexdigest()
+        if actual != SCRIBE_SOURCE_VENDOR_SHA256:
+            raise ValueError("scribe_runtime_source_vendor_hash_rejected")
+        clone_scribe_source(str(vendor), destination)
+    else:
+        token = source_auth_token()
+        if token is None:
+            raise ValueError("scribe_runtime_source_auth_required")
+        clone_scribe_source(SCRIBE_SOURCE_REPOSITORY, destination, token=token)
+    command(
+        [
+            "git",
+            "-C",
+            str(destination),
+            "checkout",
+            "--quiet",
+            "--detach",
+            SCRIBE_SOURCE_REVISION,
+        ]
+    )
 
 
 @contextmanager
@@ -177,27 +279,7 @@ def prepare_runtime(
     if not re.fullmatch(r"[0-9]+(?::[0-9]+)?", core_user):
         raise ValueError("scribe_runtime_core_user_rejected")
     repository = root / "source"
-    command(
-        [
-            "git",
-            "clone",
-            "--quiet",
-            "--no-checkout",
-            SCRIBE_SOURCE_REPOSITORY,
-            str(repository),
-        ]
-    )
-    command(
-        [
-            "git",
-            "-C",
-            str(repository),
-            "checkout",
-            "--quiet",
-            "--detach",
-            SCRIBE_SOURCE_REVISION,
-        ]
-    )
+    fetch_scribe_source(repository)
     context = root / "context"
     context.mkdir()
     source_context(repository, context)

@@ -2,6 +2,15 @@
 
 SCRIBE_SOURCE_REPOSITORY = "https://github.com/CosmaNeura/cosmaneura-scribe.git"
 SCRIBE_SOURCE_REVISION = "45e979fd680ed7b9aa5e3a5a4f6f7e72ff27618f"
+# Reviewed git bundle of SCRIBE_SOURCE_REVISION. CI fetches this pin locally so
+# the required scribe-runtime-real-build check stays green once the upstream
+# repository is private, without a new secret or cross-repo token.
+SCRIBE_SOURCE_VENDOR = (
+    "vendor/cosmaneura-scribe/45e979fd680ed7b9aa5e3a5a4f6f7e72ff27618f.bundle"
+)
+SCRIBE_SOURCE_VENDOR_SHA256 = (
+    "2b2d9357e33172872d2ec513cbb3075e3a241b58b6fc994b9cfb2c943c7d7441"
+)
 # Canonical OCI manifest of the fresh runtime, not a tag or Core image ID.
 SCRIBE_RUNTIME_IMAGE_DIGEST = (
     "sha256:42c62756b5a4a62eda41400a8dcd4181499504b33887928d4dd2950cda9ecffc"
