@@ -37,7 +37,7 @@ def test_generated_user_becomes_cleanup_eligible_only_after_cutoff(monkeypatch):
     "user",
     [
         _user("user_john", "john@cosmaneura.com"),
-        _user("user_greg", "greg@mycatholicdoctor.com"),
+        _user("user_greg", "clinician-a@example.test"),
         _user("user_future_pilot", "future.pilot@provider.example"),
         _user("user_dev", "user+clerk_test@example.com"),
         _user("user_admin", "admin+clerk_test@example.com"),
@@ -66,12 +66,12 @@ def test_cleanup_deletes_only_positive_test_owned_cohort():
     users = [
         _user("user_ephemeral_1", "test-1765843200123456789+clerk_test@example.com"),
         _user("user_john", "john@cosmaneura.com"),
-        _user("user_greg", "greg@mycatholicdoctor.com"),
-        _user("user_future_pilot", "new.provider@example.net"),
+        _user("user_greg", "clinician-a@example.test"),
+        _user("user_future_pilot", "new.provider@example.test"),
         _user(
             "user_ambiguous",
             "test-1765843200123456790+clerk_test@example.com",
-            "real.person@example.net",
+            "real.person@example.test",
         ),
         _user("user_ephemeral_2", "test-1765843200123456791+clerk_test@example.com"),
     ]

@@ -19,6 +19,11 @@ import app.models
 # helpful preloaded shortcuts
 from app import log
 from app.configuration.clerk import clerk  # noqa: F401
+from app.configuration.console import CONSOLE_EXCLUDED_DOCTOR_EMAIL  # noqa: F401
+from app.utils.console_sql import (  # noqa: F401
+    appointments_without_notes_email_filters,
+    appointments_without_notes_sql,
+)
 
 from app.models.ai_visit_transcript import AIVisitTranscript
 from app.models.visit_audio_file import VisitAudioFile
@@ -75,29 +80,9 @@ def process_appointments_without_notes(data):
         Logs empty transcript_id or note_schemas and skips processing when either is missing.
         Calls summarize.perform for each valid transcript_id and schema_id pair.
 
-    Here's the SQL used to generate the content for this query:
-
-    SELECT
-        a.id AS appointment_id,
-        a.appointment_date,
-        a.appointment_name,
-        avt.id AS transcript_id,
-        JSON_AGG(DISTINCT dns.id)::TEXT AS note_schemas,  -- Cast JSON to TEXT for proper escaping
-        JSON_AGG(DISTINCT d.email)::TEXT AS doctors      -- Cast JSON to TEXT for proper escaping
-    FROM appointment a
-    JOIN visit_audio_file vaf ON a.id = vaf.appointment_id
-    LEFT JOIN ai_visit_note avn
-      ON a.id = avn.appointment_id
-     AND avn.superseded_at IS NULL
-    LEFT JOIN ai_visit_transcript avt ON a.id = avt.appointment_id
-    LEFT JOIN doctor_note_schema dns ON dns.doctor_id = a.doctor_id
-    JOIN doctor d ON a.doctor_id = d.id
-    WHERE vaf.azure_file_name IS NOT NULL
-    AND avn.id IS NULL
-    AND d.email != 'info@cliffsidedev.com'
-    AND d.email NOT LIKE '%cosmaneura.com'
-    AND d.email IS NOT NULL
-    GROUP BY a.id, a.appointment_date, a.appointment_name, avt.id;
+    Build the SQL used to generate the content for this query with
+    ``app.utils.console_sql.appointments_without_notes_sql``. Optional equality
+    exclusion comes from ``CONSOLE_EXCLUDED_DOCTOR_EMAIL`` (empty by default).
     """
     import app.jobs.summarize
 
