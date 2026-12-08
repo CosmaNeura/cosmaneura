@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -17,7 +18,11 @@ from scripts import build_scribe_runtime as builder
 from scripts import scribe_runtime_check as guard
 from scripts import scribe_runtime_oci as oci
 from scripts.build_scribe_runtime import source_context
-from scripts.scribe_runtime_pin import RUNTIME_DIGEST_LABEL
+from scripts.scribe_runtime_pin import (
+    PROVIDER_CONTRACT_LABEL,
+    RUNTIME_DIGEST_LABEL,
+    SCRIBE_PROVIDER_CONTRACT_SHA256,
+)
 
 
 @pytest.fixture
@@ -147,32 +152,57 @@ def test_absent_ambiguous_or_non_literal_source_pin_refuses(source):
         guard.runtime_required(source)
 
 
-def test_image_with_runtime_passes_and_image_without_it_refuses(runtime, monkeypatch):
+def test_image_with_runtime_passes_and_image_without_it_refuses(
+    runtime, monkeypatch, tmp_path
+):
     root, pin = runtime
     identity = "sha256:" + "1" * 64
     present = True
     calls = []
+    provider_root = tmp_path / "synthetic-provider"
+    (provider_root / "identity-source").mkdir(parents=True)
+    (provider_root / "core_bundle_child.py").write_text("synthetic child\n")
+    manifest = provider_root / "receiver-image-manifest.json"
+    manifest.write_bytes(b"synthetic provider manifest\n")
+    # Force the contract pin to match whatever bytes we wrote for this test.
+    contract = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    monkeypatch.setattr(guard, "SCRIBE_PROVIDER_CONTRACT_SHA256", contract)
 
     def docker(arguments):
         calls.append(arguments)
         operation = arguments[1]
         if operation == "image":
             return json.dumps(
-                [{"Id": identity, "Config": {"Labels": {RUNTIME_DIGEST_LABEL: pin}}}]
+                [
+                    {
+                        "Id": identity,
+                        "Config": {
+                            "Labels": {
+                                RUNTIME_DIGEST_LABEL: pin,
+                                PROVIDER_CONTRACT_LABEL: contract,
+                            }
+                        },
+                    }
+                ]
             )
         if operation == "create":
             assert arguments[-1] == identity
             assert arguments[2:4] == ["--network", "none"]
             return "synthetic-container"
         if operation == "cp":
-            if not present:
-                raise ValueError("synthetic_missing_runtime")
-            shutil.copytree(root, arguments[-1])
+            target = arguments[-1]
+            if target.endswith("/runtime") or target.endswith("runtime"):
+                if not present:
+                    raise ValueError("synthetic_missing_runtime")
+                shutil.copytree(root, target)
+            else:
+                shutil.copytree(provider_root, target)
         if operation == "run":
             assert "--read-only" in arguments
             assert arguments[arguments.index("--network") + 1] == "none"
             assert arguments[arguments.index("--entrypoint") + 1] == "/bin/sh"
             assert identity in arguments
+            assert "/app/provider/core_bundle_child.py" in arguments[-1]
         return ""
 
     monkeypatch.setattr(guard, "command", docker)
@@ -302,15 +332,101 @@ def test_real_docker_synthetic_image_without_runtime_refuses():
         guard.verify_image(os.environ["CORE_SCRIBE_SYNTHETIC_PLAIN_IMAGE"])
 
 
+def _assert_bundled_image_child_healthy_via_gateway(image: str) -> None:
+    """Start the sealed child as uid 10001 through CoreBundleGateway.
+
+    Waits for 127.0.0.1:8021 /__core_bundle_health → 204, then GETs a Scribe
+    route unauthenticated and requires 401/403/405/422 (never 5xx/404).
+    """
+    harness = Path(__file__).with_name("scribe_bundled_child_health_harness.py")
+    assert harness.is_file(), "child-health harness must ship beside this test"
+    has_bundle = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "-c",
+            "test -f /app/app/scribe_bundle.py",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        "-e",
+        f"COSMANEURA_SCRIBE_PROVIDER_IMAGE_CONTRACT_SHA256={SCRIBE_PROVIDER_CONTRACT_SHA256}",
+        "-e",
+        "CHILD_HEALTH_TIMEOUT=90",
+        "-v",
+        f"{harness}:/harness.py:ro",
+    ]
+    if has_bundle.returncode != 0:
+        # Synthetic layout images used in local repros omit Core's tree; mount
+        # this branch's gateway module so the child/provider proof still runs.
+        bundle = Path(__file__).resolve().parents[2] / "app/scribe_bundle.py"
+        command.extend(
+            [
+                "-e",
+                "SCRIBE_BUNDLE_PATH=/harness_lib/scribe_bundle.py",
+                "-v",
+                f"{bundle}:/harness_lib/scribe_bundle.py:ro",
+            ]
+        )
+    command.extend(["--entrypoint", "/opt/venv/bin/python", image, "/harness.py"])
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    output = (result.stdout or "") + (result.stderr or "")
+    print(output)
+    assert result.returncode == 0, output[-4000:]
+    assert "CHILD_HEALTHY_8021 status=204" in output
+    assert "PROOF_OK" in output
+    assert "GATEWAY_ROUTE /v1/consents STATUS " in output
+    status_line = next(
+        line
+        for line in output.splitlines()
+        if line.startswith("GATEWAY_ROUTE /v1/consents STATUS ")
+    )
+    code = int(status_line.rsplit(" ", 1)[-1])
+    assert code in {401, 403, 405, 422}
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"),
+    reason="requires an explicitly supplied local synthetic bundled image",
+)
+def test_real_docker_bundled_image_child_becomes_healthy():
+    """CI opt-in: real bundled Core image child becomes healthy on :8021."""
+    _assert_bundled_image_child_healthy_via_gateway(
+        os.environ["CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"]
+    )
+
+
 @pytest.mark.skipif(
     not os.environ.get("CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"),
     reason="requires an explicitly supplied local synthetic bundled image",
 )
 def test_real_docker_synthetic_image_with_runtime_passes():
-    assert (
-        guard.verify_image(os.environ["CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"])
-        == guard.SCRIBE_RUNTIME_IMAGE_DIGEST
-    )
+    image = os.environ["CORE_SCRIBE_SYNTHETIC_BUNDLED_IMAGE"]
+    assert guard.verify_image(image) == guard.SCRIBE_RUNTIME_IMAGE_DIGEST
+    # scribe-runtime-real-build invokes this node only (workflow is frozen).
+    # Keep the child-health proof on this path so CI cannot skip it.
+    _assert_bundled_image_child_healthy_via_gateway(image)
 
 
 @pytest.fixture
@@ -333,6 +449,16 @@ def synthetic_builder(tmp_path, monkeypatch):
         builder, "docker_archive_to_oci", lambda *args: ("sha256:" + "1" * 64, config)
     )
     monkeypatch.setattr(builder, "source_context", lambda *args: None)
+
+    def stage_provider(repository, output):
+        output.mkdir(parents=True)
+        (output / "identity-source").mkdir()
+        (output / "core_bundle_child.py").write_text("synthetic child\n")
+        (output / "receiver-image-manifest.json").write_text("{}\n")
+        (output / "identity-source-manifest.json").write_text("{}\n")
+        return SCRIBE_PROVIDER_CONTRACT_SHA256
+
+    monkeypatch.setattr(builder, "stage_provider_tree", stage_provider)
 
     def command(arguments):
         calls.append(arguments)
@@ -528,21 +654,49 @@ def test_image_guard_behaviorally_checks_core_python_closure(
     identity = "sha256:" + "1" * 64
     checked = []
 
+    provider_root = tmp_path / "provider-tree"
+    (provider_root / "identity-source").mkdir(parents=True)
+    (provider_root / "core_bundle_child.py").write_text("synthetic child\n")
+    manifest = provider_root / "receiver-image-manifest.json"
+    manifest.write_bytes(b"synthetic provider manifest\n")
+    contract = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    monkeypatch.setattr(guard, "SCRIBE_PROVIDER_CONTRACT_SHA256", contract)
+
     def command(arguments):
         if arguments[:2] == ["docker", "image"]:
             return json.dumps(
-                [{"Id": identity, "Config": {"Labels": {RUNTIME_DIGEST_LABEL: pin}}}]
+                [
+                    {
+                        "Id": identity,
+                        "Config": {
+                            "Labels": {
+                                RUNTIME_DIGEST_LABEL: pin,
+                                PROVIDER_CONTRACT_LABEL: contract,
+                            }
+                        },
+                    }
+                ]
             )
         if arguments[:2] == ["docker", "create"]:
             return "synthetic-container"
         if arguments[:2] == ["docker", "cp"]:
-            shutil.copytree(root, arguments[-1])
+            target = arguments[-1]
+            if str(target).endswith("runtime"):
+                shutil.copytree(root, target)
+            else:
+                shutil.copytree(provider_root, target)
         if arguments[:2] == ["docker", "run"]:
             shell = (
                 arguments[-1]
                 .replace("/opt/venv/bin/python", str(core_python))
                 .replace("/opt/scribe/runtime/bin/python-real", str(runtime_python))
                 .replace("/opt/scribe/runtime/bin/python", str(launcher))
+            )
+            # Provider path checks are layout-only; keep the behavioral python cmp.
+            shell = (
+                shell.replace("test -f /app/provider/core_bundle_child.py && ", "")
+                .replace("test -d /app/provider/identity-source && ", "")
+                .replace("test -f /app/provider/receiver-image-manifest.json && ", "")
             )
             checked.append(True)
             result = subprocess.run(["/bin/sh", "-c", shell], capture_output=True)

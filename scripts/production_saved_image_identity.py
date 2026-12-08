@@ -171,10 +171,14 @@ def _saved_image_identity(archive_path: Path, inspected: Any) -> dict[str, Any]:
             catalogue = array(decode(raw("manifest.json")))
             require(type(catalogue) is list and len(catalogue) == 1)
             selected = object_record(catalogue[0])
+            catalogue_fields = {"Config", "Layers", "RepoTags"}
+            require(type(selected) is dict)
             require(
-                type(selected) is dict
-                and set(selected) == {"Config", "Layers", "RepoTags"}
+                set(selected) in (catalogue_fields, catalogue_fields | {"LayerSources"})
             )
+            has_sources = "LayerSources" in selected
+            if has_sources:
+                require("index.json" in members)
             config_name = path_name(selected["Config"])
             config_raw = raw(config_name)
             config_digest = digest(config_raw)
@@ -199,7 +203,8 @@ def _saved_image_identity(archive_path: Path, inspected: Any) -> dict[str, Any]:
             layer_names = array(selected["Layers"])
             require(type(layer_names) is list and len(layer_names) == len(diff_ids))
             layer_names = [path_name(name) for name in layer_names]
-            require(len(set(layer_names)) == len(layer_names))
+            if not has_sources:
+                require(len(set(layer_names)) == len(layer_names))
             layers: list[dict[str, Any]] | None = None
             local_manifest_digest = None
             if "index.json" in members:
@@ -232,6 +237,15 @@ def _saved_image_identity(archive_path: Path, inspected: Any) -> dict[str, Any]:
                 require(blob(stored_config)[0] == config_name)
                 layers = array(manifest.get("layers"))
                 require(type(layers) is list and len(layers) == len(diff_ids))
+                if has_sources:
+                    sources = object_record(selected["LayerSources"])
+                    require(set(sources) == set(diff_ids))
+                    for diff_id, layer in zip(diff_ids, layers, strict=True):
+                        source_layer = descriptor(
+                            sources[diff_id], GZIP_TYPES | TAR_TYPES
+                        )
+                        require(set(source_layer) == {"digest", "size", "mediaType"})
+                        require(source_layer == layer)
                 require(
                     [
                         blob(descriptor(item, GZIP_TYPES | TAR_TYPES))[0]
