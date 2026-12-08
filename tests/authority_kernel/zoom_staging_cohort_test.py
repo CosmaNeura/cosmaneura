@@ -3,6 +3,11 @@
 import pytest
 
 from app.services import zoom_webhooks
+from app.services.email_allowlist import email_digest
+
+OWNER_DIGEST = "98b2d6355547e19446f010500cfb3df8ce41f89f7df64c885422a9cca7303971"
+SYNTHETIC_OWNER = "pilot-owner@example.test"
+SYNTHETIC_EXTRAS = ("pilot-a@example.test", "pilot-b@example.test")
 
 LAB_EMAILS = (
     "scribe-lab-a+clerk_test@cosmaneura.com",
@@ -34,36 +39,63 @@ def test_staging_preserves_reviewer_and_denies_every_other_account(monkeypatch):
         "scribe-lab-c+clerk_test@cosmaneura.com",
         "scribe-lab-a+clerk_test@cosmaneura.com.invalid",
         "unknown@example.com",
-        *zoom_webhooks.PROD_ZOOM_EMAILS,
+        SYNTHETIC_OWNER,
     ):
         assert not zoom_webhooks.zoom_bot_email_allowed(email)
 
 
-def test_production_cohort_is_preserved(monkeypatch):
+def _production(monkeypatch):
     monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: False)
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True)
-    for email in zoom_webhooks.PROD_ZOOM_EMAILS:
-        assert zoom_webhooks.zoom_bot_email_allowed(email)
+
+
+def test_production_built_in_entry_is_allowed_and_staging_accounts_are_not(
+    monkeypatch,
+):
+    _production(monkeypatch)
+    monkeypatch.setattr(
+        zoom_webhooks,
+        "PROD_ZOOM_EMAIL_DIGESTS",
+        frozenset({email_digest(SYNTHETIC_OWNER)}),
+    )
+    assert zoom_webhooks.zoom_bot_email_allowed(SYNTHETIC_OWNER)
+    assert zoom_webhooks.zoom_bot_email_allowed(f" {SYNTHETIC_OWNER.upper()} ")
     assert not zoom_webhooks.zoom_bot_email_allowed("zoom-reviewer@cosmaneura.com")
     assert not zoom_webhooks.zoom_bot_email_allowed("unknown@example.com")
 
 
-def test_production_cohort_is_cut_to_the_owner_for_the_test_window(monkeypatch):
-    """Temporary cut; restore steps are in docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md."""
-    monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: False)
-    monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True)
-    assert zoom_webhooks.PROD_ZOOM_EMAILS == frozenset({"john@cosmaneura.com"})
-    assert zoom_webhooks.zoom_bot_email_allowed(" John@Cosmaneura.com ")
-    for email in (
-        "dev@cosmaneura.com",
-        "greg@mycatholicdoctor.com",
-        "kathleen@mycatholicdoctor.com",
-        "ortegaoscar14@gmail.com",
-        "sweeman@fiathealth.org",
-        "christa.thornberry@mycatholicdoctor.com",
-        "maura.buete@mycatholicdoctor.com",
-        "sherin.george@mycatholicdoctor.com",
-        None,
-        "",
-    ):
+def test_production_allows_exactly_one_account_when_config_is_unset(monkeypatch):
+    """Test-window cut; restore steps are in docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md."""
+    _production(monkeypatch)
+    assert zoom_webhooks.PROD_ZOOM_EMAIL_DIGESTS == frozenset({OWNER_DIGEST})
+    assert zoom_webhooks.ZOOM_PROD_EXTRA_EMAIL_DIGESTS == frozenset()
+    for email in (*SYNTHETIC_EXTRAS, SYNTHETIC_OWNER, None, ""):
+        assert not zoom_webhooks.zoom_bot_email_allowed(email)
+
+
+def test_production_config_adds_exactly_the_listed_accounts(monkeypatch):
+    _production(monkeypatch)
+    monkeypatch.setattr(
+        zoom_webhooks,
+        "ZOOM_PROD_EXTRA_EMAIL_DIGESTS",
+        frozenset(email_digest(email) for email in SYNTHETIC_EXTRAS),
+    )
+    for email in SYNTHETIC_EXTRAS:
+        assert zoom_webhooks.zoom_bot_email_allowed(email)
+        assert zoom_webhooks.zoom_bot_email_allowed(f" {email.upper()} ")
+    assert not zoom_webhooks.zoom_bot_email_allowed("pilot-c@example.test")
+    assert not zoom_webhooks.zoom_bot_email_allowed(SYNTHETIC_OWNER)
+    assert not zoom_webhooks.zoom_bot_email_allowed(None)
+    assert not zoom_webhooks.zoom_bot_email_allowed("")
+
+
+def test_production_config_does_not_widen_staging(monkeypatch):
+    monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: True)
+    monkeypatch.setattr(zoom_webhooks, "is_production", lambda: False)
+    monkeypatch.setattr(
+        zoom_webhooks,
+        "ZOOM_PROD_EXTRA_EMAIL_DIGESTS",
+        frozenset(email_digest(email) for email in SYNTHETIC_EXTRAS),
+    )
+    for email in SYNTHETIC_EXTRAS:
         assert not zoom_webhooks.zoom_bot_email_allowed(email)
