@@ -26,7 +26,7 @@ With the staging Azure identity selected, run:
 bash scripts/scribe_synthetic/test-staging-speech.sh
 ```
 
-The same command runs as a separate job in the protected staging candidate workflow after candidate authorization. For a standalone check, invoke the command directly. It starts the manual Container Apps job `scribe-staging-synthetic-stt` and waits for that execution. The pinned worker image verifies two bundled WAVs and their reference transcripts, calls Azure Speech over the staging private endpoint, and requires segments, positive duration and a word error rate of at most 25% per clip.
+This standalone command runs the packaged provider smoke test. The protected staging candidate workflow runs the stricter desktop and iOS transcript checks below after it verifies the reviewed candidate. It starts the manual Container Apps job `scribe-staging-synthetic-stt` and waits for that execution. The pinned worker image verifies two bundled WAVs and their reference transcripts, calls Azure Speech over the staging private endpoint, and requires segments, positive duration and a word error rate of at most 25% per clip.
 
 ### Compare desktop and iOS source transcripts
 
