@@ -75,10 +75,13 @@ State lives in the `cosmaneuratfstate` Azure storage account (see
    canonical base64 shape and minimum length without printing it.
 
 2. **Apply explicitly after reviewing the protected plan.**
-   Copy the successful **Terraform Production Plan** run ID and its `sha256:`
-   artifact digest, then the founder manually runs **Terraform Apply** on
-   `master` with that ID as `production_plan_run_id` and digest as
-   `production_plan_artifact_digest`:
+   After reviewing the successful **Terraform Production Plan**, the founder
+   manually runs **Terraform Apply** on `master`. Leave both
+   `production_plan_run_id` and `production_plan_artifact_digest` empty to let
+   Apply resolve the newest successful founder-started plan for the exact
+   current `master` commit (it refuses if a newer plan run exists for that
+   SHA, or if the attestation/digest is missing). Typed run ID and digest
+   values still work; providing only one input fails closed:
    - `tofu init`
    - verify the run's exact workflow name/path, attempt, manual event,
      completed/success state, `master` branch, and head SHA against the current
@@ -283,15 +286,16 @@ unreviewed state mutation and competing Container App revisions.
 For a change that includes both infrastructure and application code:
 
 1. Merge only after reviewing the PR's secretless static-plan result.
-2. Manually run **Terraform Production Plan** on the exact current `master`,
-   review its production-state plan, and copy its numeric run ID and the
-   `sha256:` attestation digest from the run summary. The sensitive saved plan
-   stays on the ephemeral runner; the uploaded one-day artifact contains only
-   hashes, exact run/commit metadata, the provider-lock digest, and state
-   lineage/serial.
-3. Manually run **Terraform Apply** on `master`, supplying the ID as
-   `production_plan_run_id` and the digest as
-   `production_plan_artifact_digest`. The workflow verifies the exact protected
+2. Manually run **Terraform Production Plan** on the exact current `master`
+   and review its production-state plan. The sensitive saved plan stays on the
+   ephemeral runner; the uploaded one-day artifact contains only hashes, exact
+   run/commit metadata, the provider-lock digest, and state lineage/serial. The
+   run summary still shows the numeric run ID and `sha256:` attestation digest
+   when you want to type them explicitly.
+3. Manually run **Terraform Apply** on `master`. Leaving both
+   `production_plan_run_id` and `production_plan_artifact_digest` empty makes
+   Apply resolve that reviewed plan for the exact current commit; you may still
+   supply both values explicitly. The workflow verifies the exact protected
    run, attempt, commit, immutable artifact, and artifact digest. It then
    recomputes a saved plan and requires exact canonical plan, configuration,
    provider-lock, and state-identity equality before applying that saved file.
