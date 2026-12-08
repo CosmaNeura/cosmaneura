@@ -24,7 +24,7 @@ if [[ $# == 1 ]]; then
   execution_file=$(mktemp)
   trap 'rm -f "$execution_file"' EXIT
   az containerapp job show "${target[@]}" --only-show-errors -o json |
-    python3 scripts/scribe_synthetic/prepare_execution.py "$1" > "$execution_file"
+    python3 -m scripts.scribe_synthetic.prepare_execution "$1" > "$execution_file"
   launch=(--yaml "$execution_file")
 fi
 execution=$(az containerapp job start "${target[@]}" ${launch[@]+"${launch[@]}"} --only-show-errors --query name -o tsv)

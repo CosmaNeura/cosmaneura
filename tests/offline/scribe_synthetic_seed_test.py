@@ -81,9 +81,9 @@ def test_database_upsert_refuses_other_owner_and_preserves_rows():
     with Session(engine) as session:
         session.add(Fixture(id="collision", owner="other", name="untouched"))
         session.commit()
-        for _ in range(2):
+        for name in ("original", "updated"):
             seed.insert_owned(
-                session, Fixture, {"id": "ours", "name": "sample", **owned}, owned
+                session, Fixture, {"id": "ours", "name": name, **owned}, owned
             )
         session.commit()
         with pytest.raises(ValueError, match="ownership"):
@@ -96,5 +96,5 @@ def test_database_upsert_refuses_other_owner_and_preserves_rows():
         ).all()
         assert rows == [
             ("collision", "other", "untouched"),
-            ("ours", seed.MARKER, "sample"),
+            ("ours", seed.MARKER, "updated"),
         ]

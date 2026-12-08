@@ -57,7 +57,7 @@ def insert_owned(session, model, values, owner):
     result = session.execute(
         statement.on_conflict_do_update(
             index_elements=[model.id],
-            set_=owner,
+            set_={key: statement.excluded[key] for key in values if key != "id"},
             where=and_(*(getattr(model, key) == value for key, value in owner.items())),
         ).returning(model.id)
     ).scalar_one_or_none()

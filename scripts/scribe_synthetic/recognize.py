@@ -28,7 +28,10 @@ CASES = (
 
 
 def words(text):
-    return re.findall(r"[a-z0-9]+", text.casefold())
+    # The first reference says "three days". Azure may render that as "3 days".
+    return [
+        "three" if word == "3" else word for word in re.findall(r"\w+", text.casefold())
+    ]
 
 
 async def run(directory):
