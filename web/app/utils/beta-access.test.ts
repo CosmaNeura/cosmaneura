@@ -1,6 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import {
+  PROD_BETA,
+  PROD_BETA_DIGESTS,
+  STAGING_BETA,
+  STAGING_BETA_DIGESTS,
+  onlyIn,
+} from "../../test/allowlist-aliases"
 import { isBetaUserEnabled } from "./beta-access"
+
+// Real cohort members are reached through synthetic aliases (see
+// test/allowlist-aliases.ts); every other address is hashed by the real code.
+vi.mock("./email-allowlist", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./email-allowlist")>()
+  const { aliasDigest } = await import("../../test/allowlist-aliases")
+  return {
+    ...actual,
+    isEmailInAllowlist: (email: string, digests: ReadonlySet<string>) =>
+      digests.has(aliasDigest(email) ?? actual.emailDigest(email)),
+  }
+})
 
 // Staging and production have separate allowlists, so the environment must be
 // detected reliably. import.meta.env.MODE is always "production" in deployed
@@ -8,44 +27,45 @@ import { isBetaUserEnabled } from "./beta-access"
 // VITE_PYTHON_URL instead.
 const STAGING_URL = "https://staging-app.cosmaneura.com/"
 const PROD_URL = "https://app.cosmaneura.com/"
-
-const PROD_ALLOWED = [
-  "dev@cosmaneura.com",
-  "greg@mycatholicdoctor.com",
-  "kathleen@mycatholicdoctor.com",
-  "john@cosmaneura.com",
-  "ortegaoscar14@gmail.com",
-]
+const PROD_ONLY = onlyIn(PROD_BETA, STAGING_BETA_DIGESTS)
 
 describe("isBetaUserEnabled", () => {
   afterEach(() => vi.unstubAllEnvs())
 
+  it("keeps the committed cohort sizes (5 staging, 9 production)", () => {
+    expect(STAGING_BETA.size).toBe(5)
+    expect(PROD_BETA.size).toBe(9)
+    expect(PROD_ONLY.length).toBeGreaterThan(0)
+  })
+
   describe("staging — only the test account", () => {
-    it("enables zoom-reviewer@", () => {
+    it("enables zoom-reviewer@ through the real digest path", () => {
       vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
       expect(isBetaUserEnabled("zoom-reviewer@cosmaneura.com")).toBe(true)
+      expect(isBetaUserEnabled("Zoom-Reviewer@Cosmaneura.com")).toBe(true)
     })
 
-    it("enables the session-prep/terminology pilot cohort", () => {
+    it("enables every member of the staging cohort", () => {
       vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-      expect(isBetaUserEnabled("john@cosmaneura.com")).toBe(true)
-      expect(isBetaUserEnabled("dev@cosmaneura.com")).toBe(true)
-      expect(isBetaUserEnabled("greg@mycatholicdoctor.com")).toBe(true)
-      expect(isBetaUserEnabled("kathleen@mycatholicdoctor.com")).toBe(true)
+      for (const alias of STAGING_BETA.keys()) {
+        expect(isBetaUserEnabled(alias)).toBe(true)
+      }
     })
 
     it("disables everyone else, including other prod-allowlisted users", () => {
       vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-      expect(isBetaUserEnabled("sweeman@fiathealth.org")).toBe(false)
+      for (const alias of PROD_ONLY)
+        expect(isBetaUserEnabled(alias)).toBe(false)
+      expect(isBetaUserEnabled("pilot-a@example.test")).toBe(false)
       expect(isBetaUserEnabled("stranger@example.com")).toBe(false)
     })
   })
 
   describe("production — only the explicit allowlist", () => {
-    it("enables every allowlisted email", () => {
+    it("enables every allowlisted entry", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      for (const email of PROD_ALLOWED) {
-        expect(isBetaUserEnabled(email)).toBe(true)
+      for (const alias of PROD_BETA.keys()) {
+        expect(isBetaUserEnabled(alias)).toBe(true)
       }
     })
 
@@ -56,12 +76,13 @@ describe("isBetaUserEnabled", () => {
 
     it("disables anyone not on the allowlist", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      expect(isBetaUserEnabled("random@clinic.com")).toBe(false)
+      expect(isBetaUserEnabled("random@example.test")).toBe(false)
+      expect(isBetaUserEnabled("pilot-a@example.test")).toBe(false)
     })
 
-    it("is case-insensitive", () => {
+    it("does not let a digest be passed in place of an address", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      expect(isBetaUserEnabled("Greg@MyCatholicDoctor.com")).toBe(true)
+      expect(isBetaUserEnabled(PROD_BETA_DIGESTS[0])).toBe(false)
     })
   })
 
@@ -86,12 +107,12 @@ describe("isBetaUserEnabled", () => {
   ])("denies both cohorts for an untrusted target: %s", (url) => {
     vi.stubEnv("VITE_PYTHON_URL", url)
     expect(isBetaUserEnabled("zoom-reviewer@cosmaneura.com")).toBe(false)
-    expect(isBetaUserEnabled("sweeman@fiathealth.org")).toBe(false)
+    expect(isBetaUserEnabled(PROD_ONLY[0])).toBe(false)
   })
 
   it("preserves the production beta cohort in explicit local development", () => {
     vi.stubEnv("VITE_PYTHON_URL", "https://api.cosma.localhost/")
-    expect(isBetaUserEnabled("sweeman@fiathealth.org")).toBe(true)
+    expect(isBetaUserEnabled(PROD_ONLY[0])).toBe(true)
     expect(isBetaUserEnabled("zoom-reviewer@cosmaneura.com")).toBe(false)
   })
 })
