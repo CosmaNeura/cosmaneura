@@ -141,9 +141,22 @@ def iter_scan_paths(root: Path) -> Iterator[Path]:
             if path.is_file() and _is_text_candidate(path):
                 yield path
 
+    scribe_synthetic = scripts / "scribe_synthetic"
+    if scribe_synthetic.is_dir():
+        for path in sorted(scribe_synthetic.rglob("*")):
+            if path.is_file() and _is_text_candidate(path):
+                yield path
+
     tests = root / "tests"
     if tests.is_dir():
-        for path in sorted(tests.rglob("*staging*")):
+        for pattern in ("*staging*", "*scribe_synthetic*"):
+            for path in sorted(tests.rglob(pattern)):
+                if path.is_file() and _is_text_candidate(path):
+                    yield path
+
+    docs = root / "docs"
+    if docs.is_dir():
+        for path in sorted(docs.rglob("scribe-synthetic*")):
             if path.is_file() and _is_text_candidate(path):
                 yield path
 
