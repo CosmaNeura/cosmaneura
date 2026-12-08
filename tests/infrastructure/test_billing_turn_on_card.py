@@ -23,11 +23,23 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "docs" / "billing-turn-on" / "source.yaml"
 CARD = ROOT / "docs" / "billing-turn-on" / "CARD.md"
 RENDERER = ROOT / "scripts" / "render_billing_turn_on_card.py"
-BLOCKED_FIRST_LINE = (
-    "BLOCKED - do not turn on yet. Existing users tonight: no change. Until the "
-    "checkout-marker PR merges, turning billing on would offer some existing "
-    "trial practices an optional 'Add payment now' card prompt."
+APPLIES_PENDING_LINE = (
+    "This card applies only once PR #1079 (checkout_required_at) is merged and "
+    "deployed. Until then, do not start Stage B."
 )
+APPLIES_PRESENT_LINE = (
+    "PR #1079 (checkout_required_at) is in this code. Confirm it is deployed to "
+    "production before starting Stage B."
+)
+TRIAL_COMP_LINE = (
+    "Practices on a trial or comp can no longer pay early; the Pay now button is "
+    "hidden. Their access does not change."
+)
+SHIP_ORDER_LINE = (
+    "PR #1079 ships its API and web changes together. If they are ever shipped "
+    "separately, ship the API first."
+)
+PROD_ENV = ROOT / ".env.production.backend"
 LIVE_USER_LINE = (
     "Existing users tonight: every current practice stays on emailed invoice; "
     "no card is asked for and no new step or wall appears."
@@ -92,46 +104,96 @@ def test_hand_edited_card_fails_drift_check(tmp_path: Path):
     assert renderer.main(["--check", "--out", str(dirty)]) == 1
 
 
-def test_card_first_line_tracks_checkout_marker_presence():
-    """BLOCKED while checkout_required_at is absent; live-user line once present."""
+def test_card_first_line_is_live_user_line_and_second_tracks_marker():
+    """Line 1 is always the live-user line; line 2 tracks #1079's marker."""
 
     renderer = _load_renderer()
     source = _source()
     marker_present = renderer.checkout_marker_present(ROOT, source=source)
-    expected = BLOCKED_FIRST_LINE if not marker_present else LIVE_USER_LINE
     body = CARD.read_text(encoding="utf-8").splitlines()
     assert body[0].startswith("# ")
     assert body[1] == ""
-    assert body[2] == expected
-    assert " ".join(str(source["blocked_first_line"]).split()) == BLOCKED_FIRST_LINE
+    assert body[2] == LIVE_USER_LINE
+    assert body[3] == ""
+    expected = APPLIES_PRESENT_LINE if marker_present else APPLIES_PENDING_LINE
+    assert body[4] == expected
     assert " ".join(str(source["live_user_line"]).split()) == LIVE_USER_LINE
-    assert renderer.card_first_line(source, marker_present=False) == BLOCKED_FIRST_LINE
-    assert renderer.card_first_line(source, marker_present=True) == LIVE_USER_LINE
-    # Today's tree: marker is still missing under app/, so the card stays BLOCKED.
-    assert "checkout_required_at" not in _app_python_text()
-    assert not marker_present
-    assert body[2].startswith("BLOCKED")
+    assert renderer.card_first_line(source) == LIVE_USER_LINE
+    assert renderer.card_applies_line(source, marker_present=False) == (
+        APPLIES_PENDING_LINE
+    )
+    assert renderer.card_applies_line(source, marker_present=True) == (
+        APPLIES_PRESENT_LINE
+    )
+    assert marker_present == ("checkout_required_at" in _app_python_text())
+    # Either state renders the live-user line first.
+    for state in (False, True):
+        rendered = renderer.render_card(source, marker_present=state).splitlines()
+        assert rendered[2] == LIVE_USER_LINE
 
 
-def test_setting_names_on_card_exist_in_code_or_are_listed_missing():
+def test_trial_comp_and_api_first_lines_are_on_card():
+    card = CARD.read_text(encoding="utf-8").splitlines()
+    assert TRIAL_COMP_LINE in card
+    assert SHIP_ORDER_LINE in card
+    assert "ship the API first" in SHIP_ORDER_LINE
+
+
+def test_flag_mechanism_matches_production_env_and_workflows():
+    """Card's file:line claims match .env.production.backend and infra."""
+
+    source = _source()
+    mechanism = source["mechanism"]
+    for fact in mechanism["facts"]:
+        lines = (ROOT / fact["file"]).read_text(encoding="utf-8").splitlines()
+        assert fact["text"] in lines[fact["line"] - 1], fact
+    env = PROD_ENV.read_text(encoding="utf-8").splitlines()
+    assert "export STRIPE_INTEGRATION_ENABLED=false" in env
+    assert "export STRIPE_BILLING_ENABLED=false" in env
+    by_name = {item["name"]: item for item in source["settings"]}
+    assert by_name["STRIPE_INTEGRATION_ENABLED"]["before_turn_on"] is False
+    assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is False
+    assert by_name["STRIPE_INTEGRATION_ENABLED"]["changed_in_stage"] == "A"
+    assert by_name["STRIPE_BILLING_ENABLED"]["changed_in_stage"] == "B"
+    variables = (ROOT / "infra/variables.tf").read_text(encoding="utf-8")
+    assert '"just", "direnv_export", ".env.production.backend"' in variables
+    billing_vars = variables[variables.index('variable "python_billing_public_vars"') :]
+    billing_vars = billing_vars[: billing_vars.index("}\n}")]
+    assert '"STRIPE_INTEGRATION_ENABLED"' in billing_vars
+    assert '"STRIPE_BILLING_ENABLED"' in billing_vars
+    plan = (ROOT / mechanism["plan_workflow"]).read_text(encoding="utf-8")
+    apply = (ROOT / mechanism["apply_workflow"]).read_text(encoding="utf-8")
+    assert "workflow_dispatch" in plan and "workflow_dispatch" in apply
+    for name in mechanism["apply_inputs"]:
+        assert f"{name}:" in apply
+    card = CARD.read_text(encoding="utf-8")
+    assert "vault/setting" not in card
+    assert ".env.production.backend:109" in card
+    # PUBLIC_ONBOARDING_ENABLED gap stays true only while prod does not set it.
+    gaps = {gap["id"] for gap in source["gaps"]}
+    assert ("PUBLIC_ONBOARDING_ENABLED" not in PROD_ENV.read_text()) == (
+        "public_onboarding_not_wired_in_prod" in gaps
+    )
+
+
+def test_setting_names_on_card_exist_in_code_or_are_pending():
     source = _source()
     code_text = _repo_python_text()
     app_text = _app_python_text()
     card = CARD.read_text(encoding="utf-8")
-    missing_declared = {
-        item["name"] for item in source["settings"] if item["status"] == "missing"
-    }
-    present = {
-        item["name"] for item in source["settings"] if item["status"] == "present"
-    }
-    for name in present:
+    for item in source["settings"]:
+        name = item["name"]
         assert name in card, f"{name} must appear on the rendered card"
-        assert name in code_text, f"{name} must exist in app/ or scripts/"
-    for name in missing_declared:
-        assert name in card
-        assert name not in app_text, f"{name} was declared missing but found under app/"
-        # Explicit inventory for reviewers.
-        assert name == "checkout_required_at"
+        if item["status"] == "present":
+            assert name in (ROOT / item["code"]).read_text(encoding="utf-8"), name
+            if item["code"].startswith("app/"):
+                assert name in code_text, f"{name} must exist in app/ or scripts/"
+        else:
+            # Only #1079's marker may be pending; it is pending until in app/.
+            assert item["status"] == "pending"
+            assert name == "checkout_required_at"
+            if name not in app_text:
+                assert "**pending #1079**" in card
 
 
 def test_prices_map_mcd_60_public_90_monthly_per_seat():
@@ -294,39 +356,34 @@ def test_public_self_service_without_binding_is_not_entitled():
     assert practice.entitled(at=NOW) is False
 
 
-def test_checkout_required_at_is_missing_from_code():
-    """Requested cutover field is absent under app/; card must list it as missing."""
-    assert "checkout_required_at" not in _app_python_text()
+def test_checkout_required_at_card_state_matches_tree():
+    """Pending on the card until #1079 lands under app/."""
     source = _source()
-    missing = [
+    marker = [
         item for item in source["settings"] if item["name"] == "checkout_required_at"
     ]
-    assert missing and missing[0]["status"] == "missing"
-    assert "checkout_required_at" in CARD.read_text(encoding="utf-8")
-    assert "**missing**" in CARD.read_text(encoding="utf-8")
+    assert marker and marker[0]["status"] == "pending"
+    card = CARD.read_text(encoding="utf-8")
+    assert "checkout_required_at" in card
+    if "checkout_required_at" in _app_python_text():
+        assert "**pending #1079**" not in card
+        assert APPLIES_PRESENT_LINE in card
+    else:
+        assert "**pending #1079**" in card
+        assert APPLIES_PENDING_LINE in card
 
 
-def test_gap_entitled_trial_sees_checkout_affordance_when_billing_on():
-    """Code does not fully guarantee 'no new step' for every entitled practice.
-
-    PracticeJoinPanel shows optional Checkout when billing_enabled is true for
-    entitled non-exempt, non-pilot, non-subscribed practices. That is the gap
-    versus the live-user first line; do not patch app logic in this PR.
-    """
+def test_pay_now_hidden_for_entitled_unmarked_practices_once_1079_lands():
+    """After #1079, entitled practices without the marker get no Checkout button."""
     panel = (ROOT / "web/app/components/shared/PracticeJoinPanel.tsx").read_text(
         encoding="utf-8"
     )
-    assert 'return "checkout"' in panel or "return 'checkout'" in panel
     assert "if (!practice.billing_enabled)" in panel
-    assert "Add payment now" in panel
-    # Decision table from the component: entitled + billing on + no other shield.
-    assert "billing_exempt_active" in panel
-    assert "billing_subscription_manageable" in panel
-    gaps = {gap["id"]: gap for gap in _source()["gaps"]}
-    assert "entitled_trial_checkout_affordance" in gaps
-    assert gaps["entitled_trial_checkout_affordance"]["severity"] == (
-        "blocking_for_full_live_user_claim"
-    )
+    if "checkout_required_at" in _app_python_text():
+        assert "practice.checkout_required || !practice.entitled" in panel
+    gaps = {gap["id"] for gap in _source()["gaps"]}
+    assert "entitled_trial_checkout_affordance" not in gaps
+    assert "drain_preflight_needs_shell" in gaps
 
 
 def test_bill_by_invoice_command_and_helper_are_named_on_card():

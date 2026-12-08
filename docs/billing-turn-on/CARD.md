@@ -1,21 +1,54 @@
 # Stripe billing turn-on card
 
-BLOCKED - do not turn on yet. Existing users tonight: no change. Until the checkout-marker PR merges, turning billing on would offer some existing trial practices an optional 'Add payment now' card prompt.
+Existing users tonight: every current practice stays on emailed invoice; no card is asked for and no new step or wall appears.
 
-## What John's one click changes
+This card applies only once PR #1079 (checkout_required_at) is merged and deployed. Until then, do not start Stage B.
 
-John flips STRIPE_BILLING_ENABLED from false to true in the live environment vault/setting he already controls. Agents never do this.
+Practices on a trial or comp can no longer pay early; the Pay now button is hidden. Their access does not change.
 
-- `STRIPE_BILLING_ENABLED`: `false` → `true` — stripe_billing_configured() can become true (when webhook secret, portal configuration, both current prices, and integration readiness are already satisfied), which enables new Checkout Sessions and, when PUBLIC_ONBOARDING_ENABLED is already true, registers the public onboarding capability router.
+PR #1079 ships its API and web changes together. If they are ever shipped separately, ship the API first.
 
-Does **not** change:
+## How a production flag changes
 
-- STRIPE_INTEGRATION_ENABLED (stays true; keep webhooks and maintenance)
-- PUBLIC_ONBOARDING_ENABLED (already true; composed readiness follows billing)
-- STRIPE_PRICE_ID / STRIPE_MCD_PRICE_ID / STRIPE_LEGACY_PRICE_IDS values
-- STRIPE_WEBHOOK_SECRET / STRIPE_SECRET_KEY values
-- any Practice entitlement, exemption, trial, or invoice-lane row by itself
-- bill-by-invoice history for practices already on send_invoice
+Production flags are plain lines in .env.production.backend. A Terraform Production Plan run reads that file from master, and a Terraform Apply run pushes the new values to the API and worker Container Apps as a new revision. There is no vault toggle for these flags; 1Password holds only the Stripe item fields the file points at.
+
+- `.env.production.backend:108` — `export STRIPE_INTEGRATION_ENABLED=false`
+- `.env.production.backend:109` — `export STRIPE_BILLING_ENABLED=false`
+- `.env.production.backend:110` — `export STRIPE_BILLING_ITEM_ID=`
+- `app/configuration/stripe.py:6` — `STRIPE_INTEGRATION_ENABLED = config(`
+- `app/configuration/stripe.py:9` — `STRIPE_BILLING_ENABLED = config("STRIPE_BILLING_ENABLED", default=False, cast=bool)`
+- `infra/main.tf:59` — `stripe_billing_enabled_text`
+- `infra/variables.tf:511` — `program     = ["just", "direnv_export", ".env.production.backend"]`
+- Plan: `.github/workflows/infra_production_plan_local.yml`
+- Apply: `.github/workflows/infra_apply_local.yml` (inputs: `production_plan_run_id`, `production_plan_artifact_digest`)
+
+## Preconditions
+
+- **pr_1079_merged_and_deployed:** PR
+- **live_prices:** Live $90 public and $60 MCD prices exist in Stripe; today's $89 price id is in the legacy-price-ids field
+- **onepassword_item:** One production 1Password item holds the fields secret-key, webhook-secret, account-id, price-id, mcd-price-id, legacy-price-ids and portal-configuration-id (values never leave 1Password)
+- **portal_pinned:** STRIPE_PORTAL_CONFIGURATION_ID points at a reviewed bpc_ configuration
+- **webhook_endpoint:** The live Stripe webhook endpoint for the production API exists and its signing secret is the webhook-secret field
+- **master_quiet:** Nothing else merges to master between the Plan run and the Apply run (both admit only the exact master tip)
+
+## John's steps (same three for each stage)
+
+1. Merge the flip PR the CTO sends (Merge, then Confirm) - 2 clicks
+1. Open Terraform Production Plan and press Run workflow, then the green Run workflow - 2 clicks
+1. Open Terraform Apply, press Run workflow, fill the run id and digest from the Plan run summary, press the green Run workflow - 2 clicks plus 2 copies
+
+## Stage A - integration on, billing still off
+
+- **PR change:** .env.production.backend:108 STRIPE_INTEGRATION_ENABLED false -> true and :110 STRIPE_BILLING_ITEM_ID empty -> the production item id
+- **Live users:** Existing practices keep access and stay on invoice; no card is asked for. Webhooks and seat counts start mirroring existing Stripe subscriptions, and practices that already pay by Stripe subscription get a working Manage billing link in place of the unavailable notice. Checkout stays off.
+- **Undo:** Merge a revert of the Stage A PR, then run Plan and Apply again.
+
+## Stage B - billing on
+
+- **When:** At least 24 hours 5 minutes after Stage A is live, and only once the drain preflight reports ready_for_acquisition true
+- **PR change:** .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true
+- **Live users:** Existing practices keep access and stay on invoice. Entitled existing practices see no Pay now button and the API refuses their Checkout. Invoice-lane and exempt practices are refused card Checkout. Lapsed practices may use Checkout to return.
+- **Undo:** Merge a revert of the Stage B PR (billing back to false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
 
 ## Prices ($60 MCD / $90 public)
 
@@ -25,9 +58,10 @@ Does **not** change:
 
 ## Settings and code names
 
-- `STRIPE_INTEGRATION_ENABLED` (`app/configuration/stripe.py`) — gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness. Before: `True`; after click: `True`.
-- `STRIPE_BILLING_ENABLED` (`app/configuration/stripe.py`) — acquisition kill switch; required for stripe_billing_configured() and new Checkout. **Changed by the one click.**
-- `PUBLIC_ONBOARDING_ENABLED` (`app/configuration/public_onboarding.py`) — public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured(). Before: `True`; after click: `True`. Composed readiness turns on with billing. The /public-onboarding/v1 router is registered only when PUBLIC_ONBOARDING_ENABLED and stripe_billing_configured() are both true.
+- `STRIPE_INTEGRATION_ENABLED` (`app/configuration/stripe.py`) — gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness. Production line: `.env.production.backend:108`. Production today: `False`. **Changed in Stage A.**
+- `STRIPE_BILLING_ENABLED` (`app/configuration/stripe.py`) — acquisition kill switch; required for stripe_billing_configured() and new Checkout. Production line: `.env.production.backend:109`. Production today: `False`. **Changed in Stage B.**
+- `STRIPE_BILLING_ITEM_ID` (`.env.production.backend`) — id of the production Stripe 1Password item; required when the integration is on. It is an item id, not a secret value. Production line: `.env.production.backend:110`. Production today: `empty`. **Changed in Stage A.**
+- `PUBLIC_ONBOARDING_ENABLED` (`app/configuration/public_onboarding.py`) — public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured(). Production today: `False`. Not set in .env.production.backend and not passed by infra, so it stays false in production after both stages. While it is false, create_practice never stamps checkout_required_at and the /public-onboarding/v1 router stays off.
 - `STRIPE_PRICE_ID` (`app/configuration/stripe.py`) — public $90 per clinician per month price id.
 - `STRIPE_MCD_PRICE_ID` (`app/configuration/stripe.py`) — MCD $60 per clinician per month price id.
 - `STRIPE_LEGACY_PRICE_IDS` (`app/configuration/stripe.py`) — accepted bound-subscription legacy price ids (today's $89 class).
@@ -35,60 +69,38 @@ Does **not** change:
 - `STRIPE_SECRET_KEY` (`app/configuration/stripe.py`) — Stripe API secret key setting name only; never printed.
 - `STRIPE_ACCOUNT_ID` (`app/configuration/stripe.py`) — expected Stripe account id for runtime and preflight verification.
 - `STRIPE_PORTAL_CONFIGURATION_ID` (`app/configuration/stripe.py`) — pinned customer portal configuration (bpc_...); required for acquisition readiness.
-- `STRIPE_LIVE_MODE` (`app/configuration/stripe.py`) — live vs test mode expectation for key and price checks.
+- `STRIPE_LIVE_MODE` (`app/configuration/stripe.py`) — live vs test mode expectation for key and price checks (already true in production).
 - `STRIPE_API_VERSION` (`app/configuration/stripe.py`) — must equal SUPPORTED_STRIPE_API_VERSION for runtime readiness.
 - `price_id_for_practice` (`app/services/stripe_billing.py`) — maps origin_channel mcd -> STRIPE_MCD_PRICE_ID; direct/catholic -> STRIPE_PRICE_ID.
-- `bill-by-invoice` (`app/cli/__init__.py (command) / app/services/invoice_billing.py (bill_by_invoice)`) — operator emailed-invoice lane; defaults to dry-run; --no-dry-run creates send_invoice subscription.
-- `checkout_required_at` — **missing** from code. requested cutover marker for practices that must take Checkout. Not present anywhere in the repository. There is no Practice field or setting of this name. Existing vs new Checkout duty is not stamped by a checkout_required_at timestamp today.
+- `bill-by-invoice` (`app/cli/__init__.py`) — operator emailed-invoice lane; defaults to dry-run; --no-dry-run creates send_invoice subscription.
+- `checkout_required_at` (`app/models/practice.py`, **pending #1079**) — create-time Checkout marker added by PR. Lands with PR #1079. Existing practices stay NULL forever (no backfill), so entitled existing practices are refused new Checkout (409) and see no Pay now button. Lapsed practices may still use Checkout to come back.
 
 ## Secrets (name only — never paste values)
 
 - `STRIPE_WEBHOOK_SECRET`
 - `STRIPE_SECRET_KEY`
 
-## Pre-checks (before the click)
+## Post-checks
 
-- **integration_on_billing_off:** STRIPE_INTEGRATION_ENABLED is true and STRIPE_BILLING_ENABLED is false
-- **prices_distinct:** STRIPE_PRICE_ID and STRIPE_MCD_PRICE_ID are distinct price_ values for $90 and $60
-- **legacy_inventory:** STRIPE_LEGACY_PRICE_IDS lists today's $89 class before any production repoint
-- **webhook_secret_named:** STRIPE_WEBHOOK_SECRET is set (whsec_...) — reference by setting name only
-- **portal_pinned:** STRIPE_PORTAL_CONFIGURATION_ID is a reviewed bpc_ configuration
-- **public_onboarding_flag:** PUBLIC_ONBOARDING_ENABLED is already true if the public lane should open with billing
-- **drain_preflight:** Run scripts/stripe_checkout_activation_preflight.py to dry-run/apply until ready_for_acquisition is true (see docs/stripe-billing-activation.md)
-- **invoice_lane_for_current:** Current practices that should stay on emailed invoice already have an open invoice lane (bill-by-invoice --no-dry-run) and/or an active comp/pilot/paid path; do not rely on a checkout_required_at stamp (missing)
-
-## The one click
-
-John alone sets `STRIPE_BILLING_ENABLED` from `false` to `true` in the environment vault/setting he controls. Agents do not flip this flag, edit env files, Terraform/OpenTofu variables, or live settings.
-
-## Post-checks (after the click)
-
-- **billing_flag_true:** STRIPE_BILLING_ENABLED is true
+- **billing_flag_true:** STRIPE_BILLING_ENABLED is true (Stage B)
 - **integration_still_true:** STRIPE_INTEGRATION_ENABLED remains true
 - **acquisition_ready:** stripe_billing_configured() is true in the running app
 - **existing_access:** Existing entitled practices still pass entitlement / doctor_access gates
+- **no_pay_now_for_existing:** Entitled existing practices (checkout_required_at NULL) see no Pay now button and Checkout returns 409
 - **invoice_refuses_card_checkout:** Open invoice-lane practices raise StripeManagedBilling on create_checkout_session
-- **new_public_needs_checkout:** New public_self_service practices still require Checkout for entitlement
-
-## How to undo
-
-Flip STRIPE_BILLING_ENABLED back to false first. Keep STRIPE_INTEGRATION_ENABLED true so webhooks, portal, and quantity reconciliation continue. Do not clear STRIPE_WEBHOOK_SECRET or STRIPE_SECRET_KEY as part of undo.
-
-1. Set STRIPE_BILLING_ENABLED=false
-1. Confirm stripe_billing_configured() is false and new Checkout creation refuses
-1. Confirm STRIPE_INTEGRATION_ENABLED stays true
-1. Re-run any operator invoice attention alerts; do not revoke existing access
 
 ## Gaps found in code (do not invent names)
 
-- **checkout_required_at_missing** (blocking_for_full_live_user_claim): checkout_required_at does not exist in code. The turn-on cannot stamp "practices created after tonight must Checkout" on a Practice row.
-- **entitled_trial_checkout_affordance** (blocking_for_full_live_user_claim): When billing is configured, PracticeJoinPanel.billingActionKind returns "checkout" for entitled practices that are not exempt, not pilot, and not already subscription-manageable. Those owners see an optional "Add payment now" control. That is a new step/affordance relative to billing-off. Backend create_checkout_session still refuses org/exempt/invoice-managed practices (StripeManagedBilling), but a plain managed trial without those protections can start Checkout after the flip.
-- **public_onboarding_composed** (informational): public_onboarding_configured() requires stripe_billing_configured(). The public onboarding capability router is therefore dark while billing is off even if PUBLIC_ONBOARDING_ENABLED is already true; the one click opens that composed surface.
+- **drain_preflight_needs_shell** (blocking_for_stage_b): Stage B needs scripts/stripe_checkout_activation_preflight.py to report ready_for_acquisition true. It runs in a shell with the live Stripe secret key; no workflow runs it. Someone with the key must run it, or a separate ticket must wrap it in a founder-dispatched workflow.
+- **apply_needs_two_copies** (informational): Terraform Apply requires the Plan run id and attestation digest as typed inputs. Both are shown on the Plan run summary; removing the copy needs a separate workflow ticket.
+- **public_onboarding_not_wired_in_prod** (informational): PUBLIC_ONBOARDING_ENABLED is absent from production config, so new practices are not stamped checkout_required_at and the public onboarding router stays off after Stage B. Opening the public lane is a separate ticket.
 
 ## Related
 
 - `docs/stripe-billing-activation.md`
 - `docs/stripe-billing-existing-user-trace.md`
 - `scripts/stripe_checkout_activation_preflight.py`
+- `.github/workflows/infra_production_plan_local.yml`
+- `.github/workflows/infra_apply_local.yml`
 
 <!-- Generated by scripts/render_billing_turn_on_card.py from docs/billing-turn-on/source.yaml. Do not hand-edit. -->

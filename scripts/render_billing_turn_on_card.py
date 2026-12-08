@@ -47,38 +47,75 @@ def checkout_marker_present(root: Path = ROOT, *, source: dict | None = None) ->
     return False
 
 
-def card_first_line(source: dict, *, marker_present: bool | None = None) -> str:
-    """BLOCKED while the checkout marker is absent; live-user line once it exists."""
+def _flat(value: object) -> str:
+    return " ".join(str(value).split())
+
+
+def card_first_line(source: dict) -> str:
+    """Always the existing-live-user line."""
+
+    return _flat(source["live_user_line"])
+
+
+def card_applies_line(source: dict, *, marker_present: bool | None = None) -> str:
+    """Pending-#1079 line while the marker is absent under app/; else present line."""
 
     present = (
         checkout_marker_present(source=source)
         if marker_present is None
         else marker_present
     )
-    key = "live_user_line" if present else "blocked_first_line"
-    return " ".join(str(source[key]).split())
+    key = "applies_present_line" if present else "applies_pending_line"
+    return _flat(source[key])
 
 
 def render_card(source: dict, *, marker_present: bool | None = None) -> str:
-    first_line = card_first_line(source, marker_present=marker_present)
+    present = (
+        checkout_marker_present(source=source)
+        if marker_present is None
+        else marker_present
+    )
+    mechanism = source["mechanism"]
     lines: list[str] = [
         f"# {source['meta']['title']}",
         "",
-        first_line,
+        card_first_line(source),
         "",
-        "## What John's one click changes",
+        card_applies_line(source, marker_present=present),
         "",
-        str(source["one_click"]["summary"]).strip(),
+        _flat(source["trial_comp_line"]),
+        "",
+        _flat(source["ship_order_line"]),
+        "",
+        "## How a production flag changes",
+        "",
+        _flat(mechanism["summary"]),
         "",
     ]
-    for change in source["one_click"]["changes"]:
-        lines.append(
-            f"- `{change['setting']}`: `{change['from']}` → `{change['to']}` — "
-            f"{str(change['effect']).strip()}"
-        )
-    lines.extend(["", "Does **not** change:", ""])
-    for item in source["one_click"]["does_not_change"]:
-        lines.append(f"- {item}")
+    for fact in mechanism["facts"]:
+        lines.append(f"- `{fact['file']}:{fact['line']}` — `{fact['text']}`")
+    lines.append(f"- Plan: `{mechanism['plan_workflow']}`")
+    lines.append(
+        f"- Apply: `{mechanism['apply_workflow']}` (inputs: "
+        + ", ".join(f"`{name}`" for name in mechanism["apply_inputs"])
+        + ")"
+    )
+
+    lines.extend(["", "## Preconditions", ""])
+    for item in source["preconditions"]:
+        lines.append(f"- **{item['id']}:** {_flat(item['check'])}")
+
+    lines.extend(["", "## John's steps (same three for each stage)", ""])
+    for step in source["john_steps_per_stage"]:
+        lines.append(f"1. {_flat(step)}")
+
+    for stage in source["stages"]:
+        lines.extend(["", f"## {stage['title']}", ""])
+        if stage.get("after"):
+            lines.append(f"- **When:** {_flat(stage['after'])}")
+        lines.append(f"- **PR change:** {_flat(stage['pr_change'])}")
+        lines.append(f"- **Live users:** {_flat(stage['live_users'])}")
+        lines.append(f"- **Undo:** {_flat(stage['undo'])}")
 
     lines.extend(["", "## Prices ($60 MCD / $90 public)", ""])
     for price in source["prices"]:
@@ -91,66 +128,38 @@ def render_card(source: dict, *, marker_present: bool | None = None) -> str:
 
     lines.extend(["", "## Settings and code names", ""])
     for setting in source["settings"]:
-        status = setting["status"]
+        role = _flat(setting["role"])
         code = setting.get("code") or "(missing from repository)"
-        role = str(setting["role"]).strip()
-        if status == "missing":
-            lines.append(
-                f"- `{setting['name']}` — **missing** from code. {role}. "
-                f"{str(setting.get('note', '')).strip()}"
-            )
+        status = setting["status"]
+        if status == "pending" and not present:
+            head = f"- `{setting['name']}` (`{code}`, **pending #1079**) — {role}."
         else:
-            extra = ""
-            if setting.get("changed_by_one_click"):
-                extra = " **Changed by the one click.**"
-            elif setting.get("before_turn_on") is not None:
-                extra = (
-                    f" Before: `{setting['before_turn_on']}`; "
-                    f"after click: `{setting['after_one_click']}`."
-                )
-            note = str(setting.get("note", "")).strip()
-            if note:
-                extra = f"{extra} {note}".rstrip()
-            lines.append(f"- `{setting['name']}` (`{code}`) — {role}.{extra}")
+            head = f"- `{setting['name']}` (`{code}`) — {role}."
+        extra = ""
+        if setting.get("prod_line"):
+            extra += f" Production line: `{setting['prod_line']}`."
+        if setting.get("before_turn_on") is not None:
+            extra += f" Production today: `{setting['before_turn_on']}`."
+        if setting.get("changed_in_stage"):
+            extra += f" **Changed in Stage {setting['changed_in_stage']}.**"
+        note = _flat(setting.get("note", ""))
+        if note:
+            extra += f" {note}"
+        lines.append(f"{head}{extra}")
 
     lines.extend(["", "## Secrets (name only — never paste values)", ""])
     for name in source["secrets_by_name_only"]:
         lines.append(f"- `{name}`")
 
-    lines.extend(["", "## Pre-checks (before the click)", ""])
-    for check in source["pre_checks"]:
-        lines.append(f"- **{check['id']}:** {str(check['check']).strip()}")
-
-    lines.extend(["", "## The one click", ""])
-    lines.append(
-        "John alone sets `STRIPE_BILLING_ENABLED` from `false` to `true` in the "
-        "environment vault/setting he controls. Agents do not flip this flag, "
-        "edit env files, Terraform/OpenTofu variables, or live settings."
-    )
-
-    lines.extend(["", "## Post-checks (after the click)", ""])
+    lines.extend(["", "## Post-checks", ""])
     for check in source["post_checks"]:
-        lines.append(f"- **{check['id']}:** {str(check['check']).strip()}")
-
-    lines.extend(["", "## How to undo", ""])
-    lines.append(str(source["undo"]["summary"]).strip())
-    lines.append("")
-    for step in source["undo"]["steps"]:
-        lines.append(f"1. {step}")
+        lines.append(f"- **{check['id']}:** {_flat(check['check'])}")
 
     lines.extend(["", "## Gaps found in code (do not invent names)", ""])
     for gap in source["gaps"]:
-        lines.append(
-            f"- **{gap['id']}** ({gap['severity']}): {str(gap['detail']).strip()}"
-        )
+        lines.append(f"- **{gap['id']}** ({gap['severity']}): {_flat(gap['detail'])}")
 
-    lines.extend(
-        [
-            "",
-            "## Related",
-            "",
-        ]
-    )
+    lines.extend(["", "## Related", ""])
     for path in source["meta"]["related_docs"]:
         lines.append(f"- `{path}`")
     lines.append("")
