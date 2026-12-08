@@ -42,6 +42,7 @@ function practice(overrides: Partial<PracticeStatus> = {}): PracticeStatus {
     billing_checkout_resumable: false,
     billing_subscription_manageable: false,
     billing_checkout_available_at: null,
+    checkout_required: false,
     entitled: true,
     subscription_status: null,
     seat_summary: null,
