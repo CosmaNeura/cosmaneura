@@ -1,8 +1,9 @@
 """Fail-closed Stage B Stripe checkout-drain gate for the production Plan.
 
-When reviewed production config turns Stripe acquisition on
-(``STRIPE_BILLING_ENABLED=true``), Plan must prove the checkout-session drain
-is complete before Apply can proceed. This module only runs
+Stage B is decided only from the OpenTofu plan JSON: the API app's
+``STRIPE_BILLING_ENABLED`` moves from not-true (absent or false) in before to
+true in after. Later plans that keep billing true skip this gate so routine
+Plans and hotfixes are not blocked. This module only runs
 ``scripts/stripe_checkout_activation_preflight.py`` in dry-run; it never
 passes ``--apply``, never expires sessions, and never prints secret values.
 """
@@ -77,7 +78,12 @@ class StageBPreflight:
 
     @staticmethod
     def parse_config_exports(config_text: str) -> dict[str, str]:
-        """Parse non-secret Stage B flags from the reviewed env file text."""
+        """Parse non-secret flags from reviewed env file text (agreement + drain).
+
+        Stage B itself is decided from plan JSON, not from this parse. A weird
+        .env shape that hides ``STRIPE_BILLING_ENABLED`` must disagree with a
+        plan after=true and fail closed rather than silently skip.
+        """
         found: dict[str, str] = {}
         for match in EXPORT_FLAG_RE.finditer(config_text):
             raw = match.group(2).strip()
@@ -118,51 +124,88 @@ class StageBPreflight:
         return None
 
     @staticmethod
-    def api_billing_before_after(
-        plan: Mapping[str, Any],
-    ) -> tuple[str | None, str | None]:
-        """Return API container STRIPE_BILLING_ENABLED before/after from plan JSON."""
-        before: str | None = None
-        after: str | None = None
-        for resource in plan.get("resource_changes") or []:
+    def find_api_app_change(plan: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """Return the API app change block, or None when that resource is absent."""
+        if not isinstance(plan, Mapping):
+            raise StageBPreflightError("OpenTofu plan JSON has an invalid shape")
+        resources = plan.get("resource_changes")
+        if resources is None:
+            return None
+        if not isinstance(resources, list):
+            raise StageBPreflightError(
+                "OpenTofu plan JSON has a malformed resource_changes value"
+            )
+        for resource in resources:
             if not isinstance(resource, dict):
                 continue
             if resource.get("address") != API_APP_ADDRESS:
                 continue
             change = resource.get("change")
             if not isinstance(change, dict):
-                continue
-            before = StageBPreflight._env_value_from_container_state(
-                change.get("before"), BILLING_ENV_NAME
+                raise StageBPreflightError(
+                    f"{API_APP_ADDRESS} is present but its change block is unreadable"
+                )
+            return change
+        return None
+
+    @staticmethod
+    def require_api_app_change(plan: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Return the API app change, or fail closed when the resource is missing."""
+        change = StageBPreflight.find_api_app_change(plan)
+        if change is None:
+            raise StageBPreflightError(
+                f"OpenTofu plan is missing resource {API_APP_ADDRESS}"
             )
-            after = StageBPreflight._env_value_from_container_state(
-                change.get("after"), BILLING_ENV_NAME
+        return change
+
+    @staticmethod
+    def api_billing_before_after(
+        plan: Mapping[str, Any],
+    ) -> tuple[str | None, str | None]:
+        """Return API container STRIPE_BILLING_ENABLED before/after from plan JSON.
+
+        Requires the API app resource. Before may be absent (not-true). After must
+        carry the billing attribute.
+        """
+        change = StageBPreflight.require_api_app_change(plan)
+        before_state = change.get("before")
+        after_state = change.get("after")
+        before = StageBPreflight._env_value_from_container_state(
+            before_state, BILLING_ENV_NAME
+        )
+        if after_state is None:
+            raise StageBPreflightError(
+                f"{API_APP_ADDRESS} change is missing an after state"
             )
-            break
+        after = StageBPreflight._env_value_from_container_state(
+            after_state, BILLING_ENV_NAME
+        )
+        if after is None:
+            raise StageBPreflightError(
+                f"{API_APP_ADDRESS} after state is missing {BILLING_ENV_NAME}"
+            )
         return before, after
 
     @staticmethod
-    def is_stage_b(
-        *,
-        config_billing_enabled: bool,
-        billing_before: str | None,
-        billing_after: str | None,
-    ) -> bool:
-        """True when reviewed config enables billing and Plan would leave it on.
+    def is_stage_b(*, billing_before: str | None, billing_after: str | None) -> bool:
+        """True only for a not-true → true flip on the API app billing setting."""
+        return (
+            not StageBPreflight.is_truthy(billing_before)
+        ) and StageBPreflight.is_truthy(billing_after)
 
-        Primary case: config true and API env flips false→true.
-        Later plans: config true and billing remains/is true (including when the
-        API app is absent from resource_changes because nothing about it drifts).
-        """
-        if not config_billing_enabled:
-            return False
-        if billing_after is not None:
-            return StageBPreflight.is_truthy(billing_after)
-        if billing_before is not None:
-            return StageBPreflight.is_truthy(billing_before)
-        # Config says acquisition is on and the plan does not show the API app
-        # flipping off — treat as a later Stage B plan.
-        return True
+    @staticmethod
+    def require_env_matches_plan_after(
+        *, config_billing_raw: str | None, billing_after: str
+    ) -> None:
+        """Fail closed when reviewed .env billing disagrees with plan after."""
+        config_on = StageBPreflight.is_truthy(config_billing_raw)
+        plan_on = StageBPreflight.is_truthy(billing_after)
+        if config_on != plan_on:
+            raise StageBPreflightError(
+                f"{BILLING_ENV_NAME} in .env.production.backend "
+                f"({'true' if config_on else 'false'}) disagrees with plan after "
+                f"({'true' if plan_on else 'false'})"
+            )
 
     @staticmethod
     def parse_drain_started_at(value: str) -> datetime:
@@ -290,26 +333,36 @@ class StageBPreflight:
         runner: Any = None,
         live_mode: bool = True,
     ) -> int:
-        """Return 0 when skipped or ready; raise/print ::error:: and return 2 on refuse."""
-        flags = StageBPreflight.parse_config_exports(config_text)
-        config_billing = StageBPreflight.is_truthy(flags.get(BILLING_ENV_NAME))
-        before, after = StageBPreflight.api_billing_before_after(plan)
-        if not StageBPreflight.is_stage_b(
-            config_billing_enabled=config_billing,
-            billing_before=before,
-            billing_after=after,
-        ):
+        """Return 0 when skipped or ready; print ::error:: and return 2 on refuse."""
+        try:
+            before, after = StageBPreflight.api_billing_before_after(plan)
+            flags = StageBPreflight.parse_config_exports(config_text)
+            StageBPreflight.require_env_matches_plan_after(
+                config_billing_raw=flags.get(BILLING_ENV_NAME),
+                billing_after=after,
+            )
+        except StageBPreflightError as exc:
+            print(
+                f"::error::{StageBPreflight.mask_secrets(str(exc), preflight_env)}",
+                file=sys.stderr,
+            )
+            return 2
+
+        if not StageBPreflight.is_stage_b(billing_before=before, billing_after=after):
             print(
                 "Stage B Stripe checkout drain preflight skipped: "
-                f"{BILLING_ENV_NAME} is not enabling acquisition on this Plan."
+                f"{BILLING_ENV_NAME} is not flipping from not-true to true "
+                f"(before={before!s}, after={after!s})."
             )
             return 0
 
         print(
-            "Stage B detected: reviewed config enables Stripe acquisition; "
+            "Stage B detected: plan flips API "
+            f"{BILLING_ENV_NAME} from not-true to true; "
             "running checkout drain preflight in dry-run only."
         )
         try:
+            flags = StageBPreflight.parse_config_exports(config_text)
             drain_raw = flags.get(DRAIN_ENV_NAME, "")
             drain_started = StageBPreflight.parse_drain_started_at(drain_raw)
             StageBPreflight.require_drain_elapsed(
@@ -424,20 +477,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    flags = StageBPreflight.parse_config_exports(config_text)
-    before, after = StageBPreflight.api_billing_before_after(plan)
-    stage_b = StageBPreflight.is_stage_b(
-        config_billing_enabled=StageBPreflight.is_truthy(flags.get(BILLING_ENV_NAME)),
-        billing_before=before,
-        billing_after=after,
-    )
+    # Resolve Stripe coordinates only when this plan is a Stage B flip.
     preflight_env: Mapping[str, str] | None = None
-    if stage_b:
-        try:
+    try:
+        before, after = StageBPreflight.api_billing_before_after(plan)
+        if StageBPreflight.is_stage_b(billing_before=before, billing_after=after):
             preflight_env = _resolve_preflight_env(repo_root)
-        except StageBPreflightError as exc:
-            print(f"::error::{StageBPreflight.mask_secrets(str(exc))}", file=sys.stderr)
-            return 2
+    except StageBPreflightError:
+        # evaluate() repeats the check and emits the ::error::.
+        preflight_env = None
 
     return StageBPreflight.evaluate(
         plan=plan,
