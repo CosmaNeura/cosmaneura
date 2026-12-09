@@ -18,6 +18,20 @@ from sqlmodel import Field, Relationship
 from ..appointment import Appointment
 from ..doctor import Doctor
 
+MAX_INTAKE_ANSWER_CHARS = 4_000
+"longest patient answer to a single intake question that is stored or summarized"
+
+
+class IntakeAnswerTooLong(ValueError):
+    pass
+
+
+def ensure_intake_answer_bounded(answer: str | None) -> None:
+    # The intake link is an unauthenticated bearer, so the answer is attacker
+    # sized until checked. It is persisted and later sent to the clinical model.
+    if answer is not None and len(answer) > MAX_INTAKE_ANSWER_CHARS:
+        raise IntakeAnswerTooLong("The intake answer is too long")
+
 
 class ExternalIntakeData(PydanticBaseModel):
     reason_for_visit: str
@@ -99,6 +113,10 @@ class Intake(
         Is AI still determining what questions to ask?
         """
         return len(self.intake_questions) == 0
+
+    def ensure_answers_bounded(self) -> None:
+        for question in self.intake_questions:
+            ensure_intake_answer_bounded(question.answer)
 
     def is_complete(self) -> bool:
         """

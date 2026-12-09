@@ -20,7 +20,7 @@ from app.services.terminology import terminology_terms
 from activemodel.types import TypeIDType
 from app.models.appointment import Appointment
 from app.models.doctor import Doctor
-from app.models.intake.intake import Intake
+from app.models.intake.intake import Intake, IntakeAnswerTooLong
 from app.models.patient import Patient
 
 
@@ -85,6 +85,15 @@ def perform(intake_id: str | TypeID | TypeIDType):
         )
         raise ValueError("intake questions not answered")
 
+    try:
+        intake.ensure_answers_bounded()
+    except IntakeAnswerTooLong:
+        log.error(
+            "summarize_intake: intake answer exceeds limit",
+            intake_ref=intake_ref,
+        )
+        raise
+
     summary = generate_intake_summary(intake)
     assert summary
 
@@ -103,6 +112,7 @@ def queue(*args, **kwargs):
 
 
 def generate_prompt(intake: Intake) -> str:
+    intake.ensure_answers_bounded()
     doctor = Doctor.one(id=intake.doctor_id)
     t = terminology_terms(doctor)
     appointment = Appointment.one(id=intake.appointment_id)
