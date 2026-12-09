@@ -192,6 +192,7 @@ override_data {
       ZOOM_SECRET_TOKEN              = "not-a-secret"
       ZOOM_SUCCESS_REDIRECT          = "https://example.invalid/settings"
       ZOOM_WATCHDOG_ENABLED          = "false"
+      ZOOM_PROD_EXTRA_EMAIL_DIGESTS  = ""
     }
   }
 }
@@ -741,6 +742,7 @@ run "core_cab_api_only_configured_projection" {
         ZOOM_SECRET_TOKEN              = "not-a-secret"
         ZOOM_SUCCESS_REDIRECT          = "https://example.invalid/settings"
         ZOOM_WATCHDOG_ENABLED          = "false"
+        ZOOM_PROD_EXTRA_EMAIL_DIGESTS  = ""
       }
     }
   }
@@ -1269,6 +1271,7 @@ run "production_live_settings_pin_projects_full_env" {
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_HANDOFF_ENABLED"]) == data.external.secrets.result.SCRIBE_HANDOFF_ENABLED,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "DURABLE_WEBHOOK_INBOX_ENABLED"]) == data.external.secrets.result.DURABLE_WEBHOOK_INBOX_ENABLED,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "ZOOM_WATCHDOG_ENABLED"]) == data.external.secrets.result.ZOOM_WATCHDOG_ENABLED,
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "ZOOM_PROD_EXTRA_EMAIL_DIGESTS"]) == data.external.secrets.result.ZOOM_PROD_EXTRA_EMAIL_DIGESTS,
     ])
     error_message = "pinned app values and dark add-only flags must match live pin / non-secret locals"
   }

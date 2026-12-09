@@ -59,6 +59,16 @@ These are the 8 entries of `PROD_BETA_EMAIL_DIGESTS` in
 or remove one account, hash its address with
 `python app/services/email_allowlist.py <address>` and edit the list.
 
+### Current state (CTO-24)
+
+`.env.production.backend` sets `ZOOM_PROD_EXTRA_EMAIL_DIGESTS` to 6 of the 8
+digests above: positions 2, 3, 5, 6, 7 and 8 of the restore value, in that
+order. Positions 1 and 4 are held until the CTO decides on them; to add one
+later, append its digest from the restore value above. The restore value itself
+stays the full list of 8. `tests/infrastructure/test_zoom_prod_extra_digests_deployment.py`
+pins this. Production changes only after the merge and a reviewed Terraform
+Production Plan then Apply.
+
 ### Where John sets it
 
 Core production config reaches the app through `.env.production.backend`
