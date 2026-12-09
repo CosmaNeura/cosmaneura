@@ -18,12 +18,18 @@ import app.jobs.stripe_events
 import app.services.stripe_billing as stripe_billing
 from app import log
 from app.configuration import stripe as stripe_config
+from app.configuration.redis import get_redis
 from app.configuration.webhooks import (
     DURABLE_WEBHOOK_INBOX_ENABLED,
     RECALL_WEBHOOK_SECRET,
 )
 from app.configuration.zoom import ZOOM_SECRET_TOKEN
 from app.services import external_webhook_inbox
+from app.services import zoom as zoom_service
+from app.services.zoom import zoom_revoked_redis_key
+
+from app.models.doctor import Doctor
+from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
 
 webhook_api_app = APIRouter(prefix="/external/v1/webhooks", tags=["webhooks"])
 
@@ -246,22 +252,9 @@ async def zoom_webhook(request: Request) -> WebhookAck | JSONResponse:
     if payload is None:
         return JSONResponse({"status": "invalid payload"}, status_code=400)
 
-    if payload.get("event") == "endpoint.url_validation":
-        payload_value = payload.get("payload")
-        plain_token = (
-            payload_value.get("plainToken") if isinstance(payload_value, dict) else None
-        )
-        if not isinstance(plain_token, str):
-            return JSONResponse({"status": "invalid payload"}, status_code=400)
-        encrypted_token = hmac.new(
-            ZOOM_SECRET_TOKEN.encode("utf-8"),
-            plain_token.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        log.info("zoom url validation challenge received")
-        return JSONResponse(
-            {"plainToken": plain_token, "encryptedToken": encrypted_token}
-        )
+    validation = _zoom_url_validation_response(payload)
+    if validation is not None:
+        return validation
 
     event_type = _event_type(payload)
     if event_type is None:
@@ -279,6 +272,107 @@ async def zoom_webhook(request: Request) -> WebhookAck | JSONResponse:
         event_type=event_type,
         payload=payload,
     )
+
+
+def _zoom_url_validation_response(payload: dict[str, Any]) -> JSONResponse | None:
+    """Answer Zoom's CRC challenge when present; otherwise return None."""
+    if payload.get("event") != "endpoint.url_validation":
+        return None
+    payload_value = payload.get("payload")
+    plain_token = (
+        payload_value.get("plainToken") if isinstance(payload_value, dict) else None
+    )
+    if not isinstance(plain_token, str):
+        return JSONResponse({"status": "invalid payload"}, status_code=400)
+    encrypted_token = hmac.new(
+        ZOOM_SECRET_TOKEN.encode("utf-8"),
+        plain_token.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    log.info("zoom url validation challenge received")
+    return JSONResponse({"plainToken": plain_token, "encryptedToken": encrypted_token})
+
+
+def _delete_zoom_connection_for_provider_user(provider_user_id: str) -> None:
+    """Delete the Zoom connection for ``provider_user_id`` via ``revoke_token``.
+
+    Missing rows are a no-op so marketplace redeliveries stay idempotent.
+    """
+    integration = DoctorVideoIntegration.where(
+        (DoctorVideoIntegration.provider == VideoProvider.zoom)
+        & (DoctorVideoIntegration.provider_user_id == provider_user_id)
+    ).first()
+    if integration is None:
+        log.info(
+            "zoom deauthorize: no connection to delete",
+            doctor_ref=external_webhook_inbox.provider_log_ref(provider_user_id),
+        )
+        return
+
+    doctor = Doctor.get(id=integration.doctor_id)
+    if doctor is None:
+        log.info(
+            "zoom deauthorize: connection orphaned; deleting row",
+            doctor_ref=external_webhook_inbox.provider_log_ref(provider_user_id),
+        )
+        integration.delete()
+        return
+
+    zoom_service.revoke_token(doctor)
+    # Match intentional disconnect: do not leave an unexpected-revoke toast.
+    get_redis().delete(zoom_revoked_redis_key(str(doctor.id)))
+    log.info(
+        "zoom deauthorize: connection deleted",
+        doctor_ref=external_webhook_inbox.provider_log_ref(str(doctor.id)),
+    )
+
+
+@webhook_api_app.post("/zoom/deauthorize", response_model=None)
+async def zoom_deauthorize_webhook(request: Request) -> WebhookAck | JSONResponse:
+    """Receive Zoom's signed ``app_deauthorized`` marketplace notification.
+
+    Verifies ``x-zm-signature`` with the existing ``ZOOM_SECRET_TOKEN``, then
+    deletes the matching Zoom connection through ``revoke_token``. Unknown
+    Zoom users are a 200 no-op. John configures the marketplace Deauthorization
+    Notification Endpoint URL separately.
+    """
+    if not ZOOM_SECRET_TOKEN:
+        log.error("zoom deauthorize webhook unavailable: signing secret not configured")
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    try:
+        raw_body = await _read_bounded_body(request)
+    except WebhookBodyTooLarge:
+        return JSONResponse({"status": "payload too large"}, status_code=413)
+    except InvalidContentLength:
+        return JSONResponse({"status": "invalid request"}, status_code=400)
+
+    timestamp = request.headers.get("x-zm-request-timestamp")
+    signature = request.headers.get("x-zm-signature")
+    if not _verify_zoom_signature(
+        raw_body=raw_body, timestamp=timestamp, signature=signature
+    ):
+        log.warning("zoom deauthorize webhook signature verification failed")
+        return JSONResponse({"status": "invalid signature"}, status_code=401)
+
+    payload = _decode_json_object(raw_body)
+    if payload is None:
+        return JSONResponse({"status": "invalid payload"}, status_code=400)
+
+    validation = _zoom_url_validation_response(payload)
+    if validation is not None:
+        return validation
+
+    if payload.get("event") != "app_deauthorized":
+        log.warning("unsupported zoom deauthorize webhook event type")
+        return JSONResponse({"status": "unsupported event"}, status_code=400)
+
+    payload_value = payload.get("payload")
+    user_id = payload_value.get("user_id") if isinstance(payload_value, dict) else None
+    if not isinstance(user_id, str) or not user_id:
+        return JSONResponse({"status": "invalid payload"}, status_code=400)
+
+    await run_in_threadpool(_delete_zoom_connection_for_provider_user, user_id)
+    return WebhookAck(status="ok")
 
 
 @webhook_api_app.post("/stripe")
