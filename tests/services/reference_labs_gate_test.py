@@ -1,3 +1,5 @@
+import runpy
+
 import app.services.reference_labs_gate as labs
 import app.services.reference_toolkit_gate as toolkit
 
@@ -52,3 +54,8 @@ def test_labs_own_switch_off_keeps_staging_cohort_closed(monkeypatch):
     monkeypatch.setattr(labs, "is_staging", lambda: True)
     monkeypatch.setattr(labs, "is_production", lambda: False)
     assert not labs.reference_labs_enabled_for("john@cosmaneura.com")
+
+
+def test_labs_default_off_with_release_switch_unset(monkeypatch):
+    monkeypatch.delenv("REFERENCE_LABS_ENABLED", raising=False)
+    assert runpy.run_path(labs.__file__)["REFERENCE_LABS_ENABLED"] is False

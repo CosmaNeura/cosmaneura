@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 
 from app.configuration.redis import get_redis
 from app.server import api_app
@@ -16,8 +17,10 @@ from app.services.zoom import (
     zoom_revoked_redis_key,
 )
 
+from activemodel import get_session
 from app.models.doctor import Doctor
 from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
+from sqlalchemy import text
 
 from tests.routes.utils import get_clerk_dev_user
 
@@ -178,6 +181,11 @@ def test_settings_intentional_disconnect_deletes_row_no_banner(
         )
         response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
 
+    mock_client.return_value.__enter__.return_value.post.assert_called_once_with(
+        zoom_service.ZOOM_OAUTH_REVOKE_URL,
+        headers={"Authorization": zoom_service._basic_auth_header()},
+        data={"token": "refresh_token"},
+    )
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert (
         DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
@@ -208,7 +216,9 @@ def test_settings_disconnect_after_unplanned_drop_deletes_inactive_row(
         is not None
     )
 
-    response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
+    with patch("app.services.zoom.httpx.Client") as client:
+        response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
+        client.assert_not_called()
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert (
         DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
@@ -218,6 +228,7 @@ def test_settings_disconnect_after_unplanned_drop_deletes_inactive_row(
     data = resp.json()
     assert data["zoom_connected"] is False
     assert data["zoom_had_connection"] is False
+    assert data["zoom_revoked"] is False
 
 
 def test_settings_disconnect_with_no_row_succeeds(
@@ -240,3 +251,65 @@ def test_settings_always_includes_zoom_had_connection_field(
     _authed_doctor()
     resp = authenticated_client.get(api_app.url_path_for("settings_data"))
     assert "zoom_had_connection" in resp.json()
+
+
+@pytest.mark.parametrize("provider_result", [httpx.ReadTimeout("timeout"), 400])
+def test_disconnect_completes_when_zoom_revoke_fails(
+    authenticated_client, provider_result
+):
+    doctor = _authed_doctor()
+    _make_integration(doctor)
+    with patch("app.services.zoom.httpx.Client") as client:
+        post = client.return_value.__enter__.return_value.post
+        if isinstance(provider_result, Exception):
+            post.side_effect = provider_result
+        else:
+            post.return_value = httpx.Response(provider_result)
+        response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
+        post.assert_called_once()
+    assert response.status_code == 204
+    assert zoom_service.get_zoom_integration_row(doctor) is None
+
+
+def test_disconnect_with_unreadable_token_and_unavailable_toast_cache(
+    authenticated_client,
+):
+    doctor = _authed_doctor()
+    integration = _make_integration(doctor)
+    with get_session() as session:
+        session.execute(
+            text(
+                "UPDATE doctor_video_integration SET refresh_token = 'unreadable' WHERE id = :id"
+            ),
+            {"id": integration.id.uuid},
+        )
+        session.commit()
+    with (
+        patch("app.services.zoom.httpx.Client") as client,
+        patch("app.routes.internal.get_redis") as cache,
+    ):
+        cache.return_value.delete.side_effect = RedisError()
+        response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
+        client.assert_not_called()
+    assert response.status_code == 204
+    assert zoom_service.get_zoom_integration_row(doctor) is None
+
+
+def test_incomplete_credentials_do_not_imply_an_unexpected_drop(authenticated_client):
+    doctor = _authed_doctor()
+    integration = _make_integration(doctor)
+    integration.refresh_token = ""
+    integration.save()
+
+    settings = authenticated_client.get(api_app.url_path_for("settings_data")).json()
+    assert settings["zoom_connected"] is False
+    assert settings["zoom_had_connection"] is False
+    with patch("app.services.zoom.httpx.Client") as client:
+        assert (
+            authenticated_client.delete(
+                api_app.url_path_for("zoom_disconnect")
+            ).status_code
+            == 204
+        )
+        client.assert_not_called()
+    assert zoom_service.get_zoom_integration_row(doctor) is None

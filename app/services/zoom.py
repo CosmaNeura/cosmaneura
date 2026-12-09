@@ -13,9 +13,13 @@ from app.configuration.zoom import (
     ZOOM_OAUTH_TOKEN_URL,
 )
 from app.services.external_webhook_inbox import provider_log_ref
+from app.utils.encryption import DecryptionError, decrypt_value
 
+from activemodel import get_session
 from app.models.doctor import Doctor
 from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
+from sqlalchemy import String, delete, type_coerce
+from sqlmodel import col
 
 ZOOM_API_BASE = "https://api.zoom.us/v2"
 ZOOM_OAUTH_REVOKE_URL = "https://zoom.us/oauth/revoke"
@@ -71,11 +75,6 @@ def get_zoom_integration(doctor: Doctor) -> DoctorVideoIntegration | None:
     if integration is None or not zoom_integration_is_active(integration):
         return None
     return integration
-
-
-def delete_zoom_integration(integration: DoctorVideoIntegration) -> None:
-    """Hard-delete the integration row."""
-    integration.delete()
 
 
 def mark_zoom_integration_unplanned_drop(
@@ -245,41 +244,64 @@ def revoke_token(doctor: Doctor) -> None:
     """Revoke the doctor's Zoom OAuth token (when present) and delete any row.
 
     Idempotent: missing or already-inactive rows succeed without error. Active
-    rows attempt Zoom revoke then delete; inactive rows are deleted only.
+    rows also attempt remote revocation after local deletion.
     Errors from Zoom are logged but do not raise — the token may already be
     invalid.
     """
-    integration = get_zoom_integration_row(doctor)
-    if integration is None:
+    if doctor.deleted_at is not None:
         return
 
-    if zoom_integration_is_active(integration):
+    # Claim the row once, including one with unreadable credentials. A retry
+    # or a slow provider response cannot delete a subsequent reconnection.
+    with get_session() as session:
+        ciphertext = session.execute(
+            delete(DoctorVideoIntegration)
+            .where(
+                col(DoctorVideoIntegration.doctor_id) == doctor.id,
+                col(DoctorVideoIntegration.provider) == VideoProvider.zoom,
+            )
+            .returning(type_coerce(col(DoctorVideoIntegration.refresh_token), String))
+        ).scalar_one_or_none()
+        session.commit()
+
+    if ciphertext is None:
+        return
+    try:
+        refresh_token = decrypt_value(ciphertext)
+        if not refresh_token:
+            return
         with httpx.Client(timeout=_HTTPX_TIMEOUT) as client:
             response = client.post(
                 ZOOM_OAUTH_REVOKE_URL,
                 headers={"Authorization": _basic_auth_header()},
-                data={"token": integration.refresh_token},
+                data={"token": refresh_token},
             )
+    except (httpx.RequestError, DecryptionError):
+        log.warning(
+            "zoom revoke could not be completed after local disconnect",
+            doctor_ref=provider_log_ref(str(doctor.id)),
+            operation="revoke_token",
+            status="failed",
+        )
+        return
 
-        if not response.is_success:
-            log.warning(
-                "zoom token revoke returned error",
-                doctor_ref=provider_log_ref(str(doctor.id)),
-                operation="revoke_token",
-                status="failed",
-                provider_status=response.status_code,
-                error_type="provider_http_error",
-            )
-        else:
-            log.info(
-                "zoom token revoked",
-                doctor_ref=provider_log_ref(str(doctor.id)),
-                operation="revoke_token",
-                status="succeeded",
-                provider_status=response.status_code,
-            )
-
-    delete_zoom_integration(integration)
+    if not response.is_success:
+        log.warning(
+            "zoom token revoke returned error",
+            doctor_ref=provider_log_ref(str(doctor.id)),
+            operation="revoke_token",
+            status="failed",
+            provider_status=response.status_code,
+            error_type="provider_http_error",
+        )
+    else:
+        log.info(
+            "zoom token revoked",
+            doctor_ref=provider_log_ref(str(doctor.id)),
+            operation="revoke_token",
+            status="succeeded",
+            provider_status=response.status_code,
+        )
 
 
 def get_obf_token(doctor: Doctor, meeting_id: str) -> str:

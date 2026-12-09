@@ -1210,7 +1210,8 @@ def settings_data(request: Request) -> SettingsData:
     # Kept inactive row only (non-invalid_grant refresh failure).
     zoom_had_connection = (
         zoom_integration_row is not None
-        and not zoom_integration_is_active(zoom_integration_row)
+        and not zoom_connected
+        and not zoom_integration_row.access_token
     )
     zoom_revoked = bool(get_redis().get(zoom_revoked_redis_key(str(doctor.id))))
 
@@ -1369,7 +1370,10 @@ def zoom_disconnect(request: Request) -> None:
     zoom_service.revoke_token(doctor)
     # An intentional disconnect should not surface as an unexpected revoke
     # toast next time the doctor opens the app.
-    get_redis().delete(zoom_revoked_redis_key(str(doctor.id)))
+    try:
+        get_redis().delete(zoom_revoked_redis_key(str(doctor.id)))
+    except RedisError:
+        log.warning("could not clear Zoom disconnect notification")
 
 
 @internal_api_app.post(
