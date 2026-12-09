@@ -2805,7 +2805,7 @@ def test_prod_everyone_on_dispatches_bot_for_non_allowlisted_doctor(
     """With everyone-on (default), any production doctor gets a bot."""
     from app.services import zoom_webhooks
 
-    _doctor_with_zoom_email("random.doctor@clinic.com")
+    _doctor_with_zoom_email("random.doctor@example.com")
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True, raising=False)
     monkeypatch.setattr(zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", True)
 
@@ -2824,7 +2824,7 @@ def test_prod_off_switch_blocks_non_allowlisted_doctor(
     """Off switch restores today's allowlist: non-list emails never get a bot."""
     from app.services import zoom_webhooks
 
-    doctor = _doctor_with_zoom_email("random.doctor@clinic.com")
+    doctor = _doctor_with_zoom_email("random.doctor@example.com")
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True, raising=False)
     monkeypatch.setattr(zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", False)
 
