@@ -438,7 +438,7 @@ def test_zoom_oauth_state_concurrent_consume_succeeds_exactly_once():
 
 
 def test_zoom_disconnect_revokes_and_deletes(authenticated_client: TestClient):
-    """DELETE /zoom-connect calls revoke_token, deleting the integration."""
+    """DELETE /zoom-connect calls revoke_token, which deletes the integration."""
     doctor = _get_or_create_doctor()
     _make_integration(doctor)
 
@@ -449,14 +449,14 @@ def test_zoom_disconnect_revokes_and_deletes(authenticated_client: TestClient):
     mock_revoke.assert_called_once()
 
 
-def test_zoom_disconnect_not_connected_raises(authenticated_client: TestClient):
-    """DELETE /zoom-connect raises AssertionError when no integration exists."""
-    _get_or_create_doctor()
+def test_zoom_disconnect_not_connected_succeeds(authenticated_client: TestClient):
+    """DELETE /zoom-connect succeeds when no integration row exists."""
+    doctor = _get_or_create_doctor()
+    existing = DoctorVideoIntegration.get(
+        doctor_id=doctor.id, provider=VideoProvider.zoom
+    )
+    if existing is not None:
+        existing.delete()
 
-    with (
-        patch(
-            "app.routes.internal.zoom_service.revoke_token", side_effect=AssertionError
-        ),
-        pytest.raises(AssertionError),
-    ):
-        authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
+    response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
+    assert response.status_code == status.HTTP_204_NO_CONTENT

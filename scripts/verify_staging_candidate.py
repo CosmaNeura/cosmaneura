@@ -37,7 +37,7 @@ CANDIDATE_ONLY_PREFIXES = (
 )
 AUDITED_DEPENDENCIES_PATH = "scripts/canonical_staging_control_dependencies.json"
 AUDITED_DEPENDENCIES_SHA256 = (
-    "9b46e23af6c6ac229940410a55055587d2514be795d41d45c16a2aceccc63d27"
+    "2b8a7d2edf7e1f2a1602142583f84e122541b09afd176f8eed77cad3e33c4580"
 )
 REQUIRED_CONTROL_PATHS = frozenset(
     {

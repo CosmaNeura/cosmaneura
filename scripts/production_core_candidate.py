@@ -207,7 +207,17 @@ def source_context(*, allow_release_verified_candidate: bool = False) -> dict[st
 def public_configuration(
     value: Any, source_sha: str | None = None, admission_path: Path | None = None
 ) -> dict[str, str]:
-    config = object_fields(value, set(PUBLIC_KEYS))
+    require(isinstance(value, dict))
+    keys: set[str] = set(PUBLIC_KEYS)
+    if frontend_admission.ROLLOUT_KEYS.intersection(value):
+        keys.update(frontend_admission.ROLLOUT_KEYS)
+    config = object_fields(value, keys)
+    require(
+        all(
+            config[k] in ("true", "false")
+            for k in frontend_admission.ROLLOUT_KEYS.intersection(config)
+        )
+    )
     require(
         all(
             type(item) is str and 0 < len(item) <= 8192 and "\x00" not in item

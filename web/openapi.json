@@ -7908,6 +7908,16 @@
             "type": "boolean",
             "title": "Zoom Revoked"
           },
+          "zoom_had_connection": {
+            "type": "boolean",
+            "title": "Zoom Had Connection",
+            "default": false
+          },
+          "zoom_can_disconnect": {
+            "type": "boolean",
+            "title": "Zoom Can Disconnect",
+            "default": false
+          },
           "email": {
             "anyOf": [
               {

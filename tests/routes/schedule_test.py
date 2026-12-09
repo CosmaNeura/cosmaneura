@@ -511,6 +511,8 @@ def test_authorize_zoom_capture_rejects_non_allowlisted_production_doctor(
     appointment = AppointmentFactory.build(doctor_id=doctor.id).save()
     monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: False)
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True)
+    # Off switch restores today's allowlist; this account is not on it.
+    monkeypatch.setattr(zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", False)
 
     with patch("app.routes.internal.sync_zoom_meetings"):
         assert (

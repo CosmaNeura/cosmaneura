@@ -56,10 +56,11 @@ def test_lab_routes_require_both_release_and_cohort_without_side_effects(
         azure_file_name="synthetic.pdf",
     ).save()
     monkeypatch.setattr(labs, "REFERENCE_LABS_ENABLED", release_enabled)
-    # Exercise both a disabled release with an admitted provider and an enabled
-    # release with an unadmitted provider. Neither may reach the lab operation.
+    # Independent Labs gate: exercise a disabled release with an admitted
+    # cohort result, and an enabled release with a denied cohort. Neither may
+    # reach the lab operation or have side effects.
     monkeypatch.setattr(
-        labs, "reference_toolkit_enabled_for", lambda _: not release_enabled
+        labs, "reference_labs_enabled_for", lambda _: not release_enabled
     )
 
     def forbidden(*args, **kwargs):

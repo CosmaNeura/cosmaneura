@@ -32,6 +32,8 @@ def configuration() -> dict[str, str]:
         "VITE_POSTHOG_KEY": "synthetic-public-key",
         "VITE_PYTHON_URL": "https://app.cosmaneura.com/",
         "VITE_SENTRY_DSN": "https://public@monitor.invalid/1",
+        "VITE_BETA_PROD_OPEN_FOR_EVERYONE": "false",
+        "VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE": "false",
         FLAG: "false",
         "VITE_SOVEREIGN_PROVIDER_URL": "https://sovereign.cosmaneura.com",
     }
@@ -150,7 +152,7 @@ def test_explicit_admission_enables_only_allowlisted_public_builder_arguments(
     assert built.returncode == 0, built.stderr
     records = built.stdout.split(b"\0")
     assert records[-1] == b""
-    assert records[:-1:2] == [b"--env"] * 10
+    assert records[:-1:2] == [b"--env"] * len(configuration())
     values = dict(record.decode().split("=", 1) for record in records[1:-1:2])
     assert set(values) == set(configuration())
     assert values[FLAG] == "true"
@@ -319,12 +321,25 @@ def test_true_without_receipt_or_with_extra_builder_key_is_refused(
     assert_refused(build_arguments(config, receipt))
 
 
-@pytest.mark.parametrize("enabled", ["false", "true"])
-@pytest.mark.parametrize("job", ["production-candidate", "deploy"])
+@pytest.mark.parametrize(
+    ("job", "enabled"),
+    [
+        ("production-candidate", "false"),
+        ("production-candidate", "true"),
+        ("deploy", "false"),
+        ("deploy", "true"),
+        ("publish-and-deploy", "false"),
+    ],
+)
 def test_actual_workflow_resolver_projects_dark_then_admits_explicit_choice(
     tmp_path: Path, enabled: str, job: str
 ) -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow_file = (
+        WORKFLOW.with_name("release_verified_candidate.yml")
+        if job == "publish-and-deploy"
+        else WORKFLOW
+    )
+    workflow = yaml.safe_load(workflow_file.read_text())
     resolver = next(
         step
         for step in workflow["jobs"][job]["steps"]
@@ -348,6 +363,9 @@ def test_actual_workflow_resolver_projects_dark_then_admits_explicit_choice(
         **context(),
         "PATH": f"{stub_bin}:{context()['PATH']}",
         "STUB_FRONTEND_EXPORT": str(exported),
+        "RUNNER_TEMP": str(tmp_path),
+        "VITE_BETA_PROD_OPEN_FOR_EVERYONE": "false",
+        "VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE": "false",
         "FRONTEND_ENV_SOURCE": ".env.production.frontend",
         "JAVASCRIPT_BUILD_ENV_JSON": str(config),
         "JAVASCRIPT_SESSION_PREP_ADMISSION_JSON": str(receipt),
@@ -367,6 +385,11 @@ def test_actual_workflow_resolver_projects_dark_then_admits_explicit_choice(
     assert receipt.exists() is (enabled == "true")
     built = build_arguments(config, receipt if receipt.exists() else None)
     assert built.returncode == 0, built.stderr
+    assert all(
+        (key + "=false").encode() in built.stdout.split(b"\0")
+        for key in configuration()
+        if key.endswith("OPEN_FOR_EVERYONE")
+    )
     assert b"SECRET_KEY" not in built.stdout and b"excluded" not in built.stdout
 
 

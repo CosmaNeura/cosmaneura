@@ -1,19 +1,14 @@
-# Zoom meeting-bot test window: production allowlist cut and restore
+# Zoom meeting bot: production everyone-on and allowlist fallback
 
 Synthetic data only. This runbook authorizes no deploy by itself; a production
 deploy still needs John's yes.
 
-## What the cut does
+## What production does now (CTO-45)
 
-Production allows the Zoom meeting bot for exactly one account: the owner's
-built-in entry, `PROD_ZOOM_EMAIL_DIGESTS` in `app/services/zoom_webhooks.py`
-(stored as a one-way digest; pilot addresses are not committed in plaintext).
-Extra production accounts come only from the configuration setting
-`ZOOM_PROD_EXTRA_EMAIL_DIGESTS` (`app/configuration/zoom.py`), whose default is
-empty. Unset means exactly one account, as during the test window.
-
-The list is read through `zoom_bot_email_allowed` only. Its callers are the Zoom
-meeting-bot paths:
+Production opens the Zoom meeting bot for every account when
+`ZOOM_PROD_OPEN_FOR_EVERYONE` is on. That setting defaults to **true in code**,
+so the cutover needs no Terraform Plan/Apply. The same single check,
+`zoom_bot_email_allowed` in `app/services/zoom_webhooks.py`, is used by:
 
 - bot dispatch when a meeting starts (`_start_appointment_session`),
 - the Zoom schedule page's capture toggle (`capture_available` in
@@ -21,15 +16,36 @@ meeting-bot paths:
 - arming and authorizing capture for a meeting
   (`app/services/zoom_capture_authorization.py`).
 
-For the 8 other accounts, only the meeting bot is off during the test window.
-Uploads, notes and sign-in never read this list and stay untouched. The
-frontend uses a separate beta list (`web/app/utils/beta-access.ts`); its
-cohort is unchanged (it is only stored as digests now). Staging uses `STAGING_ZOOM_EMAILS`, which is not changed.
+Staging is unchanged: only `STAGING_ZOOM_EMAILS` (the dedicated reviewer and two
+synthetic lab accounts). Those staging-only accounts stay out of production so
+one real meeting never gets two bots. That exclusion is not a blocklist for
+real users.
 
-## Restore: put the 8 other accounts back (a config change, no code patch)
+The web mirrors production everyone-on for Zoom, the engagement badge, and the
+terminology picker via `web/app/utils/beta-access.ts` (default ON;
+`VITE_BETA_PROD_OPEN_FOR_EVERYONE=false` restores today's web allowlist). The
+medication reference toolkit has its own matching latch
+(`REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE` /
+`VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE`).
 
-The 9 production accounts, as synthetic placeholders (the real addresses are not
-in the repository): the owner is built in, the other 8 are restored by config.
+## Off switch: restore today's allowlist exactly
+
+Set `ZOOM_PROD_OPEN_FOR_EVERYONE=false` (no code revert required). Production
+then allows exactly:
+
+- the built-in digest in `PROD_ZOOM_EMAIL_DIGESTS`, plus
+- whatever is in `ZOOM_PROD_EXTRA_EMAIL_DIGESTS`
+
+Unset extras keep only the built-in entry. Off never means "nobody."
+
+The built-in and extra digest lists stay in the tree as that fallback. Do not
+delete them while the off switch exists.
+
+### Fallback cohort (synthetic placeholders)
+
+The 9 production accounts, as synthetic placeholders (real addresses are not
+in the repository): the owner is built in; the other 8 are the extras restore
+value.
 
 <!-- original-9:start -->
 - `pilot-owner@example.test`
@@ -43,10 +59,10 @@ in the repository): the owner is built in, the other 8 are restored by config.
 - `pilot-h@example.test`
 <!-- original-9:end -->
 
-The setting takes SHA-256 digests only, comma-separated, never addresses. Bad
-input (for example an address) stops startup with a clear error instead of being
-ignored. Matching is unchanged: the address is trimmed and lowercased, then
-hashed with `cosmaneura-allowlist-v1:` in front. To restore the 8 accounts, add this line (it needs the `export`, like every other line in `.env.production.backend`; without it the value is not exported to Terraform):
+`ZOOM_PROD_EXTRA_EMAIL_DIGESTS` takes SHA-256 digests only, comma-separated,
+never addresses. Matching trims and lowercases the address, then hashes with
+`cosmaneura-allowlist-v1:` in front. Hash with
+`python app/services/email_allowlist.py <address>`.
 
 <!-- restore-value:start -->
 ```text
@@ -54,49 +70,38 @@ export ZOOM_PROD_EXTRA_EMAIL_DIGESTS=f33f302a32f1ab45181e26d4de1f8f3329442f8103b
 ```
 <!-- restore-value:end -->
 
-These are the 8 entries of `PROD_BETA_EMAIL_DIGESTS` in
-`web/app/utils/beta-access.ts` other than the owner's built-in digest. To add
-or remove one account, hash its address with
-`python app/services/email_allowlist.py <address>` and edit the list.
+### Current extras wiring (CTO-24, still the fallback)
 
-### Current state (CTO-24)
+`.env.production.backend` may still set `ZOOM_PROD_EXTRA_EMAIL_DIGESTS` to 6 of
+the 8 digests above: positions 2, 3, 5, 6, 7 and 8 of the restore value, in
+that order. Positions 1 and 4 are held. With everyone-on default ON, those
+extras are unused until the off switch is flipped. `tests/infrastructure/test_zoom_prod_extra_digests_deployment.py`
+still pins the extras name wiring.
 
-`.env.production.backend` sets `ZOOM_PROD_EXTRA_EMAIL_DIGESTS` to 6 of the 8
-digests above: positions 2, 3, 5, 6, 7 and 8 of the restore value, in that
-order. Positions 1 and 4 are held until the CTO decides on them; to add one
-later, append its digest from the restore value above. The restore value itself
-stays the full list of 8. `tests/infrastructure/test_zoom_prod_extra_digests_deployment.py`
-pins this. Production changes only after the merge and a reviewed Terraform
-Production Plan then Apply.
+## Rollback
 
-### Where John sets it
+1. **Off switch (no revert):** set `ZOOM_PROD_OPEN_FOR_EVERYONE=false` (and the
+   GitHub Actions variable `VITE_BETA_PROD_OPEN_FOR_EVERYONE=false` before the next Release if
+   the UI must also fall back). Backend and web ship together on Release (see
+   `.github/workflows/release_verified_candidate.yml`).
+   For the reference toolkit, use `VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE=false`.
+   Each web setting takes effect when the rebuilt website is released.
+2. **Full revert:** revert the everyone-on commit(s). The allowlist lists and
+   extras setting remain; behavior returns to the pre-CTO-45 cut.
 
-Core production config reaches the app through `.env.production.backend`
-(read by `infra/deploy.sh` via `just direnv_export`) and the Terraform
-`python_public_vars` name list in `infra/variables.tf`, then the production
-Terraform Plan and Apply workflows. `ZOOM_PROD_EXTRA_EMAIL_DIGESTS` is read by
-the app today but is deliberately not in either place yet, so nothing in
-production changes until it is added. Restoring therefore takes one small infra
-PR plus the normal reviewed Plan then Apply (each needs John's yes):
+## What does not change
 
-1. Add the `export` line above to `.env.production.backend`.
-2. Add `"ZOOM_PROD_EXTRA_EMAIL_DIGESTS"` to `python_public_vars` in
-   `infra/variables.tf`, and add the name to the `app`, `worker` and
-   `scheduler` lists in `tests/infrastructure/fixtures/production_live_env_names.json`
-   (these pin the live variable names).
-3. Add `ZOOM_PROD_EXTRA_EMAIL_DIGESTS = ""` next to `ZOOM_WATCHDOG_ENABLED` in
-   both stubbed secret maps in `infra/tests/secretless_plan.tftest.hcl`
-   (otherwise `tofu test` fails on the missing key). Run `tofu test` and
-   `uv run pytest tests/infrastructure` before Plan.
-4. Merge, then run the production Terraform Plan, review it, and Apply.
+Uploads, notes, sign-in, Labs (`REFERENCE_LABS_ENABLED`), Stripe/billing,
+Scribe, and Recall bot time limits are out of scope. No `automatic_leave` and
+no Recall config changes land with this cut.
 
-To go back to one account, remove the value (or the line) and Plan/Apply again.
-After restoring for good, delete `tests/offline/zoom_prod_allowlist_cut_test.py`
-and update the "cut" tests in
-`tests/authority_kernel/zoom_staging_cohort_test.py`, since they pin the cut.
-
-The old `docs/ZOOM_BOT_ALLOWLIST_RESTORE.patch` is deleted: it restored the
-accounts by editing code, which is no longer how the restore works.
+The "Zoom not connected" banner (`ZoomConnectionAlert`) shows only when
+`GET /settings` reports `zoom_had_connection` after Zoom rejected the stored refresh token
+and the server cleared both credentials, and
+`zoom_connected` is false. `invalid_grant` (marketplace uninstall) and
+intentional disconnect delete the row, so those accounts get no banner.
+Temporary Zoom errors preserve credentials for the next refresh. Onboarding keeps
+"Skip for now".
 
 ## Synthetic appointments for the staging test doctor
 

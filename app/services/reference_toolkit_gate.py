@@ -1,25 +1,24 @@
 """
-Per-environment email allowlist for the provider reference toolkit
+Per-environment gate for the provider reference toolkit
 (medication registry, resource panel, and downstream interaction/lab tools).
 
-Same pattern as app/services/zoom_webhooks.py: staging and production each have
-an explicit cohort, dev/test are ungated. The frontend mirrors this list in
+Same pattern as app/services/zoom_webhooks.py: staging keeps an explicit cohort;
+production is open for every account when REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE
+is on (default); off restores today's production list (empty). Dev/test are
+ungated. The frontend mirrors this in
 web/app/utils/reference-toolkit-feature.ts — keep them in sync.
 
 This list is deliberately NOT the shared beta allowlist in
-web/app/utils/beta-access.ts. That one already carries a production cohort for
-Zoom and the engagement badge; borrowing it here would show the toolkit UI to
-production users while this module still refuses every request.
+web/app/utils/beta-access.ts.
 """
+
+from decouple import config
 
 from app.environments import is_production, is_staging
 from app.services.email_allowlist import email_in_allowlist
 
-# Pilot cohort, staging first. John is the staging tester for now; the
-# nutritionist pilot user is deliberately NOT here yet and is added only once
-# the feature has been validated in staging.
-# Stored as one-way digests (see app/services/email_allowlist.py), not plaintext
-# addresses.
+# Pilot cohort, staging first. Stored as one-way digests
+# (see app/services/email_allowlist.py), not plaintext addresses.
 STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS = frozenset(
     {
         "98b2d6355547e19446f010500cfb3df8ce41f89f7df64c885422a9cca7303971",
@@ -29,8 +28,17 @@ STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS = frozenset(
     }
 )
 
-# Empty until the staging pilot validates the feature.
+# Fallback when REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE is off. Empty today, so
+# off means today's closed production behavior.
 PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS: frozenset[str] = frozenset()
+
+# Default ON in production so the cutover needs no Terraform Plan/Apply. Set
+# false to restore today's list exactly (currently empty). Staging ignores this.
+REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE = config(
+    "REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE",
+    default=True,
+    cast=bool,
+)
 
 
 def reference_toolkit_enabled_for(email: str | None) -> bool:
@@ -41,6 +49,8 @@ def reference_toolkit_enabled_for(email: str | None) -> bool:
         return email_in_allowlist(email, STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
 
     if is_production():
+        if REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE:
+            return True
         return email_in_allowlist(email, PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
 
     # dev/test: no gating

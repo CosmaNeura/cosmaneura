@@ -138,7 +138,11 @@ from app.services.superadmin_capability import (
     SuperadminCapabilityKind,
     get_runtime_superadmin_capability,
 )
-from app.services.zoom import get_zoom_integration, zoom_revoked_redis_key
+from app.services.zoom import (
+    get_zoom_integration,
+    zoom_connection_state,
+    zoom_revoked_redis_key,
+)
 from app.utils.email_domain import (
     MCD_EMAIL_DOMAIN,
     email_matches_domain,
@@ -160,7 +164,6 @@ from app.models.baa import (
 from app.models.doctor import Doctor, Terminology
 from app.models.doctor_note_file import DoctorNoteFile
 from app.models.doctor_note_schema import DoctorNoteSchema
-from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
 from app.models.drug_reference import DrugReference
 from app.models.engagement_role import EngagementRole
 from app.models.intake.intake import ExternalIntakeData, Intake, IntakeSchemaQuestion
@@ -1119,8 +1122,14 @@ class SettingsData(BaseModel, extra="forbid"):
     # True until acked when Zoom returned invalid_grant on the doctor's
     # refresh token (uninstall from marketplace.zoom.us, or admin revoke).
     # The frontend uses this to fire a one-time toast; the persistent
-    # banner uses zoom_connected alone.
+    # reconnect banner uses zoom_had_connection instead.
     zoom_revoked: bool
+    # True only when Zoom rejected the refresh token and the server marked a drop.
+    # invalid_grant and intentional disconnect delete the row, so this stays
+    # false and the reconnect banner stays off. Optional on the wire for
+    # mixed clients; the server always supplies it.
+    zoom_had_connection: bool = False
+    zoom_can_disconnect: bool = False
     email: str | None
     onboarding_completed: bool
     practice_ready: bool
@@ -1191,10 +1200,11 @@ def settings_data(request: Request) -> SettingsData:
         view_as_active=view_as_active,
     )
 
-    zoom_integration = DoctorVideoIntegration.get(
-        doctor_id=doctor.id, provider=VideoProvider.zoom
-    )
-    zoom_revoked = bool(get_redis().get(zoom_revoked_redis_key(str(doctor.id))))
+    zoom_state = zoom_connection_state(doctor)
+    try:
+        zoom_revoked = bool(get_redis().get(zoom_revoked_redis_key(str(doctor.id))))
+    except RedisError:
+        zoom_revoked = False  # A notification outage must not block Settings.
 
     notes_schema = cast(
         list[DoctorNoteSchema],
@@ -1226,8 +1236,10 @@ def settings_data(request: Request) -> SettingsData:
         notes_schema=notes_schema,
         doctor_id=str(doctor.id),
         biography=doctor.biography,
-        zoom_connected=zoom_integration is not None,
+        zoom_connected=zoom_state == "connected",
         zoom_revoked=zoom_revoked,
+        zoom_had_connection=zoom_state == "dropped",
+        zoom_can_disconnect=zoom_state != "missing",
         email=doctor.email,
         onboarding_completed=(
             doctor.onboarding_completed_at is not None
@@ -1350,7 +1362,10 @@ def zoom_disconnect(request: Request) -> None:
     zoom_service.revoke_token(doctor)
     # An intentional disconnect should not surface as an unexpected revoke
     # toast next time the doctor opens the app.
-    get_redis().delete(zoom_revoked_redis_key(str(doctor.id)))
+    try:
+        get_redis().delete(zoom_revoked_redis_key(str(doctor.id)))
+    except RedisError:
+        log.warning("could not clear Zoom disconnect notification")
 
 
 @internal_api_app.post(

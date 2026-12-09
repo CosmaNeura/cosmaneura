@@ -583,7 +583,13 @@ function NoteUpload({
   )
 }
 
-export function ZoomConnect({ zoomConnected }: { zoomConnected: boolean }) {
+export function ZoomConnect({
+  zoomConnected,
+  zoomCanDisconnect = false,
+}: {
+  zoomConnected: boolean
+  zoomCanDisconnect?: boolean
+}) {
   const t = useTerminology()
   const revalidator = useRevalidator()
   const [connecting, setConnecting] = useState(false)
@@ -612,19 +618,22 @@ export function ZoomConnect({ zoomConnected }: { zoomConnected: boolean }) {
     if (error) {
       toast({
         title: "Couldn't disconnect Zoom",
-        description: "Zoom is still connected. Please try again.",
+        description: "Please try again.",
         variant: "destructive",
       })
       setDisconnecting(false)
       return
     }
+    void queryClient.invalidateQueries({
+      queryKey: settingsDataOptions().queryKey,
+    })
     toast({ title: "Zoom disconnected" })
     setDisconnecting(false)
     setConfirmingDisconnect(false)
     revalidator.revalidate()
   }
 
-  if (!zoomEnabled) {
+  if (!zoomEnabled && !zoomCanDisconnect && !zoomConnected) {
     return (
       <section className="prose-headings prose w-full max-w-2xl space-y-4">
         <div className="flex items-center gap-2">
@@ -650,12 +659,14 @@ export function ZoomConnect({ zoomConnected }: { zoomConnected: boolean }) {
         and generate visit notes.
       </p>
 
-      {zoomConnected ? (
+      {(zoomConnected || zoomCanDisconnect) && (
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 text-sm">
-            <div className="bg-success h-2 w-2 rounded-full" />
-            <span>Connected</span>
-          </div>
+          {zoomConnected && (
+            <div className="flex items-center gap-2 text-sm">
+              <div className="bg-success h-2 w-2 rounded-full" />
+              <span>Connected</span>
+            </div>
+          )}
           <ConfirmDialog
             trigger={
               <Button variant="outline" size="sm">
@@ -666,14 +677,15 @@ export function ZoomConnect({ zoomConnected }: { zoomConnected: boolean }) {
             onOpenChange={setConfirmingDisconnect}
             title="Disconnect Zoom?"
             description="Cosmas will stop joining your scheduled Zoom meetings and won't prepare notes from them. You can reconnect at any time, and recording with the Scribe app keeps working."
-            cancelLabel="Stay connected"
+            cancelLabel={zoomConnected ? "Stay connected" : "Cancel"}
             confirmLabel="Disconnect"
             pendingLabel="Disconnecting..."
             pending={disconnecting}
             onConfirm={onDisconnect}
           />
         </div>
-      ) : (
+      )}
+      {zoomEnabled && !zoomConnected && (
         <>
           <div className="text-muted-foreground bg-muted/40 rounded-md border p-3 text-xs leading-relaxed">
             <p className="mb-2">
@@ -986,7 +998,13 @@ export default function SettingsPage({ loaderData }: Route.ComponentProps) {
                 </SettingsAnchorTarget>
               )}
               <SettingsAnchorTarget anchor={ANCHORS.zoom}>
-                <ZoomConnect zoomConnected={loaderData.zoom_connected} />
+                <ZoomConnect
+                  zoomConnected={loaderData.zoom_connected}
+                  zoomCanDisconnect={
+                    loaderData.zoom_can_disconnect ??
+                    loaderData.zoom_had_connection
+                  }
+                />
               </SettingsAnchorTarget>
               {referenceToolkitEnabled && (
                 <SettingsAnchorTarget anchor={ANCHORS.natmed}>

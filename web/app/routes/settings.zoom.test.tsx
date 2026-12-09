@@ -28,9 +28,20 @@ vi.mock("~/utils/terminology", async (importOriginal) => {
   return { ...actual, useTerminology: () => actual.getTerminology(null) }
 })
 
-function renderZoom() {
+function renderZoom(zoomConnected = true, zoomCanDisconnect = false) {
   const router = createMemoryRouter(
-    [{ path: "/", loader: () => null, element: <ZoomConnect zoomConnected /> }],
+    [
+      {
+        path: "/",
+        loader: () => null,
+        element: (
+          <ZoomConnect
+            zoomConnected={zoomConnected}
+            zoomCanDisconnect={zoomCanDisconnect}
+          />
+        ),
+      },
+    ],
     { initialEntries: ["/"] },
   )
   render(<RouterProvider router={router} />)
@@ -60,20 +71,28 @@ describe("Zoom disconnect", () => {
     expect(client.zoomDisconnect).not.toHaveBeenCalled()
   })
 
-  it("disconnects after confirmation", async () => {
-    client.zoomDisconnect.mockResolvedValue({ data: {}, error: undefined })
-    renderZoom()
+  it.each([
+    ["healthy", true, false],
+    ["dropped or damaged", false, true],
+  ] as const)(
+    "disconnects a %s connection after confirmation",
+    async (_state, connected, dropped) => {
+      client.zoomDisconnect.mockResolvedValue({ data: {}, error: undefined })
+      renderZoom(connected, dropped)
 
-    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }))
-    const dialog = await screen.findByRole("alertdialog")
-    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }))
+      fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }))
+      const dialog = await screen.findByRole("alertdialog")
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Disconnect" }),
+      )
 
-    await waitFor(() => expect(client.zoomDisconnect).toHaveBeenCalledOnce())
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith({ title: "Zoom disconnected" }),
-    )
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
-  })
+      await waitFor(() => expect(client.zoomDisconnect).toHaveBeenCalledOnce())
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({ title: "Zoom disconnected" }),
+      )
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    },
+  )
 
   it("stays open and explains when disconnecting fails", async () => {
     client.zoomDisconnect.mockResolvedValue({

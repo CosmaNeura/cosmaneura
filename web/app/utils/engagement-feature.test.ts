@@ -20,8 +20,6 @@ vi.mock("./email-allowlist", async (importOriginal) => {
   }
 })
 
-// The engagement "personality" badge shares the beta allowlist with Zoom, so it
-// must gate to exactly the same cohort per environment (see beta-access.ts).
 const STAGING_URL = "https://staging-app.cosmaneura.com/"
 const PROD_URL = "https://app.cosmaneura.com/"
 const PROD_ONLY = onlyIn(PROD_BETA, STAGING_BETA_DIGESTS)
@@ -29,15 +27,20 @@ const PROD_ONLY = onlyIn(PROD_BETA, STAGING_BETA_DIGESTS)
 describe("isEngagementEnabled", () => {
   afterEach(() => vi.unstubAllEnvs())
 
-  it("enables prod beta accounts in production", () => {
+  it("enables every production account by default (everyone-on)", () => {
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
     for (const alias of PROD_BETA.keys()) {
       expect(isEngagementEnabled(alias)).toBe(true)
     }
+    expect(isEngagementEnabled("new-signup@example.test")).toBe(true)
   })
 
-  it("disables non-allowlisted doctors in production", () => {
+  it("restores today's allowlist when the off switch is set", () => {
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+    vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
+    for (const alias of PROD_BETA.keys()) {
+      expect(isEngagementEnabled(alias)).toBe(true)
+    }
     expect(isEngagementEnabled("random@example.test")).toBe(false)
   })
 

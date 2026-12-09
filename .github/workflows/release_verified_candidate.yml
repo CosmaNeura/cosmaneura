@@ -177,6 +177,8 @@ jobs:
       - name: Resolve production frontend build configuration
         env:
           FRONTEND_ENV_SOURCE: .env.production.frontend
+          VITE_BETA_PROD_OPEN_FOR_EVERYONE: ${{ vars.VITE_BETA_PROD_OPEN_FOR_EVERYONE || 'true' }}
+          VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE: ${{ vars.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE || 'true' }}
           JAVASCRIPT_BUILD_ENV_JSON: ${{ runner.temp }}/production-frontend-build.json
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN }}
         run: |
@@ -187,6 +189,8 @@ jobs:
             jq -ce '{
               NODE_ENV, OPENAPI_JSON_PATH, VITE_CLERK_PUBLIC_KEY, VITE_INTAKE_CHAT_DOMAIN,
               VITE_POSTHOG_HOST, VITE_POSTHOG_KEY, VITE_PYTHON_URL, VITE_SENTRY_DSN,
+              VITE_BETA_PROD_OPEN_FOR_EVERYONE: (env.VITE_BETA_PROD_OPEN_FOR_EVERYONE // "true"),
+              VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE: (env.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE // "true"),
               VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED: "false", VITE_SOVEREIGN_PROVIDER_URL
             } | if all(.[]; type == "string" and length > 0 and (contains("\u0000") | not)) and (.VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED == "true" or .VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED == "false") then . else error("frontend build configuration is incomplete") end' \
             > "$JAVASCRIPT_BUILD_ENV_JSON"

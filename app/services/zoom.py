@@ -13,15 +13,20 @@ from app.configuration.zoom import (
     ZOOM_OAUTH_TOKEN_URL,
 )
 from app.services.external_webhook_inbox import provider_log_ref
+from app.utils.encryption import DecryptionError, decrypt_value
 
+from activemodel import get_session
 from app.models.doctor import Doctor
 from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
+from sqlalchemy import String, delete, func, type_coerce
+from sqlmodel import col, select
 
 ZOOM_API_BASE = "https://api.zoom.us/v2"
 ZOOM_OAUTH_REVOKE_URL = "https://zoom.us/oauth/revoke"
 
 # Defensive timeout for outbound Zoom API calls. See note in recall.py.
 _HTTPX_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+_DROPPED_AT = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _TOKEN_EXPIRY_BUFFER = timedelta(minutes=5)
 # Surfaces an unexpected disconnect to the doctor on next app load. 7 days
 # is enough for the doctor to come back from a weekend off and still see
@@ -54,10 +59,43 @@ class ZoomIntegrationInvalid(Exception):
     """
 
 
-def get_zoom_integration(doctor: Doctor) -> DoctorVideoIntegration | None:
+def zoom_integration_is_active(integration: DoctorVideoIntegration) -> bool:
+    """True when the row still holds usable OAuth credentials."""
+    return bool(integration.refresh_token)
+
+
+def get_zoom_integration_row(doctor: Doctor) -> DoctorVideoIntegration | None:
+    """Return the Zoom integration row if present, including inactive rows."""
     if doctor.deleted_at is not None:
         return None
     return DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
+
+
+def get_zoom_integration(doctor: Doctor) -> DoctorVideoIntegration | None:
+    integration = get_zoom_integration_row(doctor)
+    if integration is None or not zoom_integration_is_active(integration):
+        return None
+    return integration
+
+
+def zoom_connection_state(
+    doctor: Doctor,
+) -> Literal["missing", "connected", "dropped", "incomplete"]:
+    try:
+        row = get_zoom_integration_row(doctor)
+    except DecryptionError:
+        return "incomplete"
+    if row is None:
+        return "missing"
+    if row.access_token and row.refresh_token:
+        return "connected"
+    if (
+        not row.refresh_token
+        and not row.access_token
+        and row.token_expires_at == _DROPPED_AT
+    ):
+        return "dropped"
+    return "incomplete"
 
 
 def _basic_auth_header() -> str:
@@ -80,56 +118,128 @@ def _get_doctor_token(
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
 
-    if not force and expires_at > now + _TOKEN_EXPIRY_BUFFER:
+    if (
+        not force
+        and integration.access_token
+        and expires_at > now + _TOKEN_EXPIRY_BUFFER
+    ):
         return integration.access_token
 
-    with httpx.Client(timeout=_HTTPX_TIMEOUT) as client:
-        response = client.post(
-            ZOOM_OAUTH_TOKEN_URL,
-            headers={"Authorization": _basic_auth_header()},
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": integration.refresh_token,
-            },
+    provider_user_id = integration.provider_user_id
+    with get_session() as session:
+        # Zoom rotates refresh tokens. Only one worker may exchange this row's
+        # token at a time. Disconnect and the OAuth callback can still proceed.
+        session.exec(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended(f"zoom-refresh:{integration.id}", 0)
+                )
+            )
+        ).one()
+        lookup = (
+            select(DoctorVideoIntegration)
+            .where(col(DoctorVideoIntegration.id) == integration.id)
+            .execution_options(populate_existing=True)
         )
 
-    if response.status_code == 400:
-        try:
-            error_code = response.json().get("error")
-        except ValueError:
-            error_code = None
-        if error_code == "invalid_grant":
+        current = session.exec(lookup).one_or_none()
+        if (
+            current is None
+            or not current.refresh_token
+            or current.provider_user_id != provider_user_id
+        ):
+            raise ZoomIntegrationInvalid("Zoom connection changed before refresh")
+        original_grant = (
+            current.access_token,
+            current.refresh_token,
+            current.token_expires_at,
+        )
+        if (
+            current.access_token
+            and current.token_expires_at
+            > datetime.now(timezone.utc) + _TOKEN_EXPIRY_BUFFER
+            and (not force or current.access_token != integration.access_token)
+        ):
+            # A preceding worker already renewed the token for this Zoom user.
+            (
+                integration.access_token,
+                integration.refresh_token,
+                integration.token_expires_at,
+            ) = original_grant
+            return current.access_token
+        with httpx.Client(timeout=_HTTPX_TIMEOUT) as client:
+            response = client.post(
+                ZOOM_OAUTH_TOKEN_URL,
+                headers={"Authorization": _basic_auth_header()},
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": current.refresh_token,
+                },
+            )
+
+        if not response.is_success:
             log.warning(
-                "zoom refresh returned invalid_grant; removing integration",
+                "zoom token refresh failed",
                 doctor_ref=provider_log_ref(str(integration.doctor_id)),
                 operation="refresh_token",
                 status="failed",
                 provider_status=response.status_code,
-                error_type="invalid_grant",
             )
-            doctor_id = str(integration.doctor_id)
-            integration.delete()
-            get_redis().set(
-                zoom_revoked_redis_key(doctor_id), "1", ex=_REVOKED_FLAG_TTL
-            )
-            raise ZoomIntegrationInvalid("Zoom OAuth grant was revoked")
+        error_code = None
+        if response.status_code in (400, 401):
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                error_code = body.get("error")
+                if (
+                    error_code == "invalid_request"
+                    and body.get("reason") == "Invalid Token!"
+                ):
+                    error_code = "invalid_token"
+
+        if not response.is_success and error_code not in (
+            "invalid_grant",
+            "invalid_token",
+        ):
+            # An outage, throttling, or client configuration error says nothing
+            # about this doctor's grant. The next caller can retry the same token.
+            response.raise_for_status()
+
+        current = session.exec(lookup.with_for_update()).one_or_none()
+        if (
+            current is None
+            or current.provider_user_id != provider_user_id
+            or (current.access_token, current.refresh_token, current.token_expires_at)
+            != original_grant
+        ):
+            raise ZoomIntegrationInvalid("Zoom connection changed during refresh")
+        if response.is_success:
+            data = response.json()
+            current.access_token = data["access_token"]
+            current.refresh_token = data["refresh_token"]
+            current.token_expires_at = now + timedelta(seconds=data["expires_in"])
+            # The caller may immediately force another refresh after a 401.
+            integration.access_token = current.access_token
+            integration.refresh_token = current.refresh_token
+            integration.token_expires_at = current.token_expires_at
+        elif error_code == "invalid_grant":
+            session.delete(current)
+        else:
+            current.access_token = current.refresh_token = ""
+            current.token_expires_at = _DROPPED_AT
+        session.commit()
 
     if not response.is_success:
-        log.warning(
-            "zoom token refresh failed",
-            doctor_ref=provider_log_ref(str(integration.doctor_id)),
-            operation="refresh_token",
-            status="failed",
-            provider_status=response.status_code,
-            error_type="provider_http_error",
+        get_redis().set(
+            zoom_revoked_redis_key(str(integration.doctor_id)),
+            "1",
+            ex=_REVOKED_FLAG_TTL,
         )
-    response.raise_for_status()
-    data = response.json()
-
-    integration.access_token = data["access_token"]
-    integration.refresh_token = data["refresh_token"]
-    integration.token_expires_at = now + timedelta(seconds=data["expires_in"])
-    integration.save()
+        if error_code == "invalid_grant":
+            raise ZoomIntegrationInvalid("Zoom OAuth grant was revoked")
+        response.raise_for_status()
 
     log.info(
         "zoom token refreshed",
@@ -205,19 +315,49 @@ def _zoom_get(
 
 
 def revoke_token(doctor: Doctor) -> None:
-    """Revoke the doctor's Zoom OAuth token and delete the integration record.
+    """Revoke the doctor's Zoom OAuth token (when present) and delete any row.
 
-    Errors from Zoom are logged but do not raise — the token may already be invalid.
+    Idempotent: missing or already-inactive rows succeed without error. Active
+    rows also attempt remote revocation after local deletion.
+    Errors from Zoom are logged but do not raise — the token may already be
+    invalid.
     """
-    integration = get_zoom_integration(doctor)
-    assert integration, "doctor has no zoom integration"
+    if doctor.deleted_at is not None:
+        return
 
-    with httpx.Client(timeout=_HTTPX_TIMEOUT) as client:
-        response = client.post(
-            ZOOM_OAUTH_REVOKE_URL,
-            headers={"Authorization": _basic_auth_header()},
-            data={"token": integration.refresh_token},
+    # Claim the row once, including one with unreadable credentials. A retry
+    # or a slow provider response cannot delete a subsequent reconnection.
+    with get_session() as session:
+        ciphertext = session.execute(
+            delete(DoctorVideoIntegration)
+            .where(
+                col(DoctorVideoIntegration.doctor_id) == doctor.id,
+                col(DoctorVideoIntegration.provider) == VideoProvider.zoom,
+            )
+            .returning(type_coerce(col(DoctorVideoIntegration.refresh_token), String))
+        ).scalar_one_or_none()
+        session.commit()
+
+    if ciphertext is None:
+        return
+    try:
+        refresh_token = decrypt_value(ciphertext)
+        if not refresh_token:
+            return
+        with httpx.Client(timeout=_HTTPX_TIMEOUT) as client:
+            response = client.post(
+                ZOOM_OAUTH_REVOKE_URL,
+                headers={"Authorization": _basic_auth_header()},
+                data={"token": refresh_token},
+            )
+    except (httpx.RequestError, DecryptionError):
+        log.warning(
+            "zoom revoke could not be completed after local disconnect",
+            doctor_ref=provider_log_ref(str(doctor.id)),
+            operation="revoke_token",
+            status="failed",
         )
+        return
 
     if not response.is_success:
         log.warning(
@@ -236,8 +376,6 @@ def revoke_token(doctor: Doctor) -> None:
             status="succeeded",
             provider_status=response.status_code,
         )
-
-    integration.delete()
 
 
 def get_obf_token(doctor: Doctor, meeting_id: str) -> str:

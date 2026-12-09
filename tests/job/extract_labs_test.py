@@ -159,7 +159,8 @@ def test_worker_rechecks_lab_cohort_before_downloading(monkeypatch):
     doctor = DoctorFactory.build().save()
     patient = PatientFactory.build(doctor_id=doctor.id).save()
     panel = _pending_upload_panel(doctor, patient)
-    monkeypatch.setattr(lab_gate, "reference_toolkit_enabled_for", lambda _: False)
+    monkeypatch.setattr(lab_gate, "REFERENCE_LABS_ENABLED", True)
+    monkeypatch.setattr(lab_gate, "reference_labs_enabled_for", lambda _: False)
     monkeypatch.setattr(job, "download_pages", lambda _: pytest.fail("cohort denied"))
     perform(panel.id)
     assert LabPanel.one(id=panel.id).status == LabPanelStatus.pending

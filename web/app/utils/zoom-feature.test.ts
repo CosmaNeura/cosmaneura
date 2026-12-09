@@ -7,7 +7,7 @@ import {
   onlyIn,
 } from "../../test/allowlist-aliases"
 import { isBetaUserEnabled } from "./beta-access"
-import { isZoomEnabled } from "./zoom-feature"
+import { isZoomEnabled, shouldShowZoomDisconnectedBanner } from "./zoom-feature"
 
 // Real cohort members are reached through synthetic aliases (see
 // test/allowlist-aliases.ts); every other address is hashed by the real code.
@@ -21,10 +21,6 @@ vi.mock("./email-allowlist", async (importOriginal) => {
   }
 })
 
-// Staging and production have separate allowlists, so the environment must be
-// detected reliably. import.meta.env.MODE is always "production" in deployed
-// builds (react-router build with no --mode), so staging is detected from
-// VITE_PYTHON_URL instead.
 const STAGING_URL = "https://staging-app.cosmaneura.com/"
 const PROD_URL = "https://app.cosmaneura.com/"
 const LAB_EMAILS = [
@@ -95,9 +91,31 @@ describe("isZoomEnabled", () => {
     })
   })
 
-  describe("production — only the explicit allowlist", () => {
-    it("enables every allowlisted entry", () => {
+  describe("production — everyone-on by default", () => {
+    it("enables every allowlisted entry and new accounts", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      for (const alias of PROD_BETA.keys()) {
+        expect(isZoomEnabled(alias)).toBe(true)
+      }
+      expect(isZoomEnabled("new-signup@example.test")).toBe(true)
+    })
+
+    it("keeps staging reviewer and lab accounts out of production", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      expect(isZoomEnabled("zoom-reviewer@cosmaneura.com")).toBe(false)
+      for (const email of LAB_EMAILS) expect(isZoomEnabled(email)).toBe(false)
+    })
+
+    it("is case-insensitive for ordinary accounts", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      expect(isZoomEnabled("NEW-SIGNUP@example.test")).toBe(true)
+    })
+  })
+
+  describe("production — off switch restores today's allowlist", () => {
+    it("enables every allowlisted entry only", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       for (const alias of PROD_BETA.keys()) {
         expect(isZoomEnabled(alias)).toBe(true)
       }
@@ -105,21 +123,27 @@ describe("isZoomEnabled", () => {
 
     it("disables the staging test account", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       expect(isZoomEnabled("zoom-reviewer@cosmaneura.com")).toBe(false)
     })
 
     it("disables anyone not on the allowlist", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       expect(isZoomEnabled("random@example.test")).toBe(false)
       expect(isZoomEnabled("pilot-a@example.test")).toBe(false)
     })
 
-    it("is case-insensitive", () => {
+    it("never shrinks list-member access versus everyone-on", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-      expect(isZoomEnabled(PROD_ONLY[0].toUpperCase())).toBe(true)
-      vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
-      // Real digest path, no alias:
-      expect(isZoomEnabled("ZOOM-REVIEWER@cosmaneura.com")).toBe(true)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
+      for (const alias of PROD_BETA.keys()) {
+        expect(isZoomEnabled(alias)).toBe(true)
+      }
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", undefined)
+      for (const alias of PROD_BETA.keys()) {
+        expect(isZoomEnabled(alias)).toBe(true)
+      }
     })
   })
 
@@ -127,5 +151,95 @@ describe("isZoomEnabled", () => {
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
     expect(isZoomEnabled(null)).toBe(false)
     expect(isZoomEnabled("")).toBe(false)
+  })
+})
+
+describe("server Zoom disconnected banner policy", () => {
+  it("hides the banner when the account never connected", () => {
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: false,
+      }),
+    ).toBe(false)
+  })
+
+  it("hides the banner while Zoom is connected", () => {
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: true,
+        zoomHadConnection: true,
+      }),
+    ).toBe(false)
+  })
+
+  it("shows the banner when previously connected and now dropped", () => {
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: true,
+      }),
+    ).toBe(true)
+  })
+
+  it("shows the dropped banner with empty browser storage (server signal only)", () => {
+    window.localStorage.clear()
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: true,
+      }),
+    ).toBe(true)
+    expect(window.localStorage.length).toBe(0)
+  })
+
+  it("does not use zoom_revoked or localStorage as the banner gate", () => {
+    window.localStorage.setItem("cosmas.zoom.had-connection:doctor_x", "1")
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: false,
+      }),
+    ).toBe(false)
+  })
+
+  it("treats a missing zoom_had_connection field as never connected (old API)", () => {
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: null,
+      }),
+    ).toBe(false)
+  })
+
+  it("ignores an unknown new field when the account is connected (new API, old web shape)", () => {
+    // Connected always wins; optional had-connection cannot force a banner.
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: true,
+        zoomHadConnection: true,
+      }),
+    ).toBe(false)
   })
 })

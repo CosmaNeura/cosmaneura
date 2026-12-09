@@ -202,7 +202,13 @@ jobs:
         # credentials. Save the plain substrate for independent refusal tests.
         run: |
           set -euo pipefail
-          just _build_python_substrate
+          # Ubuntu mirrors can rotate Packages.gz between the signed Release
+          # and index fetches. Retry that specific failure once with fresh indexes.
+          if ! just _build_python_substrate 2>&1 | tee "$RUNNER_TEMP/core-build.log"; then
+            grep -Eq 'Failed to fetch .*File has unexpected size.*Mirror sync in progress' "$RUNNER_TEMP/core-build.log" || exit 1
+            sleep 30
+            just _build_python_substrate
+          fi
           docker tag "cosmaneura:$(git rev-parse HEAD)" core-proof:pr
       - name: Derive twice from cold builder caches
         id: derive

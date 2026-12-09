@@ -62,6 +62,13 @@ def _parse_appointment_id(value: str) -> TypeIDType:
 
 
 def capture_available_for_doctor(doctor: Doctor) -> bool:
+    """Whether this doctor may arm Zoom capture.
+
+    Shares the single Zoom access check with bot dispatch
+    (`zoom_webhooks.zoom_bot_email_allowed`), including the production
+    everyone-on latch and its allowlist fallback. Do not add a second gate here.
+    """
+
     from app.services import zoom_webhooks
 
     return zoom_webhooks.zoom_bot_email_allowed(doctor.email)

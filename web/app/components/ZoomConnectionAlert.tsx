@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button"
 import { zoomAuthUrl, zoomRevokedAck } from "~/configuration/client"
 import { SETTINGS_STALE_TIME } from "~/configuration/tanstack-query"
 import { toast } from "~/hooks/use-toast"
-import { isZoomEnabled } from "~/utils/zoom-feature"
+import {
+  isZoomEnabled,
+  shouldShowZoomDisconnectedBanner,
+} from "~/utils/zoom-feature"
 
 import { useUser } from "@clerk/clerk-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -55,13 +58,22 @@ export function ZoomConnectionAlert() {
         }),
       )
       .catch(() => {
-        // Swallow — next page load will fall back to the persistent banner.
+        // Swallow — next page load still uses the server had-connection
+        // signal for the persistent banner.
       })
   }, [data, queryClient])
 
-  if (!zoomEnabled || !data) return null
-  if (!data.onboarding_completed) return null
-  if (data.zoom_connected) return null
+  if (
+    !data ||
+    !shouldShowZoomDisconnectedBanner({
+      zoomEnabled,
+      onboardingCompleted: data.onboarding_completed,
+      zoomConnected: data.zoom_connected,
+      zoomHadConnection: data.zoom_had_connection,
+    })
+  ) {
+    return null
+  }
 
   async function onConnect() {
     setConnecting(true)
