@@ -49,15 +49,43 @@ class ZoomIntegrationInvalid(Exception):
     Indicates that Zoom returned ``invalid_grant`` on a refresh — almost
     always because the user revoked the app from marketplace.zoom.us, or
     the refresh_token was rotated by a parallel refresh. The integration
-    row has been removed; callers should treat the doctor as not connected
-    and skip Zoom-dependent work cleanly instead of bubbling a 500.
+    row is kept inactive (tokens cleared); callers should treat the doctor
+    as not connected and skip Zoom-dependent work cleanly instead of
+    bubbling a 500.
     """
+
+
+def zoom_integration_is_active(integration: DoctorVideoIntegration) -> bool:
+    """True when the row still holds usable OAuth credentials."""
+    return bool(integration.refresh_token)
 
 
 def get_zoom_integration(doctor: Doctor) -> DoctorVideoIntegration | None:
     if doctor.deleted_at is not None:
         return None
-    return DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
+    integration = DoctorVideoIntegration.get(
+        doctor_id=doctor.id, provider=VideoProvider.zoom
+    )
+    if integration is None or not zoom_integration_is_active(integration):
+        return None
+    return integration
+
+
+def disconnect_zoom_integration(
+    integration: DoctorVideoIntegration, *, unexpected: bool
+) -> None:
+    """Keep the integration row after disconnect so settings can show reconnect.
+
+    Tokens are cleared in place (no schema change). Unexpected revokes also
+    set the short-lived Redis toast flag; intentional disconnects do not.
+    """
+    doctor_id = str(integration.doctor_id)
+    integration.access_token = ""
+    integration.refresh_token = ""
+    integration.token_expires_at = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    integration.save()
+    if unexpected:
+        get_redis().set(zoom_revoked_redis_key(doctor_id), "1", ex=_REVOKED_FLAG_TTL)
 
 
 def _basic_auth_header() -> str:
@@ -100,18 +128,14 @@ def _get_doctor_token(
             error_code = None
         if error_code == "invalid_grant":
             log.warning(
-                "zoom refresh returned invalid_grant; removing integration",
+                "zoom refresh returned invalid_grant; disconnecting integration",
                 doctor_ref=provider_log_ref(str(integration.doctor_id)),
                 operation="refresh_token",
                 status="failed",
                 provider_status=response.status_code,
                 error_type="invalid_grant",
             )
-            doctor_id = str(integration.doctor_id)
-            integration.delete()
-            get_redis().set(
-                zoom_revoked_redis_key(doctor_id), "1", ex=_REVOKED_FLAG_TTL
-            )
+            disconnect_zoom_integration(integration, unexpected=True)
             raise ZoomIntegrationInvalid("Zoom OAuth grant was revoked")
 
     if not response.is_success:
@@ -205,8 +229,10 @@ def _zoom_get(
 
 
 def revoke_token(doctor: Doctor) -> None:
-    """Revoke the doctor's Zoom OAuth token and delete the integration record.
+    """Revoke the doctor's Zoom OAuth token and clear credentials on the row.
 
+    The integration row is kept (inactive) so settings can distinguish
+    "never connected" from "previously connected, now disconnected".
     Errors from Zoom are logged but do not raise — the token may already be invalid.
     """
     integration = get_zoom_integration(doctor)
@@ -237,7 +263,7 @@ def revoke_token(doctor: Doctor) -> None:
             provider_status=response.status_code,
         )
 
-    integration.delete()
+    disconnect_zoom_integration(integration, unexpected=False)
 
 
 def get_obf_token(doctor: Doctor, meeting_id: str) -> str:

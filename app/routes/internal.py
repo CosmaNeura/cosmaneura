@@ -138,7 +138,11 @@ from app.services.superadmin_capability import (
     SuperadminCapabilityKind,
     get_runtime_superadmin_capability,
 )
-from app.services.zoom import get_zoom_integration, zoom_revoked_redis_key
+from app.services.zoom import (
+    get_zoom_integration,
+    zoom_integration_is_active,
+    zoom_revoked_redis_key,
+)
 from app.utils.email_domain import (
     MCD_EMAIL_DOMAIN,
     email_matches_domain,
@@ -1119,8 +1123,13 @@ class SettingsData(BaseModel, extra="forbid"):
     # True until acked when Zoom returned invalid_grant on the doctor's
     # refresh token (uninstall from marketplace.zoom.us, or admin revoke).
     # The frontend uses this to fire a one-time toast; the persistent
-    # banner uses zoom_connected alone.
+    # reconnect banner uses zoom_had_connection + zoom_connected instead.
     zoom_revoked: bool
+    # True when a Zoom integration row exists for this doctor (active or
+    # disconnected). Distinguishes "never connected" from "previously
+    # connected, now dropped" without browser storage. Optional on the wire
+    # so older clients remain compatible; the server always supplies it.
+    zoom_had_connection: bool = False
     email: str | None
     onboarding_completed: bool
     practice_ready: bool
@@ -1191,9 +1200,13 @@ def settings_data(request: Request) -> SettingsData:
         view_as_active=view_as_active,
     )
 
-    zoom_integration = DoctorVideoIntegration.get(
+    zoom_integration_row = DoctorVideoIntegration.get(
         doctor_id=doctor.id, provider=VideoProvider.zoom
     )
+    zoom_connected = zoom_integration_row is not None and zoom_integration_is_active(
+        zoom_integration_row
+    )
+    zoom_had_connection = zoom_integration_row is not None
     zoom_revoked = bool(get_redis().get(zoom_revoked_redis_key(str(doctor.id))))
 
     notes_schema = cast(
@@ -1226,8 +1239,9 @@ def settings_data(request: Request) -> SettingsData:
         notes_schema=notes_schema,
         doctor_id=str(doctor.id),
         biography=doctor.biography,
-        zoom_connected=zoom_integration is not None,
+        zoom_connected=zoom_connected,
         zoom_revoked=zoom_revoked,
+        zoom_had_connection=zoom_had_connection,
         email=doctor.email,
         onboarding_completed=(
             doctor.onboarding_completed_at is not None

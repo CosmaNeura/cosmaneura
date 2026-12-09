@@ -7,13 +7,7 @@ import {
   onlyIn,
 } from "../../test/allowlist-aliases"
 import { isBetaUserEnabled } from "./beta-access"
-import {
-  hasRememberedZoomConnection,
-  isZoomEnabled,
-  rememberZoomConnection,
-  shouldShowZoomDisconnectedBanner,
-  zoomHadConnectionStorageKey,
-} from "./zoom-feature"
+import { isZoomEnabled, shouldShowZoomDisconnectedBanner } from "./zoom-feature"
 
 // Real cohort members are reached through synthetic aliases (see
 // test/allowlist-aliases.ts); every other address is hashed by the real code.
@@ -160,43 +154,92 @@ describe("isZoomEnabled", () => {
   })
 })
 
-describe("stored Zoom connection signal", () => {
-  afterEach(() => {
-    window.localStorage.clear()
-  })
-
-  it("remembers a prior connection and reads it back", () => {
-    const doctorId = "doctor_testsignal0001"
-    expect(hasRememberedZoomConnection(doctorId)).toBe(false)
-    rememberZoomConnection(doctorId)
-    expect(hasRememberedZoomConnection(doctorId)).toBe(true)
-    expect(
-      window.localStorage.getItem(zoomHadConnectionStorageKey(doctorId)),
-    ).toBe("1")
-  })
-
-  it("does not treat another doctor id as connected", () => {
-    rememberZoomConnection("doctor_a")
-    expect(hasRememberedZoomConnection("doctor_b")).toBe(false)
-  })
-
-  it("drives the banner only from the stored signal", () => {
+describe("server Zoom disconnected banner policy", () => {
+  it("hides the banner when the account never connected", () => {
     expect(
       shouldShowZoomDisconnectedBanner({
         zoomEnabled: true,
         onboardingCompleted: true,
         zoomConnected: false,
-        doctorId: "doctor_a",
+        zoomHadConnection: false,
       }),
     ).toBe(false)
-    rememberZoomConnection("doctor_a")
+  })
+
+  it("hides the banner while Zoom is connected", () => {
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: true,
+        zoomHadConnection: true,
+      }),
+    ).toBe(false)
+  })
+
+  it("shows the banner when previously connected and now dropped", () => {
     expect(
       shouldShowZoomDisconnectedBanner({
         zoomEnabled: true,
         onboardingCompleted: true,
         zoomConnected: false,
-        doctorId: "doctor_a",
+        zoomHadConnection: true,
       }),
     ).toBe(true)
+  })
+
+  it("shows the dropped banner with empty browser storage (server signal only)", () => {
+    window.localStorage.clear()
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: true,
+      }),
+    ).toBe(true)
+    expect(window.localStorage.length).toBe(0)
+  })
+
+  it("does not use zoom_revoked or localStorage as the banner gate", () => {
+    window.localStorage.setItem("cosmas.zoom.had-connection:doctor_x", "1")
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: false,
+      }),
+    ).toBe(false)
+  })
+
+  it("treats a missing zoom_had_connection field as never connected (old API)", () => {
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: false,
+        zoomHadConnection: null,
+      }),
+    ).toBe(false)
+  })
+
+  it("ignores an unknown new field when the account is connected (new API, old web shape)", () => {
+    // Connected always wins; optional had-connection cannot force a banner.
+    expect(
+      shouldShowZoomDisconnectedBanner({
+        zoomEnabled: true,
+        onboardingCompleted: true,
+        zoomConnected: true,
+        zoomHadConnection: true,
+      }),
+    ).toBe(false)
   })
 })

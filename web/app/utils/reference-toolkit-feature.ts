@@ -55,14 +55,26 @@ export function isReferenceToolkitEnabled(
   return environment === "local"
 }
 
-// Core's lab-entry/interpretation pilot has an independent release latch.
-// The server also requires REFERENCE_LABS_ENABLED and the existing cohort;
-// this build flag only controls presentation and cannot grant API access.
+// Core's lab-entry/interpretation pilot has an independent release latch and
+// its own cohort check. It must NOT inherit the toolkit everyone-on path:
+// Labs stay closed while the toolkit is open for everyone unless this latch
+// is on, and even then production uses today's empty explicit list only.
+// The server mirrors this in app/services/reference_labs_gate.py.
 export function isReferenceLabsEnabled(
   email: string | null | undefined,
 ): boolean {
-  return (
-    import.meta.env.VITE_REFERENCE_LABS_ENABLED === "true" &&
-    isReferenceToolkitEnabled(email)
-  )
+  if (import.meta.env.VITE_REFERENCE_LABS_ENABLED !== "true") return false
+  if (!email) return false
+
+  const environment = getDeploymentEnvironment()
+
+  if (environment === "staging") {
+    return isEmailInAllowlist(email, STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
+  }
+
+  if (environment === "production") {
+    return isEmailInAllowlist(email, PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
+  }
+
+  return environment === "local"
 }

@@ -33,44 +33,18 @@ function isExactStagingOrigin(): boolean {
   }
 }
 
-export const ZOOM_HAD_CONNECTION_STORAGE_PREFIX = "cosmas.zoom.had-connection:"
-
-export function zoomHadConnectionStorageKey(doctorId: string): string {
-  return `${ZOOM_HAD_CONNECTION_STORAGE_PREFIX}${doctorId}`
-}
-
-/** Persist that this account had a live Zoom connection (banner signal). */
-export function rememberZoomConnection(doctorId: string): void {
-  try {
-    window.localStorage.setItem(zoomHadConnectionStorageKey(doctorId), "1")
-  } catch {
-    // Private mode / quota — banner stays hidden rather than false-positive.
-  }
-}
-
-/** True when this browser previously saw zoom_connected for this doctor. */
-export function hasRememberedZoomConnection(doctorId: string): boolean {
-  try {
-    return (
-      window.localStorage.getItem(zoomHadConnectionStorageKey(doctorId)) === "1"
-    )
-  } catch {
-    return false
-  }
-}
-
-/** Persistent banner: only after a prior live connection dropped. */
+/** Persistent banner: only after a prior live connection dropped on the server. */
 export function shouldShowZoomDisconnectedBanner(input: {
   zoomEnabled: boolean
   onboardingCompleted: boolean
   zoomConnected: boolean
-  doctorId: string | null | undefined
+  // Optional so mixed web/API versions stay safe: missing field => no banner.
+  zoomHadConnection?: boolean | null
 }): boolean {
   if (!input.zoomEnabled) return false
   if (!input.onboardingCompleted) return false
   if (input.zoomConnected) return false
-  if (!input.doctorId) return false
-  return hasRememberedZoomConnection(input.doctorId)
+  return input.zoomHadConnection === true
 }
 
 export function isZoomEnabled(email: string | null | undefined): boolean {

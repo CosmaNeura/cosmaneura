@@ -130,9 +130,27 @@ describe("independent lab release gate", () => {
     vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
     expect(isReferenceLabsEnabled(MEMBER)).toBe(true)
     expect(isReferenceLabsEnabled("stranger@example.com")).toBe(false)
-    // Production toolkit everyone-on must not open Labs (separate latch).
+  })
+
+  it("stays off in production while the toolkit is open for everyone", () => {
     vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
-    vi.stubEnv("VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE", "false")
+    vi.stubEnv("VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE", undefined)
+    expect(isReferenceToolkitEnabled("stranger@example.com")).toBe(true)
+
+    vi.stubEnv("VITE_REFERENCE_LABS_ENABLED", undefined)
+    expect(isReferenceLabsEnabled("stranger@example.com")).toBe(false)
     expect(isReferenceLabsEnabled(MEMBER)).toBe(false)
+
+    // Own switch on still uses today's empty prod list — not toolkit everyone-on.
+    vi.stubEnv("VITE_REFERENCE_LABS_ENABLED", "true")
+    expect(isReferenceLabsEnabled("stranger@example.com")).toBe(false)
+    expect(isReferenceLabsEnabled(MEMBER)).toBe(false)
+  })
+
+  it("turns on only with its own switch for the staging cohort", () => {
+    vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
+    vi.stubEnv("VITE_REFERENCE_LABS_ENABLED", "true")
+    expect(isReferenceLabsEnabled(MEMBER)).toBe(true)
+    expect(isReferenceLabsEnabled("stranger@example.com")).toBe(false)
   })
 })

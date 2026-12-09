@@ -699,7 +699,7 @@ def _resolve_host_id(redis, meeting_id: str, participant: dict) -> str | None:
             & (DoctorVideoIntegration.provider_user_id == candidate)
         ).first(),
     )
-    if not integration:
+    if not integration or not zoom_service.zoom_integration_is_active(integration):
         return None
 
     log.info(
