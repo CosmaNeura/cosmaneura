@@ -81,9 +81,11 @@ still pins the extras name wiring.
 ## Rollback
 
 1. **Off switch (no revert):** set `ZOOM_PROD_OPEN_FOR_EVERYONE=false` (and the
-   matching web `VITE_BETA_PROD_OPEN_FOR_EVERYONE=false` on the next Release if
+   GitHub Actions variable `VITE_BETA_PROD_OPEN_FOR_EVERYONE=false` before the next Release if
    the UI must also fall back). Backend and web ship together on Release (see
    `.github/workflows/release_verified_candidate.yml`).
+   For the reference toolkit, use `VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE=false`.
+   Each web setting takes effect when the rebuilt website is released.
 2. **Full revert:** revert the everyone-on commit(s). The allowlist lists and
    extras setting remain; behavior returns to the pre-CTO-45 cut.
 
@@ -94,11 +96,11 @@ Scribe, and Recall bot time limits are out of scope. No `automatic_leave` and
 no Recall config changes land with this cut.
 
 The "Zoom not connected" banner (`ZoomConnectionAlert`) shows only when
-`GET /settings` reports `zoom_had_connection` from a non-`invalid_grant`
-refresh failure that left an inactive integration row, and
+`GET /settings` reports `zoom_had_connection` after Zoom rejected the stored refresh token
+and the server cleared both credentials, and
 `zoom_connected` is false. `invalid_grant` (marketplace uninstall) and
 intentional disconnect delete the row, so those accounts get no banner.
-Never connected and browser storage are not signals. Onboarding keeps
+Temporary Zoom errors preserve credentials for the next refresh. Onboarding keeps
 "Skip for now".
 
 ## Synthetic appointments for the staging test doctor

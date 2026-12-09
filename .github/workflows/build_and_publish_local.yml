@@ -556,6 +556,8 @@ jobs:
       - name: Resolve production frontend build configuration
         env:
           FRONTEND_ENV_SOURCE: .env.production.frontend
+          VITE_BETA_PROD_OPEN_FOR_EVERYONE: ${{ vars.VITE_BETA_PROD_OPEN_FOR_EVERYONE || 'true' }}
+          VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE: ${{ vars.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE || 'true' }}
           JAVASCRIPT_BUILD_ENV_JSON: ${{ runner.temp }}/production-frontend-build.json
           JAVASCRIPT_SESSION_PREP_ADMISSION_JSON: ${{ runner.temp }}/production-session-prep-admission.json
           SESSION_PREP_FRONTEND_ENABLED: ${{ inputs.production_session_prep_frontend_enabled && 'true' || 'false' }}
@@ -574,6 +576,8 @@ jobs:
               VITE_POSTHOG_KEY,
               VITE_PYTHON_URL,
               VITE_SENTRY_DSN,
+              VITE_BETA_PROD_OPEN_FOR_EVERYONE: (env.VITE_BETA_PROD_OPEN_FOR_EVERYONE // "true"),
+              VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE: (env.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE // "true"),
               VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED: "false",
               VITE_SOVEREIGN_PROVIDER_URL
             } | if all(.[]; type == "string" and length > 0 and (contains("\u0000") | not)) and (.VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED == "true" or .VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED == "false") then . else error("frontend build configuration is incomplete") end' \
@@ -689,6 +693,8 @@ jobs:
       - name: Resolve fresh production frontend configuration for comparison
         env:
           FRONTEND_ENV_SOURCE: .env.production.frontend
+          VITE_BETA_PROD_OPEN_FOR_EVERYONE: ${{ vars.VITE_BETA_PROD_OPEN_FOR_EVERYONE || 'true' }}
+          VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE: ${{ vars.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE || 'true' }}
           JAVASCRIPT_BUILD_ENV_JSON: ${{ runner.temp }}/production-frontend-build.json
           JAVASCRIPT_SESSION_PREP_ADMISSION_JSON: ${{ runner.temp }}/production-session-prep-admission.json
           SESSION_PREP_FRONTEND_ENABLED: ${{ inputs.production_session_prep_frontend_enabled && 'true' || 'false' }}
@@ -707,6 +713,8 @@ jobs:
               VITE_POSTHOG_KEY,
               VITE_PYTHON_URL,
               VITE_SENTRY_DSN,
+              VITE_BETA_PROD_OPEN_FOR_EVERYONE: (env.VITE_BETA_PROD_OPEN_FOR_EVERYONE // "true"),
+              VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE: (env.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE // "true"),
               VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED: "false",
               VITE_SOVEREIGN_PROVIDER_URL
             } | if all(.[]; type == "string" and length > 0 and (contains("\u0000") | not)) and (.VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED == "true" or .VITE_SOVEREIGN_PLATFORM_AUTHORITY_ENABLED == "false") then . else error("frontend build configuration is incomplete") end' \

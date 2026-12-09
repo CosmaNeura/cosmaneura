@@ -30,6 +30,7 @@ from activemodel.session_manager import get_session
 from app.models.doctor import Doctor
 from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
 from app.models.view_as import ViewAsSession
+from sqlalchemy.orm import defer
 from sqlmodel import select
 
 ZOOM_AUTHORIZE_URL = "https://zoom.us/oauth/authorize"
@@ -227,6 +228,9 @@ def zoom_oauth_callback(
             return _clear_browser_binding(_authorization_error_response())
         integration = session.exec(
             select(DoctorVideoIntegration)
+            .options(
+                defer("*")
+            )  # Replace credentials even if old ciphertext is unreadable.
             .where(
                 DoctorVideoIntegration.doctor_id == locked_doctor.id,
                 DoctorVideoIntegration.provider == VideoProvider.zoom,

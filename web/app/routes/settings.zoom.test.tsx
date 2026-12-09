@@ -28,7 +28,7 @@ vi.mock("~/utils/terminology", async (importOriginal) => {
   return { ...actual, useTerminology: () => actual.getTerminology(null) }
 })
 
-function renderZoom(zoomConnected = true, zoomHadConnection = false) {
+function renderZoom(zoomConnected = true, zoomCanDisconnect = false) {
   const router = createMemoryRouter(
     [
       {
@@ -37,7 +37,7 @@ function renderZoom(zoomConnected = true, zoomHadConnection = false) {
         element: (
           <ZoomConnect
             zoomConnected={zoomConnected}
-            zoomHadConnection={zoomHadConnection}
+            zoomCanDisconnect={zoomCanDisconnect}
           />
         ),
       },
@@ -73,7 +73,7 @@ describe("Zoom disconnect", () => {
 
   it.each([
     ["healthy", true, false],
-    ["dropped", false, true],
+    ["dropped or damaged", false, true],
   ] as const)(
     "disconnects a %s connection after confirmation",
     async (_state, connected, dropped) => {

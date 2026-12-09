@@ -13,7 +13,6 @@ from app.configuration.redis import get_redis
 from app.server import api_app
 from app.services import zoom as zoom_service
 from app.services.zoom import (
-    mark_zoom_integration_unplanned_drop,
     zoom_revoked_redis_key,
 )
 
@@ -37,37 +36,29 @@ def _authed_doctor() -> Doctor:
     return doctor
 
 
-def _make_integration(doctor: Doctor) -> DoctorVideoIntegration:
+def _make_integration(
+    doctor: Doctor, *, expired: bool = True
+) -> DoctorVideoIntegration:
     existing = DoctorVideoIntegration.get(
         doctor_id=doctor.id, provider=VideoProvider.zoom
     )
     if existing is not None:
         existing.delete()
+    lifetime = timedelta(minutes=-1) if expired else timedelta(hours=1)
     return DoctorVideoIntegration(
         doctor_id=doctor.id,
         provider=VideoProvider.zoom,
         provider_user_id="zoom_banner_host",
         access_token="access_token",
         refresh_token="refresh_token",
-        # Force refresh on next token fetch.
-        token_expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        token_expires_at=datetime.now(timezone.utc) + lifetime,
     ).save()
 
 
-def _expired_refresh_response(*, status_code: int, body: dict | None) -> MagicMock:
-    response = MagicMock()
-    response.status_code = status_code
-    response.is_success = 200 <= status_code < 300
-    if body is None:
-        response.json.side_effect = ValueError("no json")
-    else:
-        response.json.return_value = body
-    response.raise_for_status.side_effect = httpx.HTTPStatusError(
-        "refresh failed",
-        request=MagicMock(),
-        response=response,
+def _expired_refresh_response(*, status_code: int, body: dict) -> httpx.Response:
+    return httpx.Response(
+        status_code, json=body, request=httpx.Request("POST", "https://zoom.invalid")
     )
-    return response
 
 
 def test_settings_never_connected_has_no_had_connection(
@@ -94,14 +85,7 @@ def test_settings_connected_has_no_had_connection_flag(
 ):
     """Active rows are connected; had-connection is only for kept inactive rows."""
     doctor = _authed_doctor()
-    DoctorVideoIntegration(
-        doctor_id=doctor.id,
-        provider=VideoProvider.zoom,
-        provider_user_id="zoom_banner_host",
-        access_token="access_token",
-        refresh_token="refresh_token",
-        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    ).save()
+    _make_integration(doctor, expired=False)
 
     resp = authenticated_client.get(api_app.url_path_for("settings_data"))
     assert resp.status_code == status.HTTP_200_OK
@@ -134,7 +118,7 @@ def test_settings_invalid_grant_deletes_row_no_banner(
     assert data["zoom_revoked"] is True
 
 
-def test_settings_other_refresh_failure_keeps_inactive_row_and_had_connection(
+def test_settings_rejected_token_keeps_inactive_row_and_shows_banner(
     authenticated_client: TestClient,
 ):
     doctor = _authed_doctor()
@@ -142,7 +126,10 @@ def test_settings_other_refresh_failure_keeps_inactive_row_and_had_connection(
 
     with patch("app.services.zoom.httpx.Client") as mock_client:
         mock_client.return_value.__enter__.return_value.post.return_value = (
-            _expired_refresh_response(status_code=503, body={"error": "server_error"})
+            _expired_refresh_response(
+                status_code=400,
+                body={"error": "invalid_request", "reason": "Invalid Token!"},
+            )
         )
         with pytest.raises(httpx.HTTPStatusError):
             zoom_service._get_doctor_token(integration, force=True)
@@ -163,14 +150,7 @@ def test_settings_intentional_disconnect_deletes_row_no_banner(
     authenticated_client: TestClient,
 ):
     doctor = _authed_doctor()
-    DoctorVideoIntegration(
-        doctor_id=doctor.id,
-        provider=VideoProvider.zoom,
-        provider_user_id="zoom_banner_host",
-        access_token="access_token",
-        refresh_token="refresh_token",
-        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    ).save()
+    _make_integration(doctor, expired=False)
 
     mock_response = MagicMock()
     mock_response.is_success = True
@@ -201,15 +181,13 @@ def test_settings_disconnect_after_unplanned_drop_deletes_inactive_row(
     authenticated_client: TestClient,
 ):
     doctor = _authed_doctor()
-    integration = DoctorVideoIntegration(
-        doctor_id=doctor.id,
-        provider=VideoProvider.zoom,
-        provider_user_id="zoom_banner_host",
-        access_token="access_token",
-        refresh_token="refresh_token",
-        token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    ).save()
-    mark_zoom_integration_unplanned_drop(integration)
+    integration = _make_integration(doctor, expired=False)
+    with patch("app.services.zoom.httpx.Client") as client:
+        client.return_value.__enter__.return_value.post.return_value = (
+            _expired_refresh_response(status_code=400, body={"error": "invalid_token"})
+        )
+        with pytest.raises(httpx.HTTPStatusError):
+            zoom_service._get_doctor_token(integration, force=True)
 
     assert (
         DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
@@ -284,6 +262,10 @@ def test_disconnect_with_unreadable_token_and_unavailable_toast_cache(
             {"id": integration.id.uuid},
         )
         session.commit()
+    settings = authenticated_client.get(api_app.url_path_for("settings_data"))
+    assert settings.status_code == 200
+    assert settings.json()["zoom_can_disconnect"] is True
+    assert settings.json()["zoom_had_connection"] is False
     with (
         patch("app.services.zoom.httpx.Client") as client,
         patch("app.routes.internal.get_redis") as cache,
@@ -302,6 +284,7 @@ def test_incomplete_credentials_do_not_imply_an_unexpected_drop(authenticated_cl
     integration.save()
 
     settings = authenticated_client.get(api_app.url_path_for("settings_data")).json()
+    assert settings["zoom_can_disconnect"] is True
     assert settings["zoom_connected"] is False
     assert settings["zoom_had_connection"] is False
     with patch("app.services.zoom.httpx.Client") as client:
@@ -313,3 +296,77 @@ def test_incomplete_credentials_do_not_imply_an_unexpected_drop(authenticated_cl
         )
         client.assert_not_called()
     assert zoom_service.get_zoom_integration_row(doctor) is None
+
+
+@pytest.mark.parametrize("failure", [429, 503, httpx.ReadTimeout("timeout")])
+def test_temporary_failure_retries_existing_grant(authenticated_client, failure):
+    doctor = _authed_doctor()
+    row = _make_integration(doctor)
+    response = httpx.Response(
+        200,
+        json={
+            "access_token": "new-access",
+            "refresh_token": "rotated",
+            "expires_in": 3600,
+        },
+        request=httpx.Request("POST", "https://zoom.invalid"),
+    )
+    with patch("app.services.zoom.httpx.Client") as client:
+        post = client.return_value.__enter__.return_value.post
+        post.side_effect = [
+            failure
+            if isinstance(failure, Exception)
+            else httpx.Response(failure, request=response.request),
+            response,
+        ]
+        with pytest.raises(httpx.HTTPError):
+            zoom_service._get_doctor_token(row)
+        settings = authenticated_client.get(
+            api_app.url_path_for("settings_data")
+        ).json()
+        assert settings["zoom_connected"] and not settings["zoom_had_connection"]
+        assert zoom_service._get_doctor_token(row) == "new-access"
+        assert [c.kwargs["data"]["refresh_token"] for c in post.call_args_list] == [
+            "refresh_token"
+        ] * 2
+
+
+@pytest.mark.committed_database
+@pytest.mark.parametrize("reply", ["invalid_grant", "invalid_token", "success"])
+def test_reconnect_during_refresh_preserves_new_credentials(
+    authenticated_client, reply
+):
+    doctor = _authed_doctor()
+    row = _make_integration(doctor)
+
+    def reconnect_then_reply(*args, **kwargs):
+        fresh = DoctorVideoIntegration.one(id=row.id)
+        fresh.access_token, fresh.refresh_token = (
+            "reconnected-access",
+            "reconnected-refresh",
+        )
+        fresh.save()
+        return (
+            httpx.Response(
+                200,
+                json={
+                    "access_token": "stale",
+                    "refresh_token": "stale",
+                    "expires_in": 3600,
+                },
+            )
+            if reply == "success"
+            else _expired_refresh_response(status_code=400, body={"error": reply})
+        )
+
+    with patch("app.services.zoom.httpx.Client") as client:
+        client.return_value.__enter__.return_value.post.side_effect = (
+            reconnect_then_reply
+        )
+        with pytest.raises(zoom_service.ZoomIntegrationInvalid):
+            zoom_service._get_doctor_token(row)
+    fresh = DoctorVideoIntegration.one(id=row.id)
+    assert (fresh.access_token, fresh.refresh_token) == (
+        "reconnected-access",
+        "reconnected-refresh",
+    )

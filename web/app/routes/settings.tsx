@@ -585,10 +585,10 @@ function NoteUpload({
 
 export function ZoomConnect({
   zoomConnected,
-  zoomHadConnection = false,
+  zoomCanDisconnect = false,
 }: {
   zoomConnected: boolean
-  zoomHadConnection?: boolean
+  zoomCanDisconnect?: boolean
 }) {
   const t = useTerminology()
   const revalidator = useRevalidator()
@@ -633,7 +633,7 @@ export function ZoomConnect({
     revalidator.revalidate()
   }
 
-  if (!zoomEnabled) {
+  if (!zoomEnabled && !zoomCanDisconnect && !zoomConnected) {
     return (
       <section className="prose-headings prose w-full max-w-2xl space-y-4">
         <div className="flex items-center gap-2">
@@ -659,7 +659,7 @@ export function ZoomConnect({
         and generate visit notes.
       </p>
 
-      {(zoomConnected || zoomHadConnection) && (
+      {(zoomConnected || zoomCanDisconnect) && (
         <div className="flex items-center gap-4">
           {zoomConnected && (
             <div className="flex items-center gap-2 text-sm">
@@ -685,7 +685,7 @@ export function ZoomConnect({
           />
         </div>
       )}
-      {!zoomConnected && (
+      {zoomEnabled && !zoomConnected && (
         <>
           <div className="text-muted-foreground bg-muted/40 rounded-md border p-3 text-xs leading-relaxed">
             <p className="mb-2">
@@ -1000,7 +1000,10 @@ export default function SettingsPage({ loaderData }: Route.ComponentProps) {
               <SettingsAnchorTarget anchor={ANCHORS.zoom}>
                 <ZoomConnect
                   zoomConnected={loaderData.zoom_connected}
-                  zoomHadConnection={loaderData.zoom_had_connection}
+                  zoomCanDisconnect={
+                    loaderData.zoom_can_disconnect ??
+                    loaderData.zoom_had_connection
+                  }
                 />
               </SettingsAnchorTarget>
               {referenceToolkitEnabled && (

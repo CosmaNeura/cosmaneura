@@ -6,7 +6,14 @@ import type { PracticeRosterMember } from "~/configuration/client"
 import type { PracticeStatus } from "~/lib/practice-api"
 
 import SettingsPage, { clientLoader } from "./settings"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 
 const client = vi.hoisted(() => ({
   settingsData: vi.fn(),
@@ -179,6 +186,31 @@ beforeEach(() => {
     sha256: "f".repeat(64),
     html: "<p>Current synthetic agreement text</p>",
   })
+})
+
+it("lets a doctor remove an incomplete Zoom record from Settings", async () => {
+  practiceApi.getPractice.mockResolvedValue(practice())
+  const settings = await client.settingsData()
+  client.settingsData.mockResolvedValueOnce({
+    ...settings,
+    data: {
+      ...settings.data,
+      zoom_can_disconnect: true,
+      zoom_had_connection: false,
+    },
+  })
+  client.zoomDisconnect.mockResolvedValue({ error: undefined })
+  openSettings()
+  fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }))
+  fireEvent.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Disconnect",
+    }),
+  )
+  await waitFor(() => expect(client.zoomDisconnect).toHaveBeenCalledOnce())
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull(),
+  )
 })
 
 describe("settings practice roster", () => {

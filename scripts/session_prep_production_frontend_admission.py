@@ -43,6 +43,12 @@ PUBLIC_KEYS = frozenset(
         "VITE_SOVEREIGN_PROVIDER_URL",
     }
 )
+ROLLOUT_KEYS = frozenset(
+    {
+        "VITE_BETA_PROD_OPEN_FOR_EVERYONE",
+        "VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE",
+    }
+)
 WORKFLOW_REF = (
     "CosmaNeura/cosmaneura/.github/workflows/"
     "build_and_publish_local.yml@refs/heads/master"
@@ -94,7 +100,10 @@ def digest(value: object) -> str:
 
 def configuration(raw: bytes) -> dict[str, str]:
     value = decode(raw)
-    require(set(value) == PUBLIC_KEYS)
+    require(set(value) in (PUBLIC_KEYS, PUBLIC_KEYS | ROLLOUT_KEYS))
+    require(
+        all(value[k] in ("true", "false") for k in ROLLOUT_KEYS.intersection(value))
+    )
     require(
         all(
             type(item) is str
