@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlmodel import select
 
@@ -77,12 +77,21 @@ def validate_target(env: Mapping[str, str], host: str, database: str) -> None:
         url.scheme not in {"postgresql", "postgresql+psycopg"}
         or url.hostname != host.lower()
         or url.path != f"/{database}"
-        or url.query
         or url.fragment
     ):
         raise SeedRefused(
             "DATABASE_URL does not match the verified staging host and name"
         )
+    if url.query:
+        pairs = parse_qsl(url.query, keep_blank_values=True)
+        if (
+            len(pairs) != 1
+            or pairs[0][0] != "sslmode"
+            or pairs[0][1] not in {"require", "verify-full"}
+        ):
+            raise SeedRefused(
+                "query: only sslmode=require or sslmode=verify-full allowed"
+            )
 
 
 def planned_appointments(now: datetime, count: int) -> list[dict[str, Any]]:

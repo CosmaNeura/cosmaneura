@@ -40,6 +40,31 @@ def check(env, host=STAGING_HOST, database="staging"):
     SCRIPT["validate_target"](env, host, database)
 
 
+SYNTHETIC_HOST = "staging.example.invalid"
+SYNTHETIC_USER = "synthetic-operator"
+SYNTHETIC_PASSWORD = "fake-password-not-real"
+SYNTHETIC_DATABASE = "synthetic_staging"
+SYNTHETIC_BASE = (
+    f"postgresql://{SYNTHETIC_USER}:{SYNTHETIC_PASSWORD}"
+    f"@{SYNTHETIC_HOST}:5432/{SYNTHETIC_DATABASE}"
+)
+
+
+def synthetic_env(**changes):
+    env = {
+        "PYTHON_ENV": "staging",
+        "STAGING_SEED_SYNTHETIC_ONLY": "yes",
+        "AUTO_MIGRATE_ON_STARTUP": "false",
+        "DATABASE_URL": SYNTHETIC_BASE,
+    }
+    env.update(changes)
+    return {key: value for key, value in env.items() if value is not None}
+
+
+def check_synthetic(env, host=SYNTHETIC_HOST, database=SYNTHETIC_DATABASE):
+    SCRIPT["validate_target"](env, host, database)
+
+
 def test_staging_target_is_accepted():
     check(valid_env())
     check(
@@ -47,6 +72,53 @@ def test_staging_target_is_accepted():
             DATABASE_URL=f"postgresql+psycopg://u:p@{STAGING_HOST.upper()}/staging"
         )
     )
+
+
+@pytest.mark.parametrize("sslmode", ["require", "verify-full"])
+def test_single_allowed_sslmode_query_is_accepted(sslmode):
+    check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?sslmode={sslmode}"))
+
+
+def test_empty_query_is_still_accepted():
+    check_synthetic(synthetic_env(DATABASE_URL=SYNTHETIC_BASE))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "host=other.example.invalid",
+        "sslmode=require&application_name=seed",
+        "sslmode=require&sslmode=require",
+        "sslmode=disable",
+        "sslmode=prefer",
+        "sslmode=",
+    ],
+)
+def test_disallowed_query_is_refused_with_named_part(query):
+    with pytest.raises(
+        SCRIPT["SeedRefused"],
+        match=r"^query: only sslmode=require or sslmode=verify-full allowed$",
+    ):
+        check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?{query}"))
+
+
+def test_query_refusal_message_contains_no_input_values():
+    url = (
+        f"postgresql://{SYNTHETIC_USER}:{SYNTHETIC_PASSWORD}"
+        f"@{SYNTHETIC_HOST}:5432/{SYNTHETIC_DATABASE}?sslmode=disable"
+    )
+    with pytest.raises(SCRIPT["SeedRefused"]) as raised:
+        check_synthetic(synthetic_env(DATABASE_URL=url))
+    message = str(raised.value)
+    for value in (
+        SYNTHETIC_HOST,
+        SYNTHETIC_USER,
+        SYNTHETIC_PASSWORD,
+        SYNTHETIC_DATABASE,
+        url,
+        "disable",
+    ):
+        assert value not in message
 
 
 @pytest.mark.parametrize(
