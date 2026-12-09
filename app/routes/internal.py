@@ -1120,14 +1120,16 @@ class SettingsData(BaseModel, extra="forbid"):
     notes_schema: list[DoctorNoteSchema]
     biography: str | None
     zoom_connected: bool
-    # True until acked after an unplanned Zoom grant drop (invalid_grant on
-    # refresh). One-time toast only; intentional disconnect and marketplace
-    # deauthorize/revoke delete the row and do not set this flag.
+    # True until acked when Zoom returned invalid_grant on the doctor's
+    # refresh token (uninstall from marketplace.zoom.us, or admin revoke).
+    # The frontend uses this to fire a one-time toast; the persistent
+    # reconnect banner uses zoom_had_connection instead.
     zoom_revoked: bool
-    # True when a Zoom integration row still exists (active, or inactive after
-    # an unplanned drop). Intentional disconnect and deauthorize/revoke delete
-    # the row, so this stays false and the reconnect banner stays off.
-    # Optional on the wire for mixed clients; the server always supplies it.
+    # True only when an inactive Zoom integration row remains after a
+    # non-invalid_grant refresh failure (credentials cleared in place).
+    # invalid_grant and intentional disconnect delete the row, so this stays
+    # false and the reconnect banner stays off. Optional on the wire for
+    # mixed clients; the server always supplies it.
     zoom_had_connection: bool = False
     email: str | None
     onboarding_completed: bool
@@ -1205,7 +1207,11 @@ def settings_data(request: Request) -> SettingsData:
     zoom_connected = zoom_integration_row is not None and zoom_integration_is_active(
         zoom_integration_row
     )
-    zoom_had_connection = zoom_integration_row is not None
+    # Kept inactive row only (non-invalid_grant refresh failure).
+    zoom_had_connection = (
+        zoom_integration_row is not None
+        and not zoom_integration_is_active(zoom_integration_row)
+    )
     zoom_revoked = bool(get_redis().get(zoom_revoked_redis_key(str(doctor.id))))
 
     notes_schema = cast(
