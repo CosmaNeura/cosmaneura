@@ -13,6 +13,7 @@ from app.configuration.server import API_BASE_URL
 from app.configuration.zoom import (
     ZOOM_DURABLE_CAPTURE_BINDINGS_ENABLED,
     ZOOM_PROD_EXTRA_EMAIL_DIGESTS,
+    ZOOM_PROD_OPEN_FOR_EVERYONE,
     ZOOM_WATCHDOG_ENABLED,
 )
 from app.environments import is_production, is_staging
@@ -66,14 +67,15 @@ _OBF_URL_TOKEN_TTL_SECONDS = 60
 _LIFECYCLE_LOCK_TIMEOUT_SECONDS = 180
 _LIFECYCLE_LOCK_BLOCKING_TIMEOUT_SECONDS = 90
 
-# Zoom bot dispatch is gated by an explicit per-environment allowlist. Staging
-# and production are separate Zoom apps, but the same account can be connected
-# in both; gating keeps the staging test account out of production (and vice
-# versa) so one real meeting never gets two bots.
+# Zoom bot dispatch is gated per environment. Staging and production are
+# separate Zoom apps, but the same account can be connected in both; the
+# staging-only accounts below stay out of production so one real meeting never
+# gets two bots.
 #   - staging:    only the dedicated reviewer and two synthetic lab accounts
-#   - production: only the specific beta accounts below
+#   - production: every account when ZOOM_PROD_OPEN_FOR_EVERYONE is on (default);
+#                 otherwise today's allowlist below plus ZOOM_PROD_EXTRA_EMAIL_DIGESTS
 #   - dev/test:   no gating (real bots aren't dispatched there anyway)
-# The frontend mirrors these allowlists in web/app/utils/zoom-feature.ts.
+# The frontend mirrors this in web/app/utils/zoom-feature.ts.
 # See _start_appointment_session.
 STAGING_ZOOM_EMAILS = frozenset(
     {
@@ -82,11 +84,9 @@ STAGING_ZOOM_EMAILS = frozenset(
         "scribe-lab-b+clerk_test@cosmaneura.com",
     }
 )
-# TEMPORARY test-window cut: by default only the owner's account keeps the
-# production meeting bot (one built-in entry, stored as a one-way digest; see
-# app/services/email_allowlist.py). Other accounts are added by configuration,
-# not code: set ZOOM_PROD_EXTRA_EMAIL_DIGESTS (app/configuration/zoom.py). Steps
-# are in docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md.
+# Fallback production allowlist when ZOOM_PROD_OPEN_FOR_EVERYONE is off. One
+# built-in digest (see app/services/email_allowlist.py); extras come from
+# ZOOM_PROD_EXTRA_EMAIL_DIGESTS. docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md.
 PROD_ZOOM_EMAIL_DIGESTS = frozenset(
     {
         "98b2d6355547e19446f010500cfb3df8ce41f89f7df64c885422a9cca7303971",
@@ -97,14 +97,30 @@ PROD_ZOOM_EMAIL_DIGESTS = frozenset(
 SideEffectBoundary = Callable[[], None]
 
 
+def production_zoom_fallback_digests() -> frozenset[str]:
+    """Today's production Zoom allowlist (built-in plus configured extras)."""
+
+    return PROD_ZOOM_EMAIL_DIGESTS | ZOOM_PROD_EXTRA_EMAIL_DIGESTS
+
+
 def zoom_bot_email_allowed(email: str | None) -> bool:
+    """Single production/staging Zoom-bot access check.
+
+    Bot dispatch (`_start_appointment_session`) and capture authorization
+    (`capture_available_for_doctor`) both call this. Keep that as the only gate.
+    """
+
     normalized_email = (email or "").strip().lower()
     if is_staging():
         return normalized_email in STAGING_ZOOM_EMAILS
     if is_production():
-        return email_in_allowlist(
-            normalized_email, PROD_ZOOM_EMAIL_DIGESTS | ZOOM_PROD_EXTRA_EMAIL_DIGESTS
-        )
+        # Staging-only accounts never receive a production bot (second-bot risk).
+        # This is not a blocklist for real users.
+        if normalized_email in STAGING_ZOOM_EMAILS:
+            return False
+        if ZOOM_PROD_OPEN_FOR_EVERYONE:
+            return bool(normalized_email)
+        return email_in_allowlist(normalized_email, production_zoom_fallback_digests())
     # Development/test never dispatches a real bot unless the provider clients
     # are explicitly substituted, so local integration tests stay ungated.
     return True

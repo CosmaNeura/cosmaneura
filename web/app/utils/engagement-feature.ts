@@ -1,6 +1,6 @@
-// The engagement-role ("personality") badge on the note detail page is gated to
-// the same shared per-environment beta allowlist as Zoom (see beta-access.ts),
-// so in production only the explicit beta accounts can see it.
+// The engagement-role ("personality") badge on the note detail page shares the
+// beta gate with Zoom (see beta-access.ts). In production the everyone-on latch
+// opens it for every account; staging keeps today's allowlist.
 import { isBetaUserEnabled } from "./beta-access"
 
 export function isEngagementEnabled(email: string | null | undefined): boolean {

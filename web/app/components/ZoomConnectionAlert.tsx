@@ -6,7 +6,11 @@ import { Button } from "@/components/ui/button"
 import { zoomAuthUrl, zoomRevokedAck } from "~/configuration/client"
 import { SETTINGS_STALE_TIME } from "~/configuration/tanstack-query"
 import { toast } from "~/hooks/use-toast"
-import { isZoomEnabled } from "~/utils/zoom-feature"
+import {
+  isZoomEnabled,
+  rememberZoomConnection,
+  shouldShowZoomDisconnectedBanner,
+} from "~/utils/zoom-feature"
 
 import { useUser } from "@clerk/clerk-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -36,6 +40,17 @@ export function ZoomConnectionAlert() {
   const [connecting, setConnecting] = useState(false)
 
   useEffect(() => {
+    if (!data?.doctor_id) return
+    // Stored signal: once this browser has seen a live connection, remember it
+    // so a later drop can show the banner. Never use the one-time zoom_revoked
+    // Redis flag for the persistent banner — that would nag accounts that only
+    // ever skipped Zoom after onboarding.
+    if (data.zoom_connected) {
+      rememberZoomConnection(data.doctor_id)
+    }
+  }, [data])
+
+  useEffect(() => {
     if (!data || ackedRef.current) return
     if (!data.zoom_revoked) return
     ackedRef.current = true
@@ -55,13 +70,22 @@ export function ZoomConnectionAlert() {
         }),
       )
       .catch(() => {
-        // Swallow — next page load will fall back to the persistent banner.
+        // Swallow — next page load will fall back to the persistent banner
+        // only when the stored had-connection signal is present.
       })
   }, [data, queryClient])
 
-  if (!zoomEnabled || !data) return null
-  if (!data.onboarding_completed) return null
-  if (data.zoom_connected) return null
+  if (
+    !data ||
+    !shouldShowZoomDisconnectedBanner({
+      zoomEnabled,
+      onboardingCompleted: data.onboarding_completed,
+      zoomConnected: data.zoom_connected,
+      doctorId: data.doctor_id,
+    })
+  ) {
+    return null
+  }
 
   async function onConnect() {
     setConnecting(true)

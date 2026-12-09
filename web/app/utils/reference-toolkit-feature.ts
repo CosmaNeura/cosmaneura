@@ -5,15 +5,11 @@ import { isEmailInAllowlist } from "./email-allowlist"
 // registry + resource panel, and the interaction/lab tools that build on it).
 //
 // This deliberately does NOT use the shared beta allowlist in beta-access.ts.
-// That list already carries a production cohort for the Zoom recording bot and
-// the engagement badge, so borrowing it here would render the toolkit UI for
-// production users while the server refuses every request — the feature would
-// look broken rather than hidden.
 //
-// Mirrors app/services/reference_toolkit_gate.py, including its three-way
-// environment split: staging has an explicit cohort, production is empty until
-// the staging pilot validates the feature, and local dev is ungated. Keep the
-// two lists in sync.
+// Mirrors app/services/reference_toolkit_gate.py: staging has an explicit
+// cohort; production is open for every account when the everyone-on latch is
+// on (default); off restores today's production list (empty). Local is ungated.
+// Keep the two lists in sync.
 //
 // Staging is detected from VITE_PYTHON_URL, NOT import.meta.env.MODE: deployed
 // builds run `react-router build` with no --mode, so MODE is always
@@ -28,9 +24,16 @@ const STAGING_REFERENCE_TOOLKIT_EMAIL_DIGESTS: ReadonlySet<string> = new Set([
   "8c30a75e12fcab0ccc925975fdb8aa5b40580c8cbb245fd58a7d4f80a636f3aa",
 ])
 
-// Empty until the staging pilot validates the feature.
+// Fallback when everyone-on is off. Empty today, so off means closed.
 const PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS: ReadonlySet<string> =
   new Set<string>([])
+
+export function isReferenceToolkitProdOpenForEveryone(): boolean {
+  // Default ON. Only the literal string "false" restores today's empty list.
+  return (
+    import.meta.env.VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE !== "false"
+  )
+}
 
 export function isReferenceToolkitEnabled(
   email: string | null | undefined,
@@ -44,6 +47,7 @@ export function isReferenceToolkitEnabled(
   }
 
   if (environment === "production") {
+    if (isReferenceToolkitProdOpenForEveryone()) return true
     return isEmailInAllowlist(email, PROD_REFERENCE_TOOLKIT_EMAIL_DIGESTS)
   }
 

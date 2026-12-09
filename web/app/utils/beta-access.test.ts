@@ -7,7 +7,7 @@ import {
   STAGING_BETA_DIGESTS,
   onlyIn,
 } from "../../test/allowlist-aliases"
-import { isBetaUserEnabled } from "./beta-access"
+import { isBetaProdOpenForEveryone, isBetaUserEnabled } from "./beta-access"
 
 // Real cohort members are reached through synthetic aliases (see
 // test/allowlist-aliases.ts); every other address is hashed by the real code.
@@ -61,9 +61,33 @@ describe("isBetaUserEnabled", () => {
     })
   })
 
-  describe("production — only the explicit allowlist", () => {
-    it("enables every allowlisted entry", () => {
+  describe("production — everyone-on by default", () => {
+    it("defaults the everyone-on latch on", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", undefined)
+      expect(isBetaProdOpenForEveryone()).toBe(true)
+    })
+
+    it("enables every allowlisted entry and new accounts", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      for (const alias of PROD_BETA.keys()) {
+        expect(isBetaUserEnabled(alias)).toBe(true)
+      }
+      expect(isBetaUserEnabled("new-signup@example.test")).toBe(true)
+      expect(isBetaUserEnabled("pilot-a@example.test")).toBe(true)
+    })
+
+    it("still returns false for null or empty email", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      expect(isBetaUserEnabled(null)).toBe(false)
+      expect(isBetaUserEnabled("")).toBe(false)
+    })
+  })
+
+  describe("production — off switch restores today's allowlist", () => {
+    it("enables every allowlisted entry only", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       for (const alias of PROD_BETA.keys()) {
         expect(isBetaUserEnabled(alias)).toBe(true)
       }
@@ -71,18 +95,33 @@ describe("isBetaUserEnabled", () => {
 
     it("disables the staging test account", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       expect(isBetaUserEnabled("zoom-reviewer@cosmaneura.com")).toBe(false)
     })
 
     it("disables anyone not on the allowlist", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       expect(isBetaUserEnabled("random@example.test")).toBe(false)
       expect(isBetaUserEnabled("pilot-a@example.test")).toBe(false)
     })
 
     it("does not let a digest be passed in place of an address", () => {
       vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
       expect(isBetaUserEnabled(PROD_BETA_DIGESTS[0])).toBe(false)
+    })
+
+    it("never shrinks access for list members versus everyone-on", () => {
+      vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
+      for (const alias of PROD_BETA.keys()) {
+        expect(isBetaUserEnabled(alias)).toBe(true)
+      }
+      vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", undefined)
+      for (const alias of PROD_BETA.keys()) {
+        expect(isBetaUserEnabled(alias)).toBe(true)
+      }
     })
   })
 

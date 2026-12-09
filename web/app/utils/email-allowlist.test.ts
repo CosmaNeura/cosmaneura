@@ -124,22 +124,28 @@ describe("committed cohorts", () => {
   })
 })
 
-describe("gates reject synthetic addresses", () => {
+describe("gates reject synthetic addresses on allowlist fallback", () => {
   afterEach(() => vi.unstubAllEnvs())
 
-  it("beta gate", () => {
-    for (const url of [STAGING_URL, PROD_URL]) {
-      vi.stubEnv("VITE_PYTHON_URL", url)
-      expect(isBetaUserEnabled("pilot-a@example.test")).toBe(false)
-      expect(isBetaUserEnabled(null)).toBe(false)
-    }
+  it("beta gate: staging and production-off reject synthetic addresses", () => {
+    vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
+    expect(isBetaUserEnabled("pilot-a@example.test")).toBe(false)
+    expect(isBetaUserEnabled(null)).toBe(false)
+
+    vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+    vi.stubEnv("VITE_BETA_PROD_OPEN_FOR_EVERYONE", "false")
+    expect(isBetaUserEnabled("pilot-a@example.test")).toBe(false)
+    expect(isBetaUserEnabled(null)).toBe(false)
   })
 
-  it("toolkit gate", () => {
-    for (const url of [STAGING_URL, PROD_URL]) {
-      vi.stubEnv("VITE_PYTHON_URL", url)
-      expect(isReferenceToolkitEnabled("pilot-a@example.test")).toBe(false)
-      expect(isReferenceLabsEnabled("pilot-a@example.test")).toBe(false)
-    }
+  it("toolkit gate: staging and production-off reject synthetic addresses", () => {
+    vi.stubEnv("VITE_PYTHON_URL", STAGING_URL)
+    expect(isReferenceToolkitEnabled("pilot-a@example.test")).toBe(false)
+    expect(isReferenceLabsEnabled("pilot-a@example.test")).toBe(false)
+
+    vi.stubEnv("VITE_PYTHON_URL", PROD_URL)
+    vi.stubEnv("VITE_REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE", "false")
+    expect(isReferenceToolkitEnabled("pilot-a@example.test")).toBe(false)
+    expect(isReferenceLabsEnabled("pilot-a@example.test")).toBe(false)
   })
 })

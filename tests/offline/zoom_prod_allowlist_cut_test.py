@@ -1,4 +1,4 @@
-"""Pins the production Zoom allowlist cut and its config-only restore.
+"""Pins the production Zoom allowlist fallback and everyone-on latch.
 
 Reads source text and loads one stdlib-only module, so it needs no Core
 startup. Run with --confcutdir=tests/offline. See
@@ -18,7 +18,8 @@ SOURCE = ROOT / "app/services/zoom_webhooks.py"
 CONFIGURATION = ROOT / "app/configuration/zoom.py"
 RUNBOOK = ROOT / "docs/ZOOM_BOT_ALLOWLIST_TEST_WINDOW.md"
 BETA_ACCESS = ROOT / "web/app/utils/beta-access.ts"
-SETTING = "ZOOM_PROD_EXTRA_EMAIL_DIGESTS"
+EXTRA_SETTING = "ZOOM_PROD_EXTRA_EMAIL_DIGESTS"
+EVERYONE_SETTING = "ZOOM_PROD_OPEN_FOR_EVERYONE"
 
 # Digest of the owner's built-in entry. Checked against the pre-change plaintext
 # in a local, uncommitted run; the address itself is not in this file.
@@ -87,9 +88,21 @@ def test_staging_allowlist_is_untouched():
     }
 
 
-def test_setting_defaults_to_empty_so_production_keeps_exactly_one_account():
+def test_everyone_on_defaults_true_without_terraform_wiring():
     text = CONFIGURATION.read_text()
-    assert re.search(rf'config\(\s*"{SETTING}",\s*default="",\s*cast=str', text)
+    assert re.search(
+        rf'config\(\s*"{EVERYONE_SETTING}",\s*default=True,\s*cast=bool',
+        text,
+    )
+    # Prefer a code default so production cutover needs no Plan/Apply.
+    assert "ZOOM_PROD_OPEN_FOR_EVERYONE" in SOURCE.read_text()
+
+
+def test_extras_setting_defaults_to_empty_for_allowlist_fallback():
+    text = CONFIGURATION.read_text()
+    assert re.search(
+        rf'config\(\s*"{EXTRA_SETTING}",\s*default="",\s*cast=str', text
+    )
     assert email_allowlist.parse_digest_list("") == frozenset()
     assert email_allowlist.parse_digest_list("  ,  ") == frozenset()
 
@@ -123,7 +136,7 @@ def test_runbook_restore_value_is_the_other_eight_web_prod_digests():
     block = text.split("<!-- restore-value:start -->")[1].split(
         "<!-- restore-value:end -->"
     )[0]
-    match = re.search(rf"^export {SETTING}=(\S+)$", block, re.M)
+    match = re.search(rf"^export {EXTRA_SETTING}=(\S+)$", block, re.M)
     assert match
     value = email_allowlist.parse_digest_list(match.group(1))
     web = web_prod_digests()
@@ -145,5 +158,11 @@ def test_runbook_and_code_only_name_known_synthetic_addresses():
             assert address in known or address.endswith("@example.test"), path.name
 
 
-def test_restore_patch_is_gone_because_restore_is_config_only():
+def test_restore_patch_is_gone_because_fallback_is_config_and_lists():
     assert not (ROOT / "docs/ZOOM_BOT_ALLOWLIST_RESTORE.patch").exists()
+
+
+def test_shared_check_is_the_only_production_gate_named_in_callers():
+    auth = (ROOT / "app/services/zoom_capture_authorization.py").read_text()
+    assert "zoom_bot_email_allowed" in auth
+    assert "ZOOM_PROD_OPEN_FOR_EVERYONE" not in auth
