@@ -47,9 +47,7 @@ def test_staging_preserves_reviewer_and_denies_every_other_account(monkeypatch):
 def _production(monkeypatch, *, open_for_everyone: bool = True):
     monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: False)
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True)
-    monkeypatch.setattr(
-        zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", open_for_everyone
-    )
+    monkeypatch.setattr(zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", open_for_everyone)
 
 
 def test_production_everyone_on_allows_any_account_except_staging_only(
@@ -86,9 +84,7 @@ def test_production_off_switch_restores_exactly_one_account_when_extras_unset(
     _production(monkeypatch, open_for_everyone=False)
     assert zoom_webhooks.PROD_ZOOM_EMAIL_DIGESTS == frozenset({OWNER_DIGEST})
     assert zoom_webhooks.ZOOM_PROD_EXTRA_EMAIL_DIGESTS == frozenset()
-    assert zoom_webhooks.production_zoom_fallback_digests() == frozenset(
-        {OWNER_DIGEST}
-    )
+    assert zoom_webhooks.production_zoom_fallback_digests() == frozenset({OWNER_DIGEST})
     for email in (*SYNTHETIC_EXTRAS, SYNTHETIC_OWNER, None, ""):
         assert not zoom_webhooks.zoom_bot_email_allowed(email)
 

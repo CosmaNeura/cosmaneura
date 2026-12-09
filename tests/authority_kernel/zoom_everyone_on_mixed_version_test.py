@@ -15,9 +15,7 @@ NEW_ACCOUNT = "new-signup@example.test"
 def _production(monkeypatch, *, open_for_everyone: bool):
     monkeypatch.setattr(zoom_webhooks, "is_staging", lambda: False)
     monkeypatch.setattr(zoom_webhooks, "is_production", lambda: True)
-    monkeypatch.setattr(
-        zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", open_for_everyone
-    )
+    monkeypatch.setattr(zoom_webhooks, "ZOOM_PROD_OPEN_FOR_EVERYONE", open_for_everyone)
     monkeypatch.setattr(
         zoom_webhooks,
         "PROD_ZOOM_EMAIL_DIGESTS",

@@ -100,9 +100,7 @@ def test_everyone_on_defaults_true_without_terraform_wiring():
 
 def test_extras_setting_defaults_to_empty_for_allowlist_fallback():
     text = CONFIGURATION.read_text()
-    assert re.search(
-        rf'config\(\s*"{EXTRA_SETTING}",\s*default="",\s*cast=str', text
-    )
+    assert re.search(rf'config\(\s*"{EXTRA_SETTING}",\s*default="",\s*cast=str', text)
     assert email_allowlist.parse_digest_list("") == frozenset()
     assert email_allowlist.parse_digest_list("  ,  ") == frozenset()
 

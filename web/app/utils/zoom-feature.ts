@@ -2,8 +2,8 @@
 // Zoom-only staging addition; they do not receive unrelated beta features.
 // Production opens Zoom for every account via isBetaUserEnabled's everyone-on
 // latch, but staging-only accounts stay out of production (second-bot risk).
-import { getDeploymentEnvironment } from "./deployment-environment"
 import { isBetaUserEnabled } from "./beta-access"
+import { getDeploymentEnvironment } from "./deployment-environment"
 
 const STAGING_ZOOM_LAB_EMAILS = new Set([
   "scribe-lab-a+clerk_test@cosmaneura.com",
@@ -52,8 +52,7 @@ export function rememberZoomConnection(doctorId: string): void {
 export function hasRememberedZoomConnection(doctorId: string): boolean {
   try {
     return (
-      window.localStorage.getItem(zoomHadConnectionStorageKey(doctorId)) ===
-      "1"
+      window.localStorage.getItem(zoomHadConnectionStorageKey(doctorId)) === "1"
     )
   } catch {
     return false

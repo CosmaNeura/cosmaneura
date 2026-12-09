@@ -76,5 +76,5 @@ def test_everyone_on_defaults_true_in_source():
     from pathlib import Path
 
     text = Path(gate.__file__).read_text()
-    assert 'default=True' in text
+    assert "default=True" in text
     assert "REFERENCE_TOOLKIT_PROD_OPEN_FOR_EVERYONE" in text

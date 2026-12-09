@@ -170,9 +170,9 @@ describe("stored Zoom connection signal", () => {
     expect(hasRememberedZoomConnection(doctorId)).toBe(false)
     rememberZoomConnection(doctorId)
     expect(hasRememberedZoomConnection(doctorId)).toBe(true)
-    expect(window.localStorage.getItem(zoomHadConnectionStorageKey(doctorId))).toBe(
-      "1",
-    )
+    expect(
+      window.localStorage.getItem(zoomHadConnectionStorageKey(doctorId)),
+    ).toBe("1")
   })
 
   it("does not treat another doctor id as connected", () => {
