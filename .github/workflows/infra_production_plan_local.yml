@@ -194,12 +194,23 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          tofu plan -no-color -input=false -detailed-exitcode -out=tfplan.bin >/dev/null 2>&1 || plan_exit=$?
-          plan_exit=${plan_exit:-0}
+          diagnostics=$(mktemp)
+          trap 'rm -f "$diagnostics"' EXIT
+          set +e
+          tofu plan -no-color -json -input=false -detailed-exitcode -out=tfplan.bin 2>&1 |
+            python3 ../ops/production-checks/plan_diagnostics.py "$diagnostics" >/dev/null 2>&1
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          plan_exit=${statuses[0]}
+          if (( statuses[1] != 0 )); then
+            echo "Could not safely render OpenTofu diagnostics." >&2
+            exit 1
+          fi
           case "$plan_exit" in
             0 | 2) ;;
             *)
               echo "OpenTofu plan returned an unexpected exit status." >&2
+              tee -a "$GITHUB_STEP_SUMMARY" < "$diagnostics" >&2
               exit 1
               ;;
           esac
