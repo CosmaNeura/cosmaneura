@@ -7,7 +7,7 @@ import hmac
 import json
 import re
 import time
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
@@ -298,10 +298,13 @@ def _delete_zoom_connection_for_provider_user(provider_user_id: str) -> None:
 
     Missing rows are a no-op so marketplace redeliveries stay idempotent.
     """
-    integration = DoctorVideoIntegration.where(
-        (DoctorVideoIntegration.provider == VideoProvider.zoom)
-        & (DoctorVideoIntegration.provider_user_id == provider_user_id)
-    ).first()
+    integration = cast(
+        DoctorVideoIntegration | None,
+        DoctorVideoIntegration.where(
+            (DoctorVideoIntegration.provider == VideoProvider.zoom)
+            & (DoctorVideoIntegration.provider_user_id == provider_user_id)
+        ).first(),
+    )
     if integration is None:
         log.info(
             "zoom deauthorize: no connection to delete",
