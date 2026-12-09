@@ -68,6 +68,21 @@ def baseline_payload(*, running="aaaaaaaaaaaa", candidate="aaaaaaaaaaaa", migrat
     }
 def test_staging_and_workflow_gates():
     verify.verify_staging_workflow_shards()
+    # PR #1109 split synthetic capture from staging OIDC speech; release gate
+    # must require both display names exactly as named in the staging workflow.
+    staging_wf = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy_staging_candidate.yml").read_text()
+    )
+    assert staging_wf["jobs"]["synthetic-capture"]["name"] == (
+        "Capture synthetic client recordings"
+    )
+    assert staging_wf["jobs"]["synthetic-speech"]["name"] == (
+        "Staging synthetic Azure Speech"
+    )
+    assert {
+        "Capture synthetic client recordings",
+        "Staging synthetic Azure Speech",
+    }.issubset(verify.REQUIRED_STAGING_JOBS)
     candidate, digest = "a" * 40, "sha256:" + "c" * 64
     run, arts, jobs = evidence(candidate)
     rel, pub = files(candidate, digest)
@@ -77,6 +92,14 @@ def test_staging_and_workflow_gates():
             run, arts, jobs, candidate, digest, github_sha="d" * 40,
             release_files=rel, publication_files=pub,
         )
+    missing_jobs = copy.deepcopy(jobs)
+    missing_jobs["jobs"] = [
+        job for job in missing_jobs["jobs"]
+        if job["name"] != "Capture synthetic client recordings"
+    ]
+    missing_jobs["total_count"] = len(missing_jobs["jobs"])
+    with pytest.raises(ValueError, match="Staging jobs count mismatch"):
+        verify.verify_staging_run(run, arts, missing_jobs, candidate, digest)
     bad = copy.deepcopy(run)
     bad["conclusion"] = "failure"
     with pytest.raises(ValueError, match="Staging provenance"):
