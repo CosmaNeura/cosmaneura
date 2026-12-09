@@ -94,9 +94,11 @@ Scribe, and Recall bot time limits are out of scope. No `automatic_leave` and
 no Recall config changes land with this cut.
 
 The "Zoom not connected" banner (`ZoomConnectionAlert`) shows only when
-`GET /settings` reports `zoom_had_connection` (a Zoom integration row exists
-for the doctor) and `zoom_connected` is false — not for an account that never
-connected, and not from browser storage. Onboarding keeps "Skip for now".
+`GET /settings` reports `zoom_had_connection` from an unplanned Zoom drop
+(inactive integration row kept after token/grant failure) and
+`zoom_connected` is false. Intentional disconnect and marketplace
+deauthorize/revoke delete the row, so those accounts get no banner. Never
+connected and browser storage are not signals. Onboarding keeps "Skip for now".
 
 ## Synthetic appointments for the staging test doctor
 

@@ -1120,15 +1120,14 @@ class SettingsData(BaseModel, extra="forbid"):
     notes_schema: list[DoctorNoteSchema]
     biography: str | None
     zoom_connected: bool
-    # True until acked when Zoom returned invalid_grant on the doctor's
-    # refresh token (uninstall from marketplace.zoom.us, or admin revoke).
-    # The frontend uses this to fire a one-time toast; the persistent
-    # reconnect banner uses zoom_had_connection + zoom_connected instead.
+    # True until acked after an unplanned Zoom grant drop (invalid_grant on
+    # refresh). One-time toast only; intentional disconnect and marketplace
+    # deauthorize/revoke delete the row and do not set this flag.
     zoom_revoked: bool
-    # True when a Zoom integration row exists for this doctor (active or
-    # disconnected). Distinguishes "never connected" from "previously
-    # connected, now dropped" without browser storage. Optional on the wire
-    # so older clients remain compatible; the server always supplies it.
+    # True when a Zoom integration row still exists (active, or inactive after
+    # an unplanned drop). Intentional disconnect and deauthorize/revoke delete
+    # the row, so this stays false and the reconnect banner stays off.
+    # Optional on the wire for mixed clients; the server always supplies it.
     zoom_had_connection: bool = False
     email: str | None
     onboarding_completed: bool

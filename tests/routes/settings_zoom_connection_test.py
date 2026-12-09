@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 from app.configuration.redis import get_redis
 from app.server import api_app
 from app.services.zoom import (
-    disconnect_zoom_integration,
+    delete_zoom_integration,
+    mark_zoom_integration_unplanned_drop,
     zoom_revoked_redis_key,
 )
 
@@ -23,7 +24,7 @@ def _authed_doctor() -> Doctor:
     _, _, clerk_user = get_clerk_dev_user()
     doctor = Doctor.find_or_create_by(clerk_id=clerk_user.id)
     if not doctor.email:
-        doctor.email = "dev@test.com"
+        doctor.email = "dev@example.com"
         doctor.save()
     if doctor.onboarding_completed_at is None:
         doctor.onboarding_completed_at = datetime.now(timezone.utc)
@@ -79,32 +80,7 @@ def test_settings_connected_reports_had_connection(
     assert data["zoom_had_connection"] is True
 
 
-def test_settings_previously_connected_now_dropped_keeps_had_connection(
-    authenticated_client: TestClient,
-):
-    doctor = _authed_doctor()
-    integration = _make_integration(doctor)
-    disconnect_zoom_integration(integration, unexpected=True)
-
-    resp = authenticated_client.get(api_app.url_path_for("settings_data"))
-    assert resp.status_code == status.HTTP_200_OK
-    data = resp.json()
-    assert data["zoom_connected"] is False
-    assert data["zoom_had_connection"] is True
-    assert data["zoom_revoked"] is True
-
-    # Fresh browser / empty client storage: server signal alone is enough.
-    # Ack clears only the toast flag, not had-connection.
-    ack = authenticated_client.post(api_app.url_path_for("zoom_revoked_ack"))
-    assert ack.status_code == status.HTTP_204_NO_CONTENT
-    resp = authenticated_client.get(api_app.url_path_for("settings_data"))
-    data = resp.json()
-    assert data["zoom_connected"] is False
-    assert data["zoom_had_connection"] is True
-    assert data["zoom_revoked"] is False
-
-
-def test_settings_intentional_disconnect_keeps_had_connection(
+def test_settings_intentional_disconnect_deletes_row_no_banner(
     authenticated_client: TestClient,
 ):
     doctor = _authed_doctor()
@@ -120,13 +96,62 @@ def test_settings_intentional_disconnect_keeps_had_connection(
         response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
+    assert (
+        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
+        is None
+    )
+    resp = authenticated_client.get(api_app.url_path_for("settings_data"))
+    data = resp.json()
+    assert data["zoom_connected"] is False
+    assert data["zoom_had_connection"] is False
+
+
+def test_settings_deauthorize_or_revoke_deletes_row_no_banner(
+    authenticated_client: TestClient,
+):
+    """Marketplace deauthorize / revoke compliance deletes the row (no banner)."""
+    doctor = _authed_doctor()
+    integration = _make_integration(doctor)
+    delete_zoom_integration(integration)
+
+    assert (
+        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
+        is None
+    )
+    resp = authenticated_client.get(api_app.url_path_for("settings_data"))
+    data = resp.json()
+    assert data["zoom_connected"] is False
+    assert data["zoom_had_connection"] is False
+    assert data["zoom_revoked"] is False
+
+
+def test_settings_unplanned_drop_keeps_inactive_row_and_had_connection(
+    authenticated_client: TestClient,
+):
+    doctor = _authed_doctor()
+    integration = _make_integration(doctor)
+    mark_zoom_integration_unplanned_drop(integration)
+
     row = DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
     assert row is not None
     assert row.refresh_token == ""
+    assert row.access_token == ""
+
+    resp = authenticated_client.get(api_app.url_path_for("settings_data"))
+    assert resp.status_code == status.HTTP_200_OK
+    data = resp.json()
+    assert data["zoom_connected"] is False
+    assert data["zoom_had_connection"] is True
+    assert data["zoom_revoked"] is True
+
+    # Ack clears only the toast flag; the inactive row keeps had-connection.
+    ack = authenticated_client.post(api_app.url_path_for("zoom_revoked_ack"))
+    assert ack.status_code == status.HTTP_204_NO_CONTENT
     resp = authenticated_client.get(api_app.url_path_for("settings_data"))
     data = resp.json()
     assert data["zoom_connected"] is False
     assert data["zoom_had_connection"] is True
+    assert data["zoom_revoked"] is False
 
 
 def test_settings_always_includes_zoom_had_connection_field(

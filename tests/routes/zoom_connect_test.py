@@ -437,8 +437,8 @@ def test_zoom_oauth_state_concurrent_consume_succeeds_exactly_once():
 # --- zoom-disconnect ---
 
 
-def test_zoom_disconnect_revokes_and_clears(authenticated_client: TestClient):
-    """DELETE /zoom-connect calls revoke_token, clearing credentials on the row."""
+def test_zoom_disconnect_revokes_and_deletes(authenticated_client: TestClient):
+    """DELETE /zoom-connect calls revoke_token, which deletes the integration."""
     doctor = _get_or_create_doctor()
     _make_integration(doctor)
 

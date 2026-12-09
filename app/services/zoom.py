@@ -46,12 +46,12 @@ def zoom_revoked_redis_key(doctor_id: str) -> str:
 class ZoomIntegrationInvalid(Exception):
     """Raised when the doctor's Zoom OAuth grant is no longer valid.
 
-    Indicates that Zoom returned ``invalid_grant`` on a refresh — almost
-    always because the user revoked the app from marketplace.zoom.us, or
-    the refresh_token was rotated by a parallel refresh. The integration
-    row is kept inactive (tokens cleared); callers should treat the doctor
-    as not connected and skip Zoom-dependent work cleanly instead of
-    bubbling a 500.
+    Indicates that Zoom returned ``invalid_grant`` on a refresh (expired or
+    otherwise unusable grant). The integration row is kept inactive with
+    credentials cleared so settings can offer reconnect; callers should treat
+    the doctor as not connected and skip Zoom-dependent work cleanly instead
+    of bubbling a 500. Intentional disconnect and marketplace deauthorize /
+    revoke paths delete the row instead.
     """
 
 
@@ -71,21 +71,27 @@ def get_zoom_integration(doctor: Doctor) -> DoctorVideoIntegration | None:
     return integration
 
 
-def disconnect_zoom_integration(
-    integration: DoctorVideoIntegration, *, unexpected: bool
-) -> None:
-    """Keep the integration row after disconnect so settings can show reconnect.
+def delete_zoom_integration(integration: DoctorVideoIntegration) -> None:
+    """Hard-delete the integration row (intentional disconnect or deauthorize)."""
+    integration.delete()
 
-    Tokens are cleared in place (no schema change). Unexpected revokes also
-    set the short-lived Redis toast flag; intentional disconnects do not.
+
+def mark_zoom_integration_unplanned_drop(
+    integration: DoctorVideoIntegration,
+) -> None:
+    """Keep the row inactive after an unplanned token/grant drop.
+
+    Tokens are cleared in place (no schema change). Sets the short-lived Redis
+    toast flag. Intentional disconnect and Zoom deauthorize/revoke must call
+    ``delete_zoom_integration`` instead so marketplace data-deletion terms are
+    met and the reconnect banner stays off.
     """
     doctor_id = str(integration.doctor_id)
     integration.access_token = ""
     integration.refresh_token = ""
     integration.token_expires_at = datetime(1970, 1, 1, tzinfo=timezone.utc)
     integration.save()
-    if unexpected:
-        get_redis().set(zoom_revoked_redis_key(doctor_id), "1", ex=_REVOKED_FLAG_TTL)
+    get_redis().set(zoom_revoked_redis_key(doctor_id), "1", ex=_REVOKED_FLAG_TTL)
 
 
 def _basic_auth_header() -> str:
@@ -128,14 +134,14 @@ def _get_doctor_token(
             error_code = None
         if error_code == "invalid_grant":
             log.warning(
-                "zoom refresh returned invalid_grant; disconnecting integration",
+                "zoom refresh returned invalid_grant; marking unplanned drop",
                 doctor_ref=provider_log_ref(str(integration.doctor_id)),
                 operation="refresh_token",
                 status="failed",
                 provider_status=response.status_code,
                 error_type="invalid_grant",
             )
-            disconnect_zoom_integration(integration, unexpected=True)
+            mark_zoom_integration_unplanned_drop(integration)
             raise ZoomIntegrationInvalid("Zoom OAuth grant was revoked")
 
     if not response.is_success:
@@ -229,11 +235,12 @@ def _zoom_get(
 
 
 def revoke_token(doctor: Doctor) -> None:
-    """Revoke the doctor's Zoom OAuth token and clear credentials on the row.
+    """Revoke the doctor's Zoom OAuth token and delete the integration record.
 
-    The integration row is kept (inactive) so settings can distinguish
-    "never connected" from "previously connected, now disconnected".
-    Errors from Zoom are logged but do not raise — the token may already be invalid.
+    Used for the doctor's own disconnect and for Zoom marketplace
+    deauthorize / revoke compliance. The row is deleted so
+    ``zoom_had_connection`` stays false (no reconnect banner). Errors from
+    Zoom are logged but do not raise — the token may already be invalid.
     """
     integration = get_zoom_integration(doctor)
     assert integration, "doctor has no zoom integration"
@@ -263,7 +270,7 @@ def revoke_token(doctor: Doctor) -> None:
             provider_status=response.status_code,
         )
 
-    disconnect_zoom_integration(integration, unexpected=False)
+    delete_zoom_integration(integration)
 
 
 def get_obf_token(doctor: Doctor, meeting_id: str) -> str:
