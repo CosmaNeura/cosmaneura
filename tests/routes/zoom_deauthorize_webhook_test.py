@@ -7,7 +7,6 @@ import hmac
 import json
 import time
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import status
@@ -97,21 +96,22 @@ def test_zoom_deauthorize_valid_signature_deletes_connection(
         is not None
     )
 
-    mock_response = MagicMock()
-    mock_response.is_success = True
-    mock_response.status_code = 200
-
-    with patch("app.services.zoom.httpx.Client") as mock_client:
-        mock_client.return_value.__enter__.return_value.post.return_value = (
-            mock_response
-        )
-        response = _post_signed(client, _deauthorize_body())
+    other_doctor = _make_doctor_with_zoom("zoom_user_synthetic_2")
+    body = _deauthorize_body()
+    response = _post_signed(client, body)
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {"status": "ok", "duplicate": False}
     assert (
         DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
         is None
+    )
+    assert _post_signed(client, body).status_code == status.HTTP_200_OK
+    assert (
+        DoctorVideoIntegration.get(
+            doctor_id=other_doctor.id, provider=VideoProvider.zoom
+        )
+        is not None
     )
 
 
@@ -123,6 +123,25 @@ def test_zoom_deauthorize_rejects_bad_signature_without_delete(
     body = _deauthorize_body()
 
     response = _post_signed(client, body, signature="v0=deadbeef")
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert (
+        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
+        is not None
+    )
+
+
+@pytest.mark.usefixtures("zoom_secret", "global_session")
+def test_zoom_deauthorize_signature_is_bound_to_the_user_in_the_body(
+    client: TestClient,
+) -> None:
+    doctor = _make_doctor_with_zoom()
+    timestamp = str(int(time.time()))
+    signature = _zoom_sign(_deauthorize_body(UNKNOWN_ZOOM_USER_ID), timestamp)
+
+    response = _post_signed(
+        client, _deauthorize_body(), timestamp=timestamp, signature=signature
+    )
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
     assert (
@@ -157,15 +176,14 @@ def test_zoom_deauthorize_rejects_missing_signature_without_delete(
 
 @pytest.mark.usefixtures("zoom_secret", "global_session")
 def test_zoom_deauthorize_unknown_user_is_idempotent_noop(client: TestClient) -> None:
+    doctor = _make_doctor_with_zoom()
     response = _post_signed(client, _deauthorize_body(UNKNOWN_ZOOM_USER_ID))
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {"status": "ok", "duplicate": False}
     assert (
-        DoctorVideoIntegration.where(
-            DoctorVideoIntegration.provider_user_id == UNKNOWN_ZOOM_USER_ID
-        ).first()
-        is None
+        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
+        is not None
     )
 
 

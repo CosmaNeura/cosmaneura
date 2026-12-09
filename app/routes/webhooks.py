@@ -7,7 +7,7 @@ import hmac
 import json
 import re
 import time
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
@@ -18,18 +18,17 @@ import app.jobs.stripe_events
 import app.services.stripe_billing as stripe_billing
 from app import log
 from app.configuration import stripe as stripe_config
-from app.configuration.redis import get_redis
 from app.configuration.webhooks import (
     DURABLE_WEBHOOK_INBOX_ENABLED,
     RECALL_WEBHOOK_SECRET,
 )
 from app.configuration.zoom import ZOOM_SECRET_TOKEN
 from app.services import external_webhook_inbox
-from app.services import zoom as zoom_service
-from app.services.zoom import zoom_revoked_redis_key
 
-from app.models.doctor import Doctor
+from activemodel.session_manager import get_session
 from app.models.doctor_video_integration import DoctorVideoIntegration, VideoProvider
+from sqlalchemy import delete
+from sqlmodel import col
 
 webhook_api_app = APIRouter(prefix="/external/v1/webhooks", tags=["webhooks"])
 
@@ -294,51 +293,20 @@ def _zoom_url_validation_response(payload: dict[str, Any]) -> JSONResponse | Non
 
 
 def _delete_zoom_connection_for_provider_user(provider_user_id: str) -> None:
-    """Delete the Zoom connection for ``provider_user_id`` via ``revoke_token``.
-
-    Missing rows are a no-op so marketplace redeliveries stay idempotent.
-    """
-    integration = cast(
-        DoctorVideoIntegration | None,
-        DoctorVideoIntegration.where(
-            (DoctorVideoIntegration.provider == VideoProvider.zoom)
-            & (DoctorVideoIntegration.provider_user_id == provider_user_id)
-        ).first(),
-    )
-    if integration is None:
-        log.info(
-            "zoom deauthorize: no connection to delete",
-            doctor_ref=external_webhook_inbox.provider_log_ref(provider_user_id),
+    """Remove local credentials for the deauthorized Zoom user, including on retries."""
+    with get_session() as session:
+        session.execute(
+            delete(DoctorVideoIntegration).where(
+                col(DoctorVideoIntegration.provider) == VideoProvider.zoom,
+                col(DoctorVideoIntegration.provider_user_id) == provider_user_id,
+            )
         )
-        return
-
-    doctor = Doctor.get(id=integration.doctor_id)
-    if doctor is None:
-        log.info(
-            "zoom deauthorize: connection orphaned; deleting row",
-            doctor_ref=external_webhook_inbox.provider_log_ref(provider_user_id),
-        )
-        integration.delete()
-        return
-
-    zoom_service.revoke_token(doctor)
-    # Match intentional disconnect: do not leave an unexpected-revoke toast.
-    get_redis().delete(zoom_revoked_redis_key(str(doctor.id)))
-    log.info(
-        "zoom deauthorize: connection deleted",
-        doctor_ref=external_webhook_inbox.provider_log_ref(str(doctor.id)),
-    )
+        session.commit()
 
 
 @webhook_api_app.post("/zoom/deauthorize", response_model=None)
 async def zoom_deauthorize_webhook(request: Request) -> WebhookAck | JSONResponse:
-    """Receive Zoom's signed ``app_deauthorized`` marketplace notification.
-
-    Verifies ``x-zm-signature`` with the existing ``ZOOM_SECRET_TOKEN``, then
-    deletes the matching Zoom connection through ``revoke_token``. Unknown
-    Zoom users are a 200 no-op. John configures the marketplace Deauthorization
-    Notification Endpoint URL separately.
-    """
+    """Verify Zoom's marketplace notification and remove the user's connection."""
     if not ZOOM_SECRET_TOKEN:
         log.error("zoom deauthorize webhook unavailable: signing secret not configured")
         return JSONResponse({"status": "unavailable"}, status_code=503)
