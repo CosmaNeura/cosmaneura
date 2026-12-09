@@ -1,4 +1,4 @@
-"""Fail-closed, bounded ingress for signed Recall and Zoom webhooks."""
+"""Fail-closed, bounded ingress for signed Recall, Stripe and Zoom webhooks."""
 
 import base64
 import binascii
@@ -354,7 +354,12 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks):
     mirrored ``subscription_status``/ids. Unverifiable events are never
     accepted: 503 with no secret configured, 401 on a bad signature.
     """
-    raw_body = await request.body()
+    try:
+        raw_body = await _read_bounded_body(request)
+    except WebhookBodyTooLarge:
+        return JSONResponse({"status": "payload too large"}, status_code=413)
+    except InvalidContentLength:
+        return JSONResponse({"status": "invalid request"}, status_code=400)
 
     if not stripe_config.stripe_webhook_configured():
         log.warning("stripe webhook received while billing rollout is not ready")
