@@ -27,6 +27,7 @@ REQUIRED_STAGING_JOBS = {
     "Candidate Frontend", "Resolve reviewed public staging build configuration",
     "Build exact candidate without protected credentials", "Publish credential-free candidate archive",
     "Deploy exact candidate to persistent staging", "Record complete staging workflow attempt",
+    "Capture synthetic client recordings", "Staging synthetic Azure Speech",
     *{f"Candidate backend tests ({shard})" for shard in STAGING_SHARDS},
 }
 def require(condition: bool, message: str) -> None:
