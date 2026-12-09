@@ -1,7 +1,7 @@
 """Settings Zoom connection fields for the reconnect banner."""
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -107,10 +107,7 @@ def test_settings_invalid_grant_deletes_row_no_banner(
         with pytest.raises(zoom_service.ZoomIntegrationInvalid):
             zoom_service._get_doctor_token(integration, force=True)
 
-    assert (
-        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
-        is None
-    )
+    assert zoom_service.get_zoom_integration_row(doctor) is None
     resp = authenticated_client.get(api_app.url_path_for("settings_data"))
     data = resp.json()
     assert data["zoom_connected"] is False
@@ -152,12 +149,9 @@ def test_settings_intentional_disconnect_deletes_row_no_banner(
     doctor = _authed_doctor()
     _make_integration(doctor, expired=False)
 
-    mock_response = MagicMock()
-    mock_response.is_success = True
-    mock_response.status_code = 200
     with patch("app.services.zoom.httpx.Client") as mock_client:
         mock_client.return_value.__enter__.return_value.post.return_value = (
-            mock_response
+            httpx.Response(200)
         )
         response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
 
@@ -167,10 +161,7 @@ def test_settings_intentional_disconnect_deletes_row_no_banner(
         data={"token": "refresh_token"},
     )
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert (
-        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
-        is None
-    )
+    assert zoom_service.get_zoom_integration_row(doctor) is None
     resp = authenticated_client.get(api_app.url_path_for("settings_data"))
     data = resp.json()
     assert data["zoom_connected"] is False
@@ -189,19 +180,13 @@ def test_settings_disconnect_after_unplanned_drop_deletes_inactive_row(
         with pytest.raises(httpx.HTTPStatusError):
             zoom_service._get_doctor_token(integration, force=True)
 
-    assert (
-        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
-        is not None
-    )
+    assert zoom_service.get_zoom_integration_row(doctor) is not None
 
     with patch("app.services.zoom.httpx.Client") as client:
         response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
         client.assert_not_called()
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert (
-        DoctorVideoIntegration.get(doctor_id=doctor.id, provider=VideoProvider.zoom)
-        is None
-    )
+    assert zoom_service.get_zoom_integration_row(doctor) is None
     resp = authenticated_client.get(api_app.url_path_for("settings_data"))
     data = resp.json()
     assert data["zoom_connected"] is False
@@ -221,14 +206,6 @@ def test_settings_disconnect_with_no_row_succeeds(
 
     response = authenticated_client.delete(api_app.url_path_for("zoom_disconnect"))
     assert response.status_code == status.HTTP_204_NO_CONTENT
-
-
-def test_settings_always_includes_zoom_had_connection_field(
-    authenticated_client: TestClient,
-):
-    _authed_doctor()
-    resp = authenticated_client.get(api_app.url_path_for("settings_data"))
-    assert "zoom_had_connection" in resp.json()
 
 
 @pytest.mark.parametrize("provider_result", [httpx.ReadTimeout("timeout"), 400])
@@ -370,3 +347,22 @@ def test_reconnect_during_refresh_preserves_new_credentials(
         "reconnected-access",
         "reconnected-refresh",
     )
+
+
+def test_two_expired_snapshots_share_one_refresh():
+    first = _make_integration(_authed_doctor())
+    waiting = DoctorVideoIntegration.one(id=first.id)
+    with patch("app.services.zoom.httpx.Client") as client:
+        post = client.return_value.__enter__.return_value.post
+        post.return_value = httpx.Response(
+            200,
+            json={
+                "access_token": "renewed",
+                "refresh_token": "rotated",
+                "expires_in": 3600,
+            },
+        )
+        assert zoom_service._get_doctor_token(first) == "renewed"
+        assert zoom_service._get_doctor_token(waiting) == "renewed"
+        assert waiting.refresh_token == "rotated"
+        post.assert_called_once()

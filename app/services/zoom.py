@@ -118,14 +118,14 @@ def _get_doctor_token(
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
 
-    if not force and expires_at > now + _TOKEN_EXPIRY_BUFFER:
+    if (
+        not force
+        and integration.access_token
+        and expires_at > now + _TOKEN_EXPIRY_BUFFER
+    ):
         return integration.access_token
 
-    original_grant = (
-        integration.refresh_token,
-        integration.access_token,
-        integration.token_expires_at,
-    )
+    provider_user_id = integration.provider_user_id
     with get_session() as session:
         # Zoom rotates refresh tokens. Only one worker may exchange this row's
         # token at a time. Disconnect and the OAuth callback can still proceed.
@@ -142,26 +142,38 @@ def _get_doctor_token(
             .execution_options(populate_existing=True)
         )
 
-        def current_grant(*, lock: bool = False) -> DoctorVideoIntegration:
-            row = session.exec(
-                lookup.with_for_update() if lock else lookup
-            ).one_or_none()
-            if (
-                row is None
-                or (row.refresh_token, row.access_token, row.token_expires_at)
-                != original_grant
-            ):
-                raise ZoomIntegrationInvalid("Zoom connection changed during refresh")
-            return row
-
-        current_grant()
+        current = session.exec(lookup).one_or_none()
+        if (
+            current is None
+            or not current.refresh_token
+            or current.provider_user_id != provider_user_id
+        ):
+            raise ZoomIntegrationInvalid("Zoom connection changed before refresh")
+        original_grant = (
+            current.access_token,
+            current.refresh_token,
+            current.token_expires_at,
+        )
+        if (
+            current.access_token
+            and current.token_expires_at
+            > datetime.now(timezone.utc) + _TOKEN_EXPIRY_BUFFER
+            and (not force or current.access_token != integration.access_token)
+        ):
+            # A preceding worker already renewed the token for this Zoom user.
+            (
+                integration.access_token,
+                integration.refresh_token,
+                integration.token_expires_at,
+            ) = original_grant
+            return current.access_token
         with httpx.Client(timeout=_HTTPX_TIMEOUT) as client:
             response = client.post(
                 ZOOM_OAUTH_TOKEN_URL,
                 headers={"Authorization": _basic_auth_header()},
                 data={
                     "grant_type": "refresh_token",
-                    "refresh_token": integration.refresh_token,
+                    "refresh_token": current.refresh_token,
                 },
             )
 
@@ -195,7 +207,14 @@ def _get_doctor_token(
             # about this doctor's grant. The next caller can retry the same token.
             response.raise_for_status()
 
-        current = current_grant(lock=True)
+        current = session.exec(lookup.with_for_update()).one_or_none()
+        if (
+            current is None
+            or current.provider_user_id != provider_user_id
+            or (current.access_token, current.refresh_token, current.token_expires_at)
+            != original_grant
+        ):
+            raise ZoomIntegrationInvalid("Zoom connection changed during refresh")
         if response.is_success:
             data = response.json()
             current.access_token = data["access_token"]
