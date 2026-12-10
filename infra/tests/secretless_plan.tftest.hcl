@@ -182,6 +182,7 @@ override_data {
       STRIPE_ACCOUNT_ID              = ""
       STRIPE_API_VERSION             = "2025-09-30.clover"
       STRIPE_BILLING_ENABLED         = "false"
+      PUBLIC_ONBOARDING_ENABLED      = "false"
       STRIPE_INTEGRATION_ENABLED     = "false"
       STRIPE_LIVE_MODE               = "true"
       STRIPE_PORTAL_CONFIGURATION_ID = ""
@@ -732,6 +733,7 @@ run "core_cab_api_only_configured_projection" {
         STRIPE_ACCOUNT_ID              = ""
         STRIPE_API_VERSION             = "2025-09-30.clover"
         STRIPE_BILLING_ENABLED         = "false"
+        PUBLIC_ONBOARDING_ENABLED      = "false"
         STRIPE_INTEGRATION_ENABLED     = "false"
         STRIPE_LIVE_MODE               = "true"
         STRIPE_PORTAL_CONFIGURATION_ID = ""
@@ -1211,10 +1213,11 @@ run "production_live_settings_pin_projects_full_env" {
           "MOUNT_CONTEXT_TOKEN_REFRESH_AFTER_SECONDS",
           "MOUNT_CONTEXT_SESSION_MAX_AGE_SECONDS",
           "HELD_MEDICATION_WRITES_ENABLED",
+          "PUBLIC_ONBOARDING_ENABLED",
         ])
       )
     )
-    error_message = "app env names must equal the live fixture plus the reviewed 17 dark adds and F1 price references"
+    error_message = "app env names must equal the live fixture plus the reviewed 18 dark adds and F1 price references"
   }
 
   assert {
@@ -1232,10 +1235,11 @@ run "production_live_settings_pin_projects_full_env" {
           "MOUNT_CONTEXT_TOKEN_REFRESH_AFTER_SECONDS",
           "MOUNT_CONTEXT_SESSION_MAX_AGE_SECONDS",
           "HELD_MEDICATION_WRITES_ENABLED",
+          "PUBLIC_ONBOARDING_ENABLED",
         ])
       )
     )
-    error_message = "worker env names must equal the live fixture plus the reviewed 8 dark adds and F1 price references"
+    error_message = "worker env names must equal the live fixture plus the reviewed 9 dark adds and F1 price references"
   }
 
   assert {
