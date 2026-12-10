@@ -1331,7 +1331,15 @@ def handle_participant_left(
             patient_count=new_count,
         )
 
-        if new_count == 0 and doctor_present and recording_active:
+        # Recall's Zoom guest stays in participants_present while recording.
+        # Count that slot so last-patient-left still pauses when only the bot
+        # remains (name matching is intentionally not used here).
+        bot_slot = (
+            1
+            if recording_active and _rget(redis, f"recall:meeting:{meeting_id}:bot_id")
+            else 0
+        )
+        if new_count <= bot_slot and doctor_present and recording_active:
             _pause_and_arm_merge_window_locked(
                 redis,
                 meeting_id_str,

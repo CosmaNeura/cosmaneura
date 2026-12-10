@@ -1657,6 +1657,60 @@ def test_last_patient_leaves_pauses_and_schedules_merge_window(
     assert clean_redis.llen(_key("participants_order")) == 0
 
 
+def test_last_patient_leaves_with_tracked_bot_guest_pauses_and_schedules_merge_window(
+    clean_redis,
+    doctor_with_zoom,
+    mock_recall,
+    mock_zoom,
+    monkeypatch,
+):
+    """Doctor + patient + bot guest while recording; patient leave must pause.
+
+    The Recall Zoom guest remains in participants_present. With a tracked
+    bot_id, patient_count of 1 still means last patient left, so pause and
+    arm the merge window without name-based bot detection.
+    """
+
+    class FakeAsyncResult:
+        id = "celery-task-mw-bot-guest"
+
+    from app.jobs import merge_window
+
+    monkeypatch.setattr(
+        merge_window.expire,
+        "apply_async",
+        lambda *args, **kwargs: FakeAsyncResult(),
+    )
+
+    from app.services import zoom_webhooks
+
+    zoom_webhooks.handle_meeting_started(_started_payload())
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload(HOST_ID, "Test Doctor")
+    )
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload("patient-a", "Juan")
+    )
+    assert clean_redis.get(_key("recording_active")) == b"1"
+    assert clean_redis.get(_key("bot_id")).decode() == BOT_ID
+
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload("guest-bot", "Meeting Guest")
+    )
+    assert int(clean_redis.get(_key("patient_count"))) == 2
+
+    zoom_webhooks.handle_participant_left(
+        _participant_left_payload("patient-a", "Juan")
+    )
+
+    assert mock_recall["stop_recording"] == [BOT_ID]
+    assert mock_recall["leave_call"] == []
+    assert clean_redis.get(_key("recording_active")) is None
+    assert clean_redis.get(_key("bot_id")).decode() == BOT_ID
+    assert clean_redis.get(_key("merge_task_id")).decode() == "celery-task-mw-bot-guest"
+    assert int(clean_redis.get(_key("patient_count"))) == 1
+
+
 def test_sequential_patients_cannot_share_bot_or_appointment(
     clean_redis,
     doctor_with_zoom,
@@ -1744,6 +1798,11 @@ def test_accompanying_family_leaves_keeps_recording(
     zoom_webhooks.handle_participant_joined(
         _participant_joined_payload("patient-a", "Juan")
     )
+    # Recall's Zoom guest is counted like any other non-doctor; keep it in
+    # the room so family leave leaves patient+bot (> bot_slot), not pause.
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload("guest-bot", "Meeting Guest")
+    )
     zoom_webhooks.handle_participant_joined(
         _participant_joined_payload("family-b", "Maria")
     )
@@ -1755,6 +1814,7 @@ def test_accompanying_family_leaves_keeps_recording(
     assert mock_recall["stop_recording"] == []
     assert mock_recall["leave_call"] == []
     assert clean_redis.get(_key("recording_active")) == b"1"
+    assert int(clean_redis.get(_key("patient_count"))) == 2
 
 
 def test_doctor_leaves_pauses_recording_and_schedules_merge_window(
