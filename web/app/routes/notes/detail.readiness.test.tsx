@@ -14,7 +14,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
 const { read } = vi.hoisted(() => ({ read: vi.fn() }))
-vi.mock("~/configuration/client", () => ({ noteDetail: read }))
+vi.mock("~/configuration/client", () => ({
+  noteDetail: read,
+  // Notes Header mounts New patient / New appointment buttons that import these.
+  client: { getConfig: () => ({ baseUrl: "" }) },
+  appointmentCreate: vi.fn(),
+  patientCreate: vi.fn(),
+}))
 vi.mock("@clerk/clerk-react", () => ({ useUser: () => ({ user: null }) }))
 vi.mock("~/utils/terminology", () => ({
   useTerminology: () => ({ patient: "patient" }),
