@@ -12,9 +12,9 @@ PR #1079 ships its API and web changes together. If they are ever shipped separa
 
 Production flags are plain lines in .env.production.backend. A Terraform Production Plan run reads that file from master, and a Terraform Apply run pushes the new values to the API and worker Container Apps as a new revision. There is no vault toggle for these flags; 1Password holds only the Stripe item fields the file points at.
 
-- `.env.production.backend:108` — `export STRIPE_INTEGRATION_ENABLED=false`
+- `.env.production.backend:108` — `export STRIPE_INTEGRATION_ENABLED=true`
 - `.env.production.backend:109` — `export STRIPE_BILLING_ENABLED=false`
-- `.env.production.backend:110` — `export STRIPE_BILLING_ITEM_ID=`
+- `.env.production.backend:110` — `export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy`
 - `app/configuration/stripe.py:6` — `STRIPE_INTEGRATION_ENABLED = config(`
 - `app/configuration/stripe.py:9` — `STRIPE_BILLING_ENABLED = config("STRIPE_BILLING_ENABLED", default=False, cast=bool)`
 - `infra/main.tf:59` — `stripe_billing_enabled_text`
@@ -61,9 +61,9 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 
 ## Settings and code names
 
-- `STRIPE_INTEGRATION_ENABLED` (`app/configuration/stripe.py`) — gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness. Production line: `.env.production.backend:108`. Production today: `False`. **Changed in Stage A.**
+- `STRIPE_INTEGRATION_ENABLED` (`app/configuration/stripe.py`) — gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness. Production line: `.env.production.backend:108`. Production today: `True`. **Changed in Stage A.**
 - `STRIPE_BILLING_ENABLED` (`app/configuration/stripe.py`) — acquisition kill switch; required for stripe_billing_configured() and new Checkout. Production line: `.env.production.backend:109`. Production today: `False`. **Changed in Stage B.**
-- `STRIPE_BILLING_ITEM_ID` (`.env.production.backend`) — id of the production Stripe 1Password item; required when the integration is on. It is an item id, not a secret value. Production line: `.env.production.backend:110`. Production today: `empty`. **Changed in Stage A.**
+- `STRIPE_BILLING_ITEM_ID` (`.env.production.backend`) — id of the production Stripe 1Password item; required when the integration is on. It is an item id, not a secret value. Production line: `.env.production.backend:110`. Production today: `bhwmie2die72oewt57waje4kmy`. **Changed in Stage A.**
 - `PUBLIC_ONBOARDING_ENABLED` (`app/configuration/public_onboarding.py`) — public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured(). Production today: `False`. Not set in .env.production.backend and not passed by infra, so it stays false in production after both stages. While it is false, create_practice never stamps checkout_required_at and the /public-onboarding/v1 router stays off.
 - `STRIPE_PRICE_ID` (`app/configuration/stripe.py`) — public $90 per clinician per month price id.
 - `STRIPE_MCD_PRICE_ID` (`app/configuration/stripe.py`) — MCD $60 per clinician per month price id.

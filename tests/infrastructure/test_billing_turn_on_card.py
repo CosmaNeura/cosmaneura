@@ -148,10 +148,11 @@ def test_flag_mechanism_matches_production_env_and_workflows():
         lines = (ROOT / fact["file"]).read_text(encoding="utf-8").splitlines()
         assert fact["text"] in lines[fact["line"] - 1], fact
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
-    assert "export STRIPE_INTEGRATION_ENABLED=false" in env
+    assert "export STRIPE_INTEGRATION_ENABLED=true" in env
     assert "export STRIPE_BILLING_ENABLED=false" in env
+    assert "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in env
     by_name = {item["name"]: item for item in source["settings"]}
-    assert by_name["STRIPE_INTEGRATION_ENABLED"]["before_turn_on"] is False
+    assert by_name["STRIPE_INTEGRATION_ENABLED"]["before_turn_on"] is True
     assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is False
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["changed_in_stage"] == "A"
     assert by_name["STRIPE_BILLING_ENABLED"]["changed_in_stage"] == "B"
@@ -423,9 +424,15 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
     assert "- [ ] **portal_id_checked** (Team (CoS)):" in card
     assert "T3" not in card
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
-    # The Stage A PR edits these lines; keep the card's line numbers honest.
-    assert env[115] == "export STRIPE_PORTAL_CONFIGURATION_ID="
-    assert "portal-configuration-id" in env[130]
+    # Stage A pins the portal id as plain config; 1Password must not override it.
+    assert env[115] == (
+        "export STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
+    )
+    assert not any(
+        "portal-configuration-id" in line
+        for line in env
+        if line.startswith("export STRIPE_PORTAL_CONFIGURATION_ID=")
+    )
     assert ".env.production.backend:108" in card and ":116" in card
     main_tf = (ROOT / "infra/main.tf").read_text(encoding="utf-8").splitlines()
     assert '"STRIPE_PORTAL_CONFIGURATION_ID"' in main_tf[74] and '"bpc_"' in main_tf[74]
