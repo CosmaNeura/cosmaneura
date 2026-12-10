@@ -387,7 +387,8 @@ def test_pay_now_hidden_for_entitled_unmarked_practices_once_1079_lands():
         assert "practice.checkout_required || !practice.entitled" in panel
     gaps = {gap["id"] for gap in _source()["gaps"]}
     assert "entitled_trial_checkout_affordance" not in gaps
-    assert "drain_preflight_needs_shell" in gaps
+    # Closed: Production Plan runs stage_b_preflight dry-run fail-closed on Stage B.
+    assert "drain_preflight_needs_shell" not in gaps
 
 
 def test_bill_by_invoice_command_and_helper_are_named_on_card():
@@ -402,11 +403,53 @@ def test_preflight_script_and_activation_doc_are_linked():
     source = _source()
     related = source["meta"]["related_docs"]
     assert "scripts/stripe_checkout_activation_preflight.py" in related
+    assert "ops/production-checks/stage_b_preflight.py" in related
     assert "docs/stripe-billing-activation.md" in related
     card = CARD.read_text(encoding="utf-8")
     assert "stripe_checkout_activation_preflight.py" in card
+    assert "stage_b_preflight.py" in card
     activation = (ROOT / "docs/stripe-billing-activation.md").read_text()
     assert "docs/billing-turn-on/CARD.md" in activation
+
+
+def test_stage_b_when_and_drain_gap_closed_against_plan_gate():
+    """Gap closed: Plan runs dry-run Stage B preflight; card When matches source."""
+    source = _source()
+    stage_b = next(stage for stage in source["stages"] if stage["id"] == "B")
+    when = " ".join(str(stage_b["after"]).split())
+    assert "Production Plan's drain/activation preflight reports ready" in when
+    assert "ready_for_acquisition true" in when
+    assert "24h5m wait is skipped" in when
+    assert "if the preflight does not report ready, the 24h5m wait is kept" in when
+    gaps = {gap["id"] for gap in source["gaps"]}
+    assert "drain_preflight_needs_shell" not in gaps
+    card = CARD.read_text(encoding="utf-8")
+    assert when in card
+    assert "drain_preflight_needs_shell" not in card
+    plan_workflow = (
+        ROOT / ".github/workflows/infra_production_plan_local.yml"
+    ).read_text(encoding="utf-8")
+    assert "Stage B Stripe checkout drain preflight" in plan_workflow
+    assert "ops/production-checks/stage_b_preflight.py" in plan_workflow
+    assert (
+        "--apply"
+        not in plan_workflow.split("Stage B Stripe checkout drain preflight")[1].split(
+            "\n      - name:"
+        )[0]
+    )
+    wrapper = (ROOT / "ops/production-checks/stage_b_preflight.py").read_text(
+        encoding="utf-8"
+    )
+    assert "ready_for_acquisition" in wrapper
+    assert "build_dry_run_command" in wrapper
+    assert 'if "--apply" in command:' in wrapper
+    preflight = (ROOT / "scripts/stripe_checkout_activation_preflight.py").read_text(
+        encoding="utf-8"
+    )
+    # Dry-run path returns before any expire POST; apply is the only writer.
+    assert "if not apply:\n        return initial_evidence" in preflight
+    assert "_expire_session" in preflight
+    assert 'f"/checkout/sessions/{session_id}/expire"' in preflight
 
 
 def test_preconditions_are_a_john_checklist_agents_never_read():

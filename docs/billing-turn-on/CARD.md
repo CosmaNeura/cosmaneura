@@ -48,7 +48,7 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 
 ## Stage B - billing on
 
-- **When:** At least 24 hours 5 minutes after Stage A is live, and only once the drain preflight reports ready_for_acquisition true
+- **When:** After Stage A is live AND the Production Plan's drain/activation preflight reports ready (ready_for_acquisition true), the 24h5m wait is skipped; if the preflight does not report ready, the 24h5m wait is kept.
 - **PR change:** .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true
 - **Live users:** Existing practices keep access and stay on invoice. Entitled existing practices see no Pay now button and the API refuses their Checkout. Invoice-lane and exempt practices are refused card Checkout. Lapsed practices may use Checkout to return.
 - **Undo:** Merge a revert of the Stage B PR (billing back to false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
@@ -94,7 +94,6 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 
 ## Gaps found in code (do not invent names)
 
-- **drain_preflight_needs_shell** (blocking_for_stage_b): Stage B needs scripts/stripe_checkout_activation_preflight.py to report ready_for_acquisition true. Today no workflow runs it. The production Plan step already reaches the Stripe 1Password item through its existing 1Password service account once Stage A is live, so a scoped ticket (Stage B preflight inside the Plan, fail closed, no extra click) can run it without new secret wiring. Until that ships, do not start Stage B.
 - **apply_needs_two_copies** (informational): Terraform Apply requires the Plan run id and attestation digest as typed inputs (required, no default, no lookup). Both are shown on the Plan run summary. A scoped ticket (Apply resolves the Plan run for the same master commit) removes the copy; until it ships the copy step stays.
 - **portal_id_fail_closed** (informational): A missing or non-bpc_ id fails closed. The Plan refuses (infra/main.tf:75, enforced at :858 and :1302), and the app reports portal and billing not ready (app/configuration/stripe.py:86-106), so no Checkout. Wrong portal settings are caught only when a portal session opens (app/services/stripe_billing.py:3185-3272, :3279), which refuses the session. Neither the Plan nor the readiness flags check the settings, so step 0b is the settings check before Stage A.
 - **public_onboarding_not_wired_in_prod** (informational): PUBLIC_ONBOARDING_ENABLED is absent from production config, so new practices are not stamped checkout_required_at and the public onboarding router stays off after Stage B. Opening the public lane is a separate ticket.
@@ -104,6 +103,7 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 - `docs/stripe-billing-activation.md`
 - `docs/stripe-billing-existing-user-trace.md`
 - `scripts/stripe_checkout_activation_preflight.py`
+- `ops/production-checks/stage_b_preflight.py`
 - `.github/workflows/infra_production_plan_local.yml`
 - `.github/workflows/infra_apply_local.yml`
 
