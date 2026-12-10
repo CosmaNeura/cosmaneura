@@ -74,9 +74,32 @@ def test_staging_target_is_accepted():
     )
 
 
+SYNTHETIC_SSLROOTCERT = "/etc/ssl/certs/synthetic-ca-bundle.pem"
+
+
 @pytest.mark.parametrize("sslmode", ["require", "verify-full"])
 def test_single_allowed_sslmode_query_is_accepted(sslmode):
     check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?sslmode={sslmode}"))
+
+
+@pytest.mark.parametrize("sslmode", ["require", "verify-full"])
+def test_allowed_sslmode_with_sslrootcert_is_accepted(sslmode):
+    check_synthetic(
+        synthetic_env(
+            DATABASE_URL=(
+                f"{SYNTHETIC_BASE}?sslmode={sslmode}"
+                f"&sslrootcert={SYNTHETIC_SSLROOTCERT}"
+            )
+        )
+    )
+    check_synthetic(
+        synthetic_env(
+            DATABASE_URL=(
+                f"{SYNTHETIC_BASE}?sslrootcert={SYNTHETIC_SSLROOTCERT}"
+                f"&sslmode={sslmode}"
+            )
+        )
+    )
 
 
 def test_empty_query_is_still_accepted():
@@ -91,7 +114,13 @@ def test_empty_query_is_still_accepted():
         "sslmode=require&sslmode=require",
         "sslmode=disable",
         "sslmode=prefer",
+        "sslmode=allow",
         "sslmode=",
+        "sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
+        "sslmode=disable&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
+        "sslmode=prefer&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
+        "sslmode=allow&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
+        "sslmode=require&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
     ],
 )
 def test_disallowed_query_is_refused_with_named_part(query):
@@ -100,6 +129,37 @@ def test_disallowed_query_is_refused_with_named_part(query):
         match=r"^query: only sslmode=require or sslmode=verify-full allowed$",
     ):
         check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?{query}"))
+
+
+@pytest.mark.parametrize(
+    "sslrootcert_query",
+    [
+        "",
+        "system",
+        "relative/ca.pem",
+        "/tmp/../etc/ssl/certs/synthetic-ca-bundle.pem",
+        "/etc/ssl/./certs/synthetic-ca-bundle.pem",
+        "/etc/ssl//certs/synthetic-ca-bundle.pem",
+        # urlsplit drops a raw trailing newline; encode so parse_qsl restores it.
+        "%2Fetc%2Fssl%2Fcerts%2Fsynthetic-ca-bundle.pem%0A",
+        "/etc/ssl/certs/synthetic%20ca.pem",
+        "/",
+    ],
+)
+def test_bad_sslrootcert_path_shape_is_refused(sslrootcert_query):
+    with pytest.raises(
+        SCRIPT["SeedRefused"],
+        match=(
+            r"^query: sslrootcert must be a non-empty absolute path without traversal$"
+        ),
+    ):
+        check_synthetic(
+            synthetic_env(
+                DATABASE_URL=(
+                    f"{SYNTHETIC_BASE}?sslmode=require&sslrootcert={sslrootcert_query}"
+                )
+            )
+        )
 
 
 def test_query_refusal_message_contains_no_input_values():
@@ -119,6 +179,33 @@ def test_query_refusal_message_contains_no_input_values():
         "disable",
     ):
         assert value not in message
+
+
+def test_sslrootcert_refusal_never_leaks_value_or_url():
+    leak_path = "/tmp/synthetic-secret-root-cert-cf29.pem"
+    url = (
+        f"postgresql://{SYNTHETIC_USER}:{SYNTHETIC_PASSWORD}"
+        f"@{SYNTHETIC_HOST}:5432/{SYNTHETIC_DATABASE}"
+        f"?sslmode=require&sslrootcert={leak_path}/../evil.pem"
+    )
+    with pytest.raises(SCRIPT["SeedRefused"]) as raised:
+        check_synthetic(synthetic_env(DATABASE_URL=url))
+    message = str(raised.value)
+    for value in (
+        leak_path,
+        "/../evil.pem",
+        "evil.pem",
+        url,
+        SYNTHETIC_HOST,
+        SYNTHETIC_USER,
+        SYNTHETIC_PASSWORD,
+        SYNTHETIC_DATABASE,
+        "require",
+    ):
+        assert value not in message
+    assert message == (
+        "query: sslrootcert must be a non-empty absolute path without traversal"
+    )
 
 
 @pytest.mark.parametrize(
