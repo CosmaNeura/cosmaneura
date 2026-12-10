@@ -742,7 +742,18 @@ def test_production_plan_uploads_only_nonsecret_immutable_attestation() -> None:
     assert "tofu show -json tfplan.bin" in plan_workflow
     assert 'case "$plan_exit" in' in plan_step
     assert "0 | 2) ;;" in plan_step
-    assert "OpenTofu plan returned an unexpected exit status." in plan_step
+    assert "OpenTofu plan returned an unexpected exit status." not in plan_step
+    assert 'echo "1Password field/item resolution"' in plan_step
+    assert (
+        'echo "Stripe configuration check (stripe_configuration_valid precondition)"'
+        in plan_step
+    )
+    assert 'echo "state lock"' in plan_step
+    assert 'echo "Azure auth"' in plan_step
+    assert 'echo "other"' in plan_step
+    assert 'exit "$plan_exit"' in plan_step
+    assert "mktemp" in plan_step
+    assert "shred" in plan_step
     assert 'if [ "$plan_exit" -eq 1 ]' not in plan_step
     canonical_filter = (
         "del(.timestamp) | .relevant_attributes |= "

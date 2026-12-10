@@ -194,13 +194,28 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          tofu plan -no-color -input=false -detailed-exitcode -out=tfplan.bin >/dev/null 2>&1 || plan_exit=$?
+          # Capture tofu plan I/O only for closed failure-category matching.
+          # Success (0|2) still prints nothing from tofu plan — same as the
+          # prior >/dev/null 2>&1 path — so step logs stay byte-identical.
+          plan_log=$(mktemp)
+          trap 'shred -u -- "$plan_log" 2>/dev/null || rm -f -- "$plan_log"' EXIT INT TERM
+          tofu plan -no-color -input=false -detailed-exitcode -out=tfplan.bin >"$plan_log" 2>&1 || plan_exit=$?
           plan_exit=${plan_exit:-0}
           case "$plan_exit" in
             0 | 2) ;;
             *)
-              echo "OpenTofu plan returned an unexpected exit status." >&2
-              exit 1
+              if grep -Eq 'op://|(item|field) not found|could not find (item|field)|unknown field|no field named' "$plan_log"; then
+                echo "1Password field/item resolution"
+              elif grep -Eq 'stripe_configuration_valid|Stripe integration/acquisition flags and required configuration are inconsistent' "$plan_log"; then
+                echo "Stripe configuration check (stripe_configuration_valid precondition)"
+              elif grep -Eq 'Error acquiring the state lock|state[[:space:]]+locked|Lock Info:|ConditionalCheckFailedException' "$plan_log"; then
+                echo "state lock"
+              elif grep -Eq 'AADSTS|AuthorizationFailed|authorization failed|failed to get (an? )?access token|DefaultAzureCredential|azurerm.*(Unauthorized|authentication)|authentication_failed' "$plan_log"; then
+                echo "Azure auth"
+              else
+                echo "other"
+              fi
+              exit "$plan_exit"
               ;;
           esac
           tofu show -json tfplan.bin 2>/dev/null |
