@@ -4,9 +4,12 @@ Synthetic placeholder addresses only — built from parts in each test.
 """
 
 from types import SimpleNamespace
+from typing import cast
 
 from app.services import managed_organization_access as managed
 from app.utils.email_domain import FIAT_EMAIL_DOMAIN, MCD_EMAIL_DOMAIN
+
+from app.models.doctor import Doctor
 
 # Parts for synthetic identities — never a real-looking personal address.
 _SYNTH_LOCAL = "synth-mailbox"
@@ -17,6 +20,12 @@ _CONFIGURED_MANAGED = frozenset({MCD_EMAIL_DOMAIN, FIAT_EMAIL_DOMAIN, _RFC2606_E
 
 def _synth_email(*, local: str, domain: str) -> str:
     return f"{local}@{domain}"
+
+
+def _doctor(*, email: str | None) -> Doctor:
+    """Minimal Doctor stand-in: discovery only reads `.email`."""
+
+    return cast(Doctor, SimpleNamespace(email=email))
 
 
 def test_clerk_test_identity_on_example_com_is_not_walled(monkeypatch):
@@ -31,7 +40,7 @@ def test_clerk_test_identity_on_example_com_is_not_walled(monkeypatch):
     )
 
     assert managed.managed_organization_discovery_domain(email) is None
-    doctor = SimpleNamespace(email=email)
+    doctor = _doctor(email=email)
     assert managed.uses_managed_organization_path(doctor) is False
     assert (
         managed.uses_managed_organization_path(doctor, verified_primary_email=email)
@@ -48,7 +57,7 @@ def test_configured_managed_domain_still_matches(monkeypatch):
     email = _synth_email(local=_SYNTH_LOCAL, domain=MCD_EMAIL_DOMAIN)
 
     assert managed.managed_organization_discovery_domain(email) == MCD_EMAIL_DOMAIN
-    doctor = SimpleNamespace(email=email)
+    doctor = _doctor(email=email)
     assert managed.uses_managed_organization_path(doctor) is True
 
 
@@ -61,11 +70,11 @@ def test_normal_non_test_identity_on_managed_domain_unchanged(monkeypatch):
     email = _synth_email(local=_SYNTH_LOCAL, domain=FIAT_EMAIL_DOMAIN)
 
     assert managed.managed_organization_discovery_domain(email) == FIAT_EMAIL_DOMAIN
-    doctor = SimpleNamespace(email=email)
+    doctor = _doctor(email=email)
     assert managed.uses_managed_organization_path(doctor) is True
     assert (
         managed.uses_managed_organization_path(
-            SimpleNamespace(email=None), verified_primary_email=email
+            _doctor(email=None), verified_primary_email=email
         )
         is True
     )
@@ -80,7 +89,7 @@ def test_non_test_identity_on_reserved_example_domain_still_matches(monkeypatch)
     email = _synth_email(local=_SYNTH_LOCAL, domain=_RFC2606_EXAMPLE)
 
     assert managed.managed_organization_discovery_domain(email) == _RFC2606_EXAMPLE
-    assert managed.uses_managed_organization_path(SimpleNamespace(email=email)) is True
+    assert managed.uses_managed_organization_path(_doctor(email=email)) is True
 
 
 def test_clerk_test_on_real_managed_domain_still_walled(monkeypatch):
@@ -95,4 +104,4 @@ def test_clerk_test_on_real_managed_domain_still_walled(monkeypatch):
     )
 
     assert managed.managed_organization_discovery_domain(email) == MCD_EMAIL_DOMAIN
-    assert managed.uses_managed_organization_path(SimpleNamespace(email=email)) is True
+    assert managed.uses_managed_organization_path(_doctor(email=email)) is True
