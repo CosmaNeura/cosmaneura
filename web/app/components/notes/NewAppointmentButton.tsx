@@ -16,11 +16,7 @@ import { Icons } from "~/components/icons"
 import { DateTimePicker } from "~/components/lingua-time/datetime-picker"
 import { Input } from "~/components/ui/input"
 import { Label } from "~/components/ui/label"
-import {
-  appointmentCreate,
-  client,
-  type Patient,
-} from "~/configuration/client"
+import { type Patient, appointmentCreate, client } from "~/configuration/client"
 import { useToast } from "~/hooks/use-toast"
 import { useTerminology } from "~/utils/terminology"
 
@@ -34,7 +30,7 @@ export function NewAppointmentButton() {
   const revalidator = useRevalidator()
   const [open, setOpen] = useState(false)
   const [patientId, setPatientId] = useState("")
-  const [when, setWhen] = useState<Date>(new Date())
+  const [when, setWhen] = useState<Date | undefined>(new Date())
   const [label, setLabel] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -54,6 +50,10 @@ export function NewAppointmentButton() {
     event.preventDefault()
     if (!patientId) {
       setError(`Choose a ${t.patient} before saving`)
+      return
+    }
+    if (!when) {
+      setError("Enter an appointment date")
       return
     }
     setSubmitting(true)
@@ -138,7 +138,7 @@ export function NewAppointmentButton() {
             <DateTimePicker
               id="new-appointment-date"
               value={when}
-              onChange={(value) => value && setWhen(value)}
+              onChange={setWhen}
               showTimePicker
               suggestions={["Today", "Tomorrow"]}
               placeholder="Enter or pick a date"

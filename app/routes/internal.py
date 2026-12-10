@@ -30,13 +30,13 @@ import app.jobs.sync_zoom_meetings as sync_zoom_meetings
 import app.services.authority as authority_service
 import app.services.ehr_sandbox_record_mapping as ehr_sandbox_record_mapping
 import app.services.example_note_upload as example_note_upload
+import app.services.manual_visit_records as manual_visit_records
 import app.services.reference_labs_gate as reference_labs_gate
 import app.services.session_prep_discovery as session_prep_discovery
 import app.services.session_prep_provider_access as session_prep_provider_access
 import app.services.stripe_billing as stripe_billing
 import app.services.visit_prep_access as visit_prep_access
 import app.services.zoom as zoom_service
-import app.services.manual_visit_records as manual_visit_records
 import app.services.zoom_capture_authorization as zoom_capture_authorization
 import app.services.zoom_capture_status as zoom_capture_status
 import app.services.zoom_oauth_state as zoom_oauth_state

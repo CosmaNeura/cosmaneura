@@ -7,11 +7,12 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 from app.jobs import start_zoom_capture as start_zoom_capture_job
+from app.server import api_app
+from app.services import recall, zoom_capture_authorization
+
 from app.models.appointment import Appointment
 from app.models.doctor import Doctor
 from app.models.patient import Patient
-from app.server import api_app
-from app.services import recall, zoom_capture_authorization
 
 from tests.factories import DoctorFactory, PatientFactory
 from tests.routes.utils import get_clerk_dev_user
@@ -39,7 +40,9 @@ def test_patient_create_for_signed_in_doctor(authenticated_client: TestClient):
     body = response.json()
     assert body["name"] == "Synthetic Patient Example"
     assert body["doctor_id"] == str(doctor.id)
-    assert Patient.get(id=body["id"]).doctor_id == doctor.id
+    saved_patient = Patient.get(id=body["id"])
+    assert saved_patient is not None
+    assert saved_patient.doctor_id == doctor.id
 
 
 def test_patient_create_rejects_client_doctor_id(authenticated_client: TestClient):
@@ -72,7 +75,9 @@ def test_appointment_create_for_signed_in_doctor(authenticated_client: TestClien
     assert body["patient_name"] == "Synthetic Appt Patient"
     assert body["created_by_system"] == "gui"
     assert body["external_id"] is None
-    assert Appointment.get(id=body["id"]).doctor_id == doctor.id
+    saved_appointment = Appointment.get(id=body["id"])
+    assert saved_appointment is not None
+    assert saved_appointment.doctor_id == doctor.id
 
 
 def test_appointment_create_rejects_other_doctor_patient(
