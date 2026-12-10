@@ -69,9 +69,8 @@ _TRANSIENT_PERMISSION_DENIED_SUB_CODE = "zoom_local_recording_request_disabled"
 # opening seconds of the visit from the transcript.
 _PERMISSION_PHASE_POLL_INTERVAL = 1.0
 
-# Display name the bot uses inside Zoom. Kept as a module constant so
-# zoom_webhooks can match participants against the same string when
-# classifying join/leave events. Must match the bot_name passed to Recall.
+# Display name the bot uses inside Zoom. Any guest can pick the same name, so
+# it must never be used to identify the bot in Zoom participant events.
 BOT_NAME = "Cosmas AI Note-Taker"
 
 # In-call disclosure posted to the Zoom chat when the bot starts recording.
