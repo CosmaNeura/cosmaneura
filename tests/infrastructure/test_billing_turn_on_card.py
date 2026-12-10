@@ -150,18 +150,24 @@ def test_flag_mechanism_matches_production_env_and_workflows():
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
     assert "export STRIPE_INTEGRATION_ENABLED=true" in env
     assert "export STRIPE_BILLING_ENABLED=false" in env
+    assert "export PUBLIC_ONBOARDING_ENABLED=false" in env
     assert "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in env
     by_name = {item["name"]: item for item in source["settings"]}
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["before_turn_on"] is True
     assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is False
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["before_turn_on"] is False
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["changed_in_stage"] == "A"
     assert by_name["STRIPE_BILLING_ENABLED"]["changed_in_stage"] == "B"
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["prod_line"] == (
+        ".env.production.backend:110"
+    )
     variables = (ROOT / "infra/variables.tf").read_text(encoding="utf-8")
     assert '"just", "direnv_export", ".env.production.backend"' in variables
     billing_vars = variables[variables.index('variable "python_billing_public_vars"') :]
     billing_vars = billing_vars[: billing_vars.index("}\n}")]
     assert '"STRIPE_INTEGRATION_ENABLED"' in billing_vars
     assert '"STRIPE_BILLING_ENABLED"' in billing_vars
+    assert '"PUBLIC_ONBOARDING_ENABLED"' in billing_vars
     plan = (ROOT / mechanism["plan_workflow"]).read_text(encoding="utf-8")
     apply = (ROOT / mechanism["apply_workflow"]).read_text(encoding="utf-8")
     assert "workflow_dispatch" in plan and "workflow_dispatch" in apply
@@ -170,11 +176,13 @@ def test_flag_mechanism_matches_production_env_and_workflows():
     card = CARD.read_text(encoding="utf-8")
     assert "vault/setting" not in card
     assert ".env.production.backend:109" in card
-    # PUBLIC_ONBOARDING_ENABLED gap stays true only while prod does not set it.
+    assert ".env.production.backend:110" in card
+    # Gap remains only while production config omits the flag.
     gaps = {gap["id"] for gap in source["gaps"]}
     assert ("PUBLIC_ONBOARDING_ENABLED" not in PROD_ENV.read_text()) == (
         "public_onboarding_not_wired_in_prod" in gaps
     )
+    assert "public_onboarding_not_wired_in_prod" not in gaps
 
 
 def test_setting_names_on_card_exist_in_code_or_are_pending():
@@ -424,8 +432,8 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
     assert "- [ ] **portal_id_checked** (Team (CoS)):" in card
     assert "T3" not in card
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
-    # Stage A pins the portal id as plain config; 1Password must not override it.
-    assert env[115] == (
+    # Stage A pins the portal id as plain config; PUBLIC_ONBOARDING shifts the line.
+    assert env[116] == (
         "export STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
     )
     assert not any(
@@ -433,7 +441,7 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
         for line in env
         if line.startswith("export STRIPE_PORTAL_CONFIGURATION_ID=")
     )
-    assert ".env.production.backend:108" in card and ":116" in card
+    assert ".env.production.backend:108" in card and ":117" in card
     main_tf = (ROOT / "infra/main.tf").read_text(encoding="utf-8")
     assert "STRIPE_PORTAL_CONFIGURATION_ID" in main_tf
     assert 'startswith(local.stripe_portal_configuration_id_value, "bpc_")' in main_tf

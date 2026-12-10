@@ -58,6 +58,9 @@ mechanism:
       text: export STRIPE_BILLING_ENABLED=false
     - file: .env.production.backend
       line: 110
+      text: export PUBLIC_ONBOARDING_ENABLED=false
+    - file: .env.production.backend
+      line: 111
       text: export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy
     - file: app/configuration/stripe.py
       line: 6
@@ -65,6 +68,9 @@ mechanism:
     - file: app/configuration/stripe.py
       line: 9
       text: STRIPE_BILLING_ENABLED = config("STRIPE_BILLING_ENABLED", default=False, cast=bool)
+    - file: app/configuration/public_onboarding.py
+      line: 8
+      text: PUBLIC_ONBOARDING_ENABLED = config(
     - file: infra/main.tf
       line: 59
       text: stripe_billing_enabled_text
@@ -127,7 +133,7 @@ settings:
   - name: STRIPE_BILLING_ITEM_ID
     status: present
     code: .env.production.backend
-    prod_line: .env.production.backend:110
+    prod_line: .env.production.backend:111
     role: >-
       id of the production Stripe 1Password item; required when the integration
       is on. It is an item id, not a secret value
@@ -136,13 +142,14 @@ settings:
   - name: PUBLIC_ONBOARDING_ENABLED
     status: present
     code: app/configuration/public_onboarding.py
+    prod_line: .env.production.backend:110
     role: public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured()
     before_turn_on: false
     note: >-
-      Not set in .env.production.backend and not passed by infra, so it stays
-      false in production after both stages. While it is false, create_practice
-      never stamps checkout_required_at and the /public-onboarding/v1 router
-      stays off.
+      Wired in production as false and passed through infra like
+      STRIPE_BILLING_ENABLED. A later values-only flip can set it true with
+      STRIPE_BILLING_ENABLED. While it is false, create_practice never stamps
+      checkout_required_at and the /public-onboarding/v1 router stays off.
   - name: STRIPE_PRICE_ID
     status: present
     code: app/configuration/stripe.py
@@ -256,9 +263,9 @@ stages:
     title: Stage A - integration on, billing still off
     pr_change: >-
       .env.production.backend:108 STRIPE_INTEGRATION_ENABLED false -> true,
-      :110 STRIPE_BILLING_ITEM_ID empty -> the production item id, and :116
+      :111 STRIPE_BILLING_ITEM_ID empty -> the production item id, and :117
       STRIPE_PORTAL_CONFIGURATION_ID empty -> the bpc_ id from step 0b (plain,
-      non-secret), with the portal-configuration-id op:// line (:131) removed
+      non-secret), with the portal-configuration-id op:// line (:132) removed
       so 1Password cannot override it
     live_users: >-
       Existing practices keep access and stay on invoice; no card is asked for.
@@ -328,10 +335,3 @@ gaps:
       (app/services/stripe_billing.py:3185-3272, :3279), which refuses the
       session. Neither the Plan nor the readiness flags check the settings, so
       step 0b is the settings check before Stage A.
-  - id: public_onboarding_not_wired_in_prod
-    severity: informational
-    detail: >-
-      PUBLIC_ONBOARDING_ENABLED is absent from production config, so new
-      practices are not stamped checkout_required_at and the public onboarding
-      router stays off after Stage B. Opening the public lane is a separate
-      ticket.
