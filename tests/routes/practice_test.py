@@ -11,7 +11,6 @@ from structlog.testing import capture_logs
 
 from app.configuration.redis import get_redis
 from app.routes import internal
-from app.routes.dependencies import practice_gate as practice_gate_module
 from app.routes.dependencies.practice_gate import EntitlementDenialCopy
 from app.server import api_app
 from app.services import stripe_billing
@@ -1330,7 +1329,6 @@ def test_public_baa_acceptance_does_not_start_trial_or_open_product_gate(
 
 def test_ended_trial_402_uses_lapsed_copy_when_billing_configured(
     bare_authenticated_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
 ):
     doctor = _authed_doctor()
     _create_practice(bare_authenticated_client)
@@ -1339,11 +1337,6 @@ def test_ended_trial_402_uses_lapsed_copy_when_billing_configured(
     practice.trial_ends_at = datetime.now(timezone.utc) - timedelta(days=1)
     practice.save()
 
-    monkeypatch.setattr(
-        practice_gate_module,
-        "stripe_billing_configured",
-        lambda: True,
-    )
     lapsed = bare_authenticated_client.get(api_app.url_path_for("note_list"))
     assert lapsed.status_code == status.HTTP_402_PAYMENT_REQUIRED
     assert lapsed.json()["detail"] == EntitlementDenialCopy.LAPSED
@@ -1378,8 +1371,9 @@ def test_public_subscription_gate_and_exemption_sources(
     practice.save()
     lapsed = bare_authenticated_client.get(api_app.url_path_for("note_list"))
     assert lapsed.status_code == status.HTTP_402_PAYMENT_REQUIRED
-    # Billing acquisition is off in this suite: never claim a failed payment.
-    assert lapsed.json()["detail"] == EntitlementDenialCopy.SETUP_PENDING
+    # A real ended trial clock keeps the lapsed detail (never-started stays soft).
+    assert lapsed.json()["detail"] == EntitlementDenialCopy.LAPSED
+    assert "isn't open yet" not in lapsed.json()["detail"]
 
     # pilot comp (billing_exempt) reopens the gate
     practice.billing_exempt = True

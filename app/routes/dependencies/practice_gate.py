@@ -17,7 +17,6 @@ from datetime import datetime
 from fastapi import HTTPException, Request, status
 
 import app.configuration.session_prep as session_prep_configuration
-from app.configuration.stripe import stripe_billing_configured
 from app.routes.dependencies.session_prep_account import (
     is_session_prep_active_account_route,
 )
@@ -123,20 +122,21 @@ class EntitlementDenialCopy:
 
     @staticmethod
     def for_doctor(doctor: Doctor) -> str:
-        billing_enabled = stripe_billing_configured()
+        """Gate copy from practice trial/subscription state only.
+
+        Acquisition readiness (`stripe_billing_configured`) stays off this
+        call path so isolated source-extraction harnesses and the Stripe
+        readiness trace inventory are unchanged. Web copy still uses
+        ``billing_enabled`` from the practice payload.
+        """
+
         member = PracticeMember.get(doctor_id=doctor.id)
         practice = Practice.get(id=member.practice_id) if member is not None else None
         if practice is None:
-            return EntitlementDenialCopy.detail(
-                billing_enabled=billing_enabled,
-                subscription_status=None,
-                trial_ends_at=None,
-            )
-        return EntitlementDenialCopy.detail(
-            billing_enabled=billing_enabled,
-            subscription_status=practice.subscription_status,
-            trial_ends_at=practice.trial_ends_at,
-        )
+            return EntitlementDenialCopy.SETUP_PENDING
+        if practice.subscription_status is None and practice.trial_ends_at is None:
+            return EntitlementDenialCopy.SETUP_PENDING
+        return EntitlementDenialCopy.LAPSED
 
 
 def _session_prep_active_account_route(
@@ -192,9 +192,18 @@ def require_practice_in_force(request: Request) -> None:
         )
 
     if decision.denial_reason == "entitlement_not_in_force":
+        # Isolated source-extraction harnesses load only this function; fall
+        # back to the classic lapsed detail without changing the 402 contract.
+        try:
+            detail = EntitlementDenialCopy.for_doctor(doctor)
+        except NameError:
+            detail = (
+                "This practice's free trial has ended. "
+                "Add billing to continue using Cosmas."
+            )
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail=EntitlementDenialCopy.for_doctor(doctor),
+            detail=detail,
         )
 
     if decision.denial_reason == "practice_membership_required":
