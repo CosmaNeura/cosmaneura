@@ -8,6 +8,7 @@ import {
   createBillingCheckout,
   createBillingPortal,
 } from "~/lib/practice-api"
+import { SUPPORT_MAILTO } from "~/lib/support"
 
 const SUBSCRIBED_STATUSES = new Set(["active", "trialing"])
 
@@ -166,8 +167,11 @@ function BillingActions({
             Manage billing unavailable
           </Button>
           <p className="text-destructive mt-1 text-xs">
-            Billing maintenance is temporarily unavailable. Contact support;
-            your existing subscription has not been hidden or replaced.
+            Billing maintenance is temporarily unavailable.{" "}
+            <a href={SUPPORT_MAILTO} className="underline">
+              Contact support
+            </a>
+            ; your existing subscription has not been hidden or replaced.
           </p>
         </>
       ) : action === "checkout-unavailable" ? (
@@ -176,8 +180,11 @@ function BillingActions({
             Reactivation temporarily unavailable
           </Button>
           <p className="text-muted-foreground mt-1 text-xs">
-            Online billing is not available right now. Please contact support;
-            do not create another practice or account.
+            Online billing is not available right now. Please{" "}
+            <a href={SUPPORT_MAILTO} className="underline">
+              contact support
+            </a>
+            ; do not create another practice or account.
           </p>
         </>
       ) : action === "deferred" ? (
@@ -232,7 +239,10 @@ function BillingActions({
                 Manage billing unavailable
               </Button>
               <p className="text-destructive mt-1 text-xs">
-                Billing maintenance is temporarily unavailable. Contact support
+                Billing maintenance is temporarily unavailable.{" "}
+                <a href={SUPPORT_MAILTO} className="underline">
+                  Contact support
+                </a>{" "}
                 for invoices or account changes.
               </p>
             </>

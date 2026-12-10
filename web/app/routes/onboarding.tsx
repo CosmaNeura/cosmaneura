@@ -80,6 +80,7 @@ import {
   lookupPractice,
   practiceReady,
 } from "~/lib/practice-api"
+import { SUPPORT_MAILTO } from "~/lib/support"
 import { cn } from "~/lib/utils"
 import { checkViewAsStatus } from "~/lib/view-as-api"
 import { requireEnv } from "~/utils/environment"
@@ -229,7 +230,7 @@ export function AccountRecoveryRequired() {
         so we can securely reconnect this sign-in to your existing account.
       </p>
       <Button asChild size="lg" className="mt-8">
-        <a href="mailto:info@cosmaneura.com">Contact support</a>
+        <a href={SUPPORT_MAILTO}>Contact support</a>
       </Button>
     </div>
   )
@@ -354,7 +355,7 @@ export function ManagedOrganizationAccessNotice({
         your roster assignment, or contact Cosmaneura support.
       </p>
       <Button asChild size="lg" className="mt-8">
-        <a href="mailto:info@cosmaneura.com?subject=Organization%20access%20review">
+        <a href={`${SUPPORT_MAILTO}?subject=Organization%20access%20review`}>
           Contact support
         </a>
       </Button>
