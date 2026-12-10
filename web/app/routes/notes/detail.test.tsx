@@ -70,6 +70,12 @@ vi.mock("~/sovereign/SovereignPanelHost", () => ({
 vi.mock("@/components/notes/UploadRecordingButton", () => ({
   UploadRecordingButton: () => null,
 }))
+vi.mock("@/components/notes/NewPatientButton", () => ({
+  NewPatientButton: () => null,
+}))
+vi.mock("@/components/notes/NewAppointmentButton", () => ({
+  NewAppointmentButton: () => null,
+}))
 vi.mock("@/components/ui/separator", () => ({ Separator: () => null }))
 vi.mock("@/components/ui/sidebar", () => ({
   SidebarInset: ({ children }: PropsWithChildren) => <div>{children}</div>,

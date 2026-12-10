@@ -30,6 +30,7 @@ import app.jobs.sync_zoom_meetings as sync_zoom_meetings
 import app.services.authority as authority_service
 import app.services.ehr_sandbox_record_mapping as ehr_sandbox_record_mapping
 import app.services.example_note_upload as example_note_upload
+import app.services.manual_visit_records as manual_visit_records
 import app.services.reference_labs_gate as reference_labs_gate
 import app.services.session_prep_discovery as session_prep_discovery
 import app.services.session_prep_provider_access as session_prep_provider_access
@@ -449,6 +450,50 @@ def patient_list(request: Request) -> list[Patient]:
     )
 
     return cast(list[Patient], list(patient_list))
+
+
+class CreatePatientBody(BaseModel, extra="forbid"):
+    name: str = Field(min_length=1, max_length=300)
+    date_of_birth: datetime | None = None
+
+
+@internal_api_app.post("/patients", name="patient_create")
+def patient_create(request: Request, data: CreatePatientBody) -> Patient:
+    """Create a patient owned by the signed-in doctor only."""
+
+    deny_view_as_browser_activity(request)
+    doctor: Doctor = request.state.doctor
+    return manual_visit_records.create_patient(
+        doctor=doctor,
+        name=data.name,
+        date_of_birth=data.date_of_birth,
+    )
+
+
+class CreateAppointmentBody(BaseModel, extra="forbid"):
+    patient_id: str = Field(min_length=1, max_length=128)
+    appointment_date: datetime
+    appointment_name: str | None = Field(default=None, max_length=300)
+
+
+@internal_api_app.post("/appointments", name="appointment_create")
+def appointment_create(request: Request, data: CreateAppointmentBody) -> Appointment:
+    """Create an appointment for the signed-in doctor only. Never starts a bot."""
+
+    deny_view_as_browser_activity(request)
+    doctor: Doctor = request.state.doctor
+    try:
+        return manual_visit_records.create_appointment(
+            doctor=doctor,
+            patient_id=data.patient_id,
+            appointment_date=data.appointment_date,
+            appointment_name=data.appointment_name,
+        )
+    except manual_visit_records.OwnedPatientNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Patient not found",
+        ) from None
 
 
 class NoteDetail(BaseModel, extra="forbid"):
