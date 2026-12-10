@@ -46,6 +46,10 @@ DEFAULT_COUNT = 3
 MAX_COUNT = 10
 
 _PROD_NAME = re.compile(r"(^|[^a-z0-9])prod(uction)?([^a-z0-9]|$)")
+# Shape-only: absolute path of ordinary path characters. Never opened or logged.
+_SSLROOTCERT_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_ALLOWED_SSLMODES = frozenset({"require", "verify-full"})
+_ALLOWED_QUERY_KEYS = frozenset({"sslmode", "sslrootcert"})
 
 
 class SeedRefused(ValueError):
@@ -54,6 +58,19 @@ class SeedRefused(ValueError):
 
 def looks_like_production(value: str) -> bool:
     return _PROD_NAME.search(value.lower()) is not None
+
+
+def _sslrootcert_path_shape_ok(value: str) -> bool:
+    """True when sslrootcert is a non-empty absolute path with no traversal."""
+    if not value or any(
+        ord(character) < 32 or ord(character) == 127 for character in value
+    ):
+        return False
+    if _SSLROOTCERT_PATH.fullmatch(value) is None:
+        return False
+    parts = value.split("/")
+    # Absolute paths split to an empty leading component; reject empty, `.`, `..`.
+    return parts[0] == "" and not any(part in {"", ".", ".."} for part in parts[1:])
 
 
 def validate_target(env: Mapping[str, str], host: str, database: str) -> None:
@@ -84,13 +101,21 @@ def validate_target(env: Mapping[str, str], host: str, database: str) -> None:
         )
     if url.query:
         pairs = parse_qsl(url.query, keep_blank_values=True)
+        keys = [key for key, _value in pairs]
         if (
-            len(pairs) != 1
-            or pairs[0][0] != "sslmode"
-            or pairs[0][1] not in {"require", "verify-full"}
+            len(pairs) != len(set(keys))
+            or set(keys) - _ALLOWED_QUERY_KEYS
+            or "sslmode" not in keys
+            or dict(pairs)["sslmode"] not in _ALLOWED_SSLMODES
         ):
             raise SeedRefused(
                 "query: only sslmode=require or sslmode=verify-full allowed"
+            )
+        if "sslrootcert" in keys and not _sslrootcert_path_shape_ok(
+            dict(pairs)["sslrootcert"]
+        ):
+            raise SeedRefused(
+                "query: sslrootcert must be a non-empty absolute path without traversal"
             )
 
 
