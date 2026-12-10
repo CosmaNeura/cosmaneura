@@ -11,6 +11,7 @@ meta:
     - docs/stripe-billing-activation.md
     - docs/stripe-billing-existing-user-trace.md
     - scripts/stripe_checkout_activation_preflight.py
+    - ops/production-checks/stage_b_preflight.py
     - .github/workflows/infra_production_plan_local.yml
     - .github/workflows/infra_apply_local.yml
 
@@ -277,8 +278,10 @@ stages:
   - id: B
     title: Stage B - billing on
     after: >-
-      At least 24 hours 5 minutes after Stage A is live, and only once the
-      drain preflight reports ready_for_acquisition true
+      After Stage A is live AND the Production Plan's drain/activation
+      preflight reports ready (ready_for_acquisition true), the 24h5m wait
+      is skipped; if the preflight does not report ready, the 24h5m wait is
+      kept.
     pr_change: .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true
     live_users: >-
       Existing practices keep access and stay on invoice. Entitled existing
@@ -309,15 +312,11 @@ post_checks:
     check: Open invoice-lane practices raise StripeManagedBilling on create_checkout_session
 
 gaps:
-  - id: drain_preflight_needs_shell
-    severity: blocking_for_stage_b
-    detail: >-
-      Stage B needs scripts/stripe_checkout_activation_preflight.py to report
-      ready_for_acquisition true. Today no workflow runs it. The production
-      Plan step already reaches the Stripe 1Password item through its existing
-      1Password service account once Stage A is live, so a scoped ticket
-      (Stage B preflight inside the Plan, fail closed, no extra click) can run
-      it without new secret wiring. Until that ships, do not start Stage B.
+  # drain_preflight_needs_shell: closed. Production Plan runs
+  # ops/production-checks/stage_b_preflight.py after tofu plan (dry-run only,
+  # same OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN), fail closed unless
+  # ready_for_acquisition is true, and only when the plan flips API
+  # STRIPE_BILLING_ENABLED from not-true to true.
   - id: apply_needs_two_copies
     severity: informational
     detail: >-
