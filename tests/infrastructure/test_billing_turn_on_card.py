@@ -347,8 +347,13 @@ def test_invoice_and_exempt_paths_block_card_checkout_creation(monkeypatch):
         )
 
 
-def test_public_self_service_without_binding_is_not_entitled():
+def test_public_self_service_without_binding_is_not_entitled(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Only post-turn-on public acquisition requires Checkout for entitlement."""
+    import app.configuration.stripe as stripe_config
+
+    monkeypatch.setattr(stripe_config, "stripe_billing_configured", lambda: True)
     practice = _synthetic_practice(
         acquisition_source="public_self_service",
         trial_ends_at=NOW + timedelta(days=14),

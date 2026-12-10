@@ -32,13 +32,24 @@ from app.models.baa import (
 from app.models.doctor import Doctor, DoctorRole
 from app.models.organization_access import ProviderOrganization
 from app.models.pilot_access_grandfather_grant import PilotAccessGrandfatherGrant
-from app.models.practice import Practice, PracticeMember
+from app.models.practice import TRIAL_LENGTH, Practice, PracticeMember
 from sqlalchemy import delete, update
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import SQLModel
 
 from tests.factories import save_practice_member
 from tests.routes.utils import get_clerk_dev_user
+
+
+def _force_stripe_billing_configured(
+    monkeypatch: pytest.MonkeyPatch, *, configured: bool
+) -> None:
+    """Pin Checkout readiness for BAA-trial branching without touching env files."""
+
+    import app.configuration.stripe as stripe_config
+
+    monkeypatch.setattr(stripe_config, "stripe_billing_configured", lambda: configured)
+    monkeypatch.setattr(internal, "stripe_billing_configured", lambda: configured)
 
 
 def _authed_doctor() -> Doctor:
@@ -642,7 +653,9 @@ def test_baa_acceptance_writes_append_only_record(
 
 def test_public_baa_acceptance_retry_repairs_legal_gate_without_starting_trial(
     bare_authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    _force_stripe_billing_configured(monkeypatch, configured=True)
     doctor = _authed_doctor()
     _create_practice(bare_authenticated_client)
     _accept_baa(bare_authenticated_client)
@@ -1302,7 +1315,9 @@ def test_practice_gate_blocks_doctor_without_practice_even_if_onboarded(
 
 def test_public_baa_acceptance_does_not_start_trial_or_open_product_gate(
     bare_authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    _force_stripe_billing_configured(monkeypatch, configured=True)
     _authed_doctor()
 
     created = _create_practice(bare_authenticated_client)
@@ -1322,9 +1337,54 @@ def test_public_baa_acceptance_does_not_start_trial_or_open_product_gate(
     assert still_blocked.status_code == status.HTTP_402_PAYMENT_REQUIRED
 
 
+def test_public_self_service_baa_starts_managed_trial_when_billing_off(
+    bare_authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _force_stripe_billing_configured(monkeypatch, configured=False)
+    doctor = _authed_doctor()
+    _create_practice(bare_authenticated_client)
+
+    body = _accept_baa(bare_authenticated_client)
+    practice = _own_practice(doctor)
+
+    assert practice.acquisition_source == "public_self_service"
+    assert practice.baa_accepted_at is not None
+    assert practice.trial_ends_at == practice.baa_accepted_at + TRIAL_LENGTH
+    assert practice.entitled() is True
+    assert body["entitled"] is True
+    assert body["trial_ends_at"] is not None
+
+    # Same trial fields and entitlement managed practices get from the BAA path.
+    practice.acquisition_source = "managed"
+    practice.save()
+    assert practice.trial_ends_at == practice.baa_accepted_at + TRIAL_LENGTH
+    assert practice.entitled() is True
+
+
+def test_public_self_service_baa_skips_trial_when_billing_on(
+    bare_authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _force_stripe_billing_configured(monkeypatch, configured=True)
+    doctor = _authed_doctor()
+    _create_practice(bare_authenticated_client)
+
+    body = _accept_baa(bare_authenticated_client)
+    practice = _own_practice(doctor)
+
+    assert practice.acquisition_source == "public_self_service"
+    assert practice.trial_ends_at is None
+    assert practice.entitled() is False
+    assert body["entitled"] is False
+    assert body["trial_ends_at"] is None
+
+
 def test_expired_timed_comp_does_not_create_public_baa_trial(
     bare_authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    _force_stripe_billing_configured(monkeypatch, configured=True)
     doctor = _authed_doctor()
     _create_practice(bare_authenticated_client)
     practice = _own_practice(doctor)
@@ -1339,7 +1399,9 @@ def test_expired_timed_comp_does_not_create_public_baa_trial(
 
 def test_public_subscription_gate_and_exemption_sources(
     bare_authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    _force_stripe_billing_configured(monkeypatch, configured=True)
     doctor = _authed_doctor()
     _create_practice(bare_authenticated_client)
     _accept_baa(bare_authenticated_client)
