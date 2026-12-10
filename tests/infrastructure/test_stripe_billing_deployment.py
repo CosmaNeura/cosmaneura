@@ -97,6 +97,14 @@ def test_backend_envs_keep_acquisition_closed_and_resolve_vault_coordinates() ->
         assert "${STRIPE_BILLING_ITEM_ID}" in source
         assert "STRIPE_BILLING_ITEM_ID is required" in source
 
+    production = _read(".env.production.backend")
+    assert "export PUBLIC_ONBOARDING_ENABLED=false" in production
+    billing_vars = _hcl_block(
+        _read("infra/variables.tf"), 'variable "python_billing_public_vars"'
+    )
+    assert "PUBLIC_ONBOARDING_ENABLED" in billing_vars
+    assert "STRIPE_BILLING_ENABLED" in billing_vars
+
 
 @pytest.mark.parametrize("ambient_flag", ["true", "false", ""])
 def test_staging_maintenance_configuration_overrides_ambient_billing_flags(

@@ -90,6 +90,27 @@ def test_existing_entitled_practice_status_reports_checkout_not_required(
     assert body["entitled"] is True
 
 
+@pytest.mark.usefixtures("public_onboarding_on")
+def test_existing_managed_practice_stays_unstamped_with_public_onboarding_on(
+    authenticated_client: TestClient,
+):
+    """Existing managed practices are never stamped when the public lane opens."""
+
+    practice = _own_practice(_dev_doctor())
+    assert practice.acquisition_source == "managed"
+    assert practice.checkout_required_at is None
+    assert practice.entitled()
+
+    body = authenticated_client.get(api_app.url_path_for("practice_status")).json()
+    assert body["checkout_required"] is False
+    assert body["entitled"] is True
+
+    practice.refresh()
+    assert practice.checkout_required_at is None
+    assert practice.entitled()
+    assert practice.acquisition_source == "managed"
+
+
 @pytest.mark.usefixtures("stripe_configured", "route_stripe")
 @pytest.mark.parametrize(
     "shape",

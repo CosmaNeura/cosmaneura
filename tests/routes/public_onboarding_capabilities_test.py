@@ -27,6 +27,20 @@ def test_latch_defaults_closed() -> None:
     assert public_onboarding_configuration.public_onboarding_configured() is False
 
 
+def test_public_onboarding_configured_stays_false_when_billing_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Flag alone is not enough; acquisition readiness must also be true."""
+
+    monkeypatch.setattr(
+        public_onboarding_configuration, "PUBLIC_ONBOARDING_ENABLED", True
+    )
+    monkeypatch.setattr(
+        public_onboarding_configuration, "stripe_billing_configured", lambda: False
+    )
+    assert public_onboarding_configuration.public_onboarding_configured() is False
+
+
 def test_registration_reports_whether_it_included_the_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
