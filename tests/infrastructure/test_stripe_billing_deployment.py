@@ -79,11 +79,19 @@ def test_production_scopes_stripe_capabilities_to_api_and_worker() -> None:
 def test_backend_envs_keep_acquisition_closed_and_resolve_vault_coordinates() -> None:
     for path in (".env.production.backend", ".env.staging.backend"):
         source = _read(path)
-        expected_integration = "true" if path == ".env.staging.backend" else "false"
-        assert f"export STRIPE_INTEGRATION_ENABLED={expected_integration}" in source
+        assert "export STRIPE_INTEGRATION_ENABLED=true" in source
         assert "export STRIPE_BILLING_ENABLED=false" in source
         assert "export STRIPE_API_VERSION=2025-09-30.clover" in source
-        assert "export STRIPE_BILLING_ITEM_ID=" in source
+        if path == ".env.production.backend":
+            assert (
+                "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in source
+            )
+            assert (
+                "export STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
+                in source
+            )
+        else:
+            assert "export STRIPE_BILLING_ITEM_ID=" in source
         for name in (
             "STRIPE_SECRET_KEY",
             "STRIPE_WEBHOOK_SECRET",
@@ -359,19 +367,34 @@ def test_staging_stripe_flags_are_never_inherited_from_the_operator_shell() -> N
 
 
 def test_portal_configuration_is_resolved_only_with_the_integration() -> None:
-    for path, vault in (
-        (".env.production.backend", "OP_PROD_VAULT_UID"),
-        (".env.staging.backend", "OP_STAGING_VAULT_UID"),
-    ):
-        source = _read(path)
-        assert source.count("export STRIPE_PORTAL_CONFIGURATION_ID=\n") == 1
-        integration = source[source.index("STRIPE_BILLING_ITEM_ID is required") :]
-        integration = integration[integration.index("op_inject_source <<'EOF'") :]
-        integration = integration[: integration.index("\nEOF\n")]
-        assert (
-            "export STRIPE_PORTAL_CONFIGURATION_ID="
-            f"'op://${{{vault}}}/${{STRIPE_BILLING_ITEM_ID}}/portal-configuration-id'"
-        ) in integration
+    production = _read(".env.production.backend")
+    assert (
+        "export STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a\n"
+        in production
+    )
+    production_integration = production[
+        production.index("STRIPE_BILLING_ITEM_ID is required") :
+    ]
+    production_integration = production_integration[
+        production_integration.index("op_inject_source <<'EOF'") :
+    ]
+    production_integration = production_integration[
+        : production_integration.index("\nEOF\n")
+    ]
+    assert "portal-configuration-id" not in production_integration
+    assert "STRIPE_PORTAL_CONFIGURATION_ID" not in production_integration
+
+    staging = _read(".env.staging.backend")
+    assert staging.count("export STRIPE_PORTAL_CONFIGURATION_ID=\n") == 1
+    staging_integration = staging[staging.index("STRIPE_BILLING_ITEM_ID is required") :]
+    staging_integration = staging_integration[
+        staging_integration.index("op_inject_source <<'EOF'") :
+    ]
+    staging_integration = staging_integration[: staging_integration.index("\nEOF\n")]
+    assert (
+        "export STRIPE_PORTAL_CONFIGURATION_ID="
+        "'op://${OP_STAGING_VAULT_UID}/${STRIPE_BILLING_ITEM_ID}/portal-configuration-id'"
+    ) in staging_integration
 
 
 def test_portal_configuration_is_scoped_like_other_billing_settings() -> None:

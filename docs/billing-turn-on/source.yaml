@@ -52,13 +52,13 @@ mechanism:
   facts:
     - file: .env.production.backend
       line: 108
-      text: export STRIPE_INTEGRATION_ENABLED=false
+      text: export STRIPE_INTEGRATION_ENABLED=true
     - file: .env.production.backend
       line: 109
       text: export STRIPE_BILLING_ENABLED=false
     - file: .env.production.backend
       line: 110
-      text: export STRIPE_BILLING_ITEM_ID=
+      text: export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy
     - file: app/configuration/stripe.py
       line: 6
       text: STRIPE_INTEGRATION_ENABLED = config(
@@ -115,7 +115,7 @@ settings:
     code: app/configuration/stripe.py
     prod_line: .env.production.backend:108
     role: gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness
-    before_turn_on: false
+    before_turn_on: true
     changed_in_stage: A
   - name: STRIPE_BILLING_ENABLED
     status: present
@@ -131,7 +131,7 @@ settings:
     role: >-
       id of the production Stripe 1Password item; required when the integration
       is on. It is an item id, not a secret value
-    before_turn_on: empty
+    before_turn_on: bhwmie2die72oewt57waje4kmy
     changed_in_stage: A
   - name: PUBLIC_ONBOARDING_ENABLED
     status: present
