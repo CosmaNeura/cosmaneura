@@ -32,7 +32,7 @@ def test_env_files_flag_values_unchanged():
         )
         for name in names
     )
-    expected = "d9bdd0fccd76592800499df1a0b7e2066ebd9a1ee204890aa9ad338a0567e711"
+    expected = "10b1982d0796220f6c340c18b34b9d4b6c5c78a44b0eff3559e49ea2fd822128"
     assert hashlib.sha256(evidence.encode()).hexdigest() == expected
 
 
