@@ -65,6 +65,7 @@ import {
   exampleNoteUploadErrorCopy,
   submitExampleNote,
 } from "~/lib/example-note-upload"
+import { PausedAccessCopy } from "~/lib/paused-access-copy"
 import { actionablePendingInvitation } from "~/lib/pending-invitation"
 import {
   type BaaDocument,
@@ -1462,9 +1463,7 @@ export function AllSetStep({ practice }: { practice: PracticeStatus }) {
         <p className="text-muted-foreground max-w-md text-base">
           {accessReady
             ? "Your practice is on the Cosmaneura Inc BAA. Cosmas is ready."
-            : practice.role === "owner"
-              ? "Your practice is on the Cosmaneura Inc BAA. Billing needs attention before clinical tools can open."
-              : "Your practice setup is saved. Your practice owner needs to restore billing before clinical tools can open."}
+            : PausedAccessCopy.onboardingMessage(practice)}
         </p>
         <PracticeJoinPanel practice={practice} />
         <Button

@@ -3,6 +3,7 @@ import { useState } from "react"
 import { CopyButton } from "~/components/shared/CopyButton"
 import { Button } from "~/components/ui/button"
 import { toast } from "~/hooks/use-toast"
+import { PausedAccessCopy } from "~/lib/paused-access-copy"
 import {
   type PracticeStatus,
   createBillingCheckout,
@@ -329,11 +330,11 @@ export function PracticeJoinPanel({
       !practice.billing_exempt_active &&
       !practice.entitled ? (
         <div className="bg-muted/50 mt-3 rounded-md border p-3" role="alert">
-          <p className="text-sm font-semibold">Practice access is paused</p>
+          <p className="text-sm font-semibold">
+            {PausedAccessCopy.panelHeadline(practice)}
+          </p>
           <p className="text-muted-foreground mt-1 text-sm">
-            {isOwner
-              ? "Billing needs attention before clinical tools can be reopened. Your existing records remain stored and unchanged."
-              : "Please contact your practice owner about billing. Only the owner can restore practice access; your existing records remain stored and unchanged."}
+            {PausedAccessCopy.panelBody(practice)}
           </p>
         </div>
       ) : null}
