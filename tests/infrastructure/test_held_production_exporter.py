@@ -121,7 +121,8 @@ def test_normal_export_retains_explicit_held_value_and_existing_settings(
     assert values["DATABASE_URL"] == "fixture-DATABASE_URL"
     assert values["SCRIBE_HANDOFF_ENABLED"] == "false"
     assert values["STRIPE_INTEGRATION_ENABLED"] == "false"
-    assert values["STRIPE_BILLING_ENABLED"] == "false"
+    assert values["STRIPE_BILLING_ENABLED"] == "true"
+    assert values["PUBLIC_ONBOARDING_ENABLED"] == "true"
     assert values["AUTHORITY_KERNEL_ENABLED"] == "false"
     assert values["AGENT_API_ENABLED"] == "false"
 

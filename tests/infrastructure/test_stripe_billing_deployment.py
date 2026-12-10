@@ -81,7 +81,6 @@ def test_backend_envs_keep_acquisition_closed_and_resolve_vault_coordinates() ->
         source = _read(path)
         expected_integration = "true" if path == ".env.staging.backend" else "false"
         assert f"export STRIPE_INTEGRATION_ENABLED={expected_integration}" in source
-        assert "export STRIPE_BILLING_ENABLED=false" in source
         assert "export STRIPE_API_VERSION=2025-09-30.clover" in source
         assert "export STRIPE_BILLING_ITEM_ID=" in source
         for name in (
@@ -97,8 +96,13 @@ def test_backend_envs_keep_acquisition_closed_and_resolve_vault_coordinates() ->
         assert "${STRIPE_BILLING_ITEM_ID}" in source
         assert "STRIPE_BILLING_ITEM_ID is required" in source
 
+    staging = _read(".env.staging.backend")
+    assert "export STRIPE_BILLING_ENABLED=false" in staging
+    assert "PUBLIC_ONBOARDING_ENABLED" not in staging
+
     production = _read(".env.production.backend")
-    assert "export PUBLIC_ONBOARDING_ENABLED=false" in production
+    assert "export STRIPE_BILLING_ENABLED=true" in production
+    assert "export PUBLIC_ONBOARDING_ENABLED=true" in production
     billing_vars = _hcl_block(
         _read("infra/variables.tf"), 'variable "python_billing_public_vars"'
     )

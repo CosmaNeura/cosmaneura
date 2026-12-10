@@ -56,10 +56,10 @@ mechanism:
       text: export STRIPE_INTEGRATION_ENABLED=false
     - file: .env.production.backend
       line: 109
-      text: export STRIPE_BILLING_ENABLED=false
+      text: export STRIPE_BILLING_ENABLED=true
     - file: .env.production.backend
       line: 110
-      text: export PUBLIC_ONBOARDING_ENABLED=false
+      text: export PUBLIC_ONBOARDING_ENABLED=true
     - file: .env.production.backend
       line: 111
       text: export STRIPE_BILLING_ITEM_ID=
@@ -129,7 +129,7 @@ settings:
     code: app/configuration/stripe.py
     prod_line: .env.production.backend:109
     role: acquisition kill switch; required for stripe_billing_configured() and new Checkout
-    before_turn_on: false
+    before_turn_on: true
     changed_in_stage: B
   - name: STRIPE_BILLING_ITEM_ID
     status: present
@@ -145,12 +145,13 @@ settings:
     code: app/configuration/public_onboarding.py
     prod_line: .env.production.backend:110
     role: public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured()
-    before_turn_on: false
+    before_turn_on: true
+    changed_in_stage: B
     note: >-
-      Wired in production as false and passed through infra like
-      STRIPE_BILLING_ENABLED. A later values-only flip can set it true with
-      STRIPE_BILLING_ENABLED. While it is false, create_practice never stamps
+      Wired through infra like STRIPE_BILLING_ENABLED and flipped true with it
+      in Stage B. While it is false, create_practice never stamps
       checkout_required_at and the /public-onboarding/v1 router stays off.
+      Existing managed and invoice practices stay unstamped forever.
   - name: STRIPE_PRICE_ID
     status: present
     code: app/configuration/stripe.py
@@ -282,15 +283,19 @@ stages:
       preflight reports ready (ready_for_acquisition true), the 24h5m wait
       is skipped; if the preflight does not report ready, the 24h5m wait is
       kept.
-    pr_change: .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true
+    pr_change: >-
+      .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true and
+      :110 PUBLIC_ONBOARDING_ENABLED false -> true
     live_users: >-
       Existing practices keep access and stay on invoice. Entitled existing
       practices see no Pay now button and the API refuses their Checkout.
-      Invoice-lane and exempt practices are refused card Checkout. Lapsed
-      practices may use Checkout to return.
+      Invoice-lane and exempt practices are refused card Checkout. Only new
+      public sign-ups are stamped for Checkout. Lapsed practices may use
+      Checkout to return.
     undo: >-
-      Merge a revert of the Stage B PR (billing back to false), then run Plan
-      and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
+      Merge a revert of the Stage B PR (billing and public onboarding back to
+      false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED
+      true.
 
 john_steps_per_stage:
   - Merge the flip PR the CTO sends (Merge, then Confirm) - 2 clicks
@@ -300,6 +305,8 @@ john_steps_per_stage:
 post_checks:
   - id: billing_flag_true
     check: STRIPE_BILLING_ENABLED is true (Stage B)
+  - id: public_onboarding_flag_true
+    check: PUBLIC_ONBOARDING_ENABLED is true (Stage B)
   - id: integration_still_true
     check: STRIPE_INTEGRATION_ENABLED remains true
   - id: acquisition_ready
@@ -310,6 +317,11 @@ post_checks:
     check: Entitled existing practices (checkout_required_at NULL) see no Pay now button and Checkout returns 409
   - id: invoice_refuses_card_checkout
     check: Open invoice-lane practices raise StripeManagedBilling on create_checkout_session
+  - id: only_new_public_signups_stamped
+    check: >-
+      create_practice stamps checkout_required_at only while
+      public_onboarding_configured() is true; existing managed/invoice rows
+      stay NULL
 
 gaps:
   # drain_preflight_needs_shell: closed. Production Plan runs
