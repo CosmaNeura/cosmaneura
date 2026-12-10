@@ -176,9 +176,7 @@ def test_zoom_watchdog_intent_is_encrypted_idempotent_and_retried(
     assert completed.state == "completed" and completed.encrypted_payload is None
 
 
-def test_zoom_projection_discards_participant_name_and_keeps_bot_classification() -> (
-    None
-):
+def test_zoom_projection_discards_participant_name_without_bot_classification() -> None:
     stored = inbox.store_verified_external_webhook(
         provider="zoom",
         provider_event_id="zoom-name-minimization",
@@ -203,7 +201,7 @@ def test_zoom_projection_discards_participant_name_and_keeps_bot_classification(
     assert delivery.encrypted_payload is not None
     projected = decrypt_inbox_payload(delivery.encrypted_payload)
     assert "Cosmas AI Note-Taker" not in projected
-    assert '"is_bot":true' in projected
+    assert '"is_bot"' not in projected
     assert '"user_name"' not in projected
     assert '"event_ts":1700000000123' in projected
 

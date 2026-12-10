@@ -37,7 +37,6 @@ from app.services.external_webhook_inbox import (
     provider_log_ref,
     store_zoom_teardown_intent,
 )
-from app.services.recall import BOT_NAME
 from app.services.zoom_launch_boundary import (
     LAUNCH_NETWORK_BUDGET_SECONDS,
     ZoomLaunchBoundary,
@@ -659,8 +658,8 @@ def _bind_participant_occurrence(
 
 
 def _role_for(participant: dict, host_id: str | None) -> str:
-    if participant.get("is_bot") is True or participant.get("user_name") == BOT_NAME:
-        return "bot"
+    # Zoom display names (and anything derived from them) are chosen by the
+    # joiner, so they never classify a participant as our note-taker.
     if host_id and participant.get("id") == host_id:
         return "doctor"
     return "other"
@@ -914,15 +913,6 @@ def handle_participant_joined(
     redis = get_redis()
     host_id = _resolve_host_id(redis, meeting_id_str, participant)
     role = _role_for(participant, host_id)
-
-    if role == "bot":
-        log.info(
-            "participant joined: bot",
-            role="bot",
-            meeting_ref=provider_log_ref(str(meeting_id)),
-            participant_ref=provider_log_ref(participant_id),
-        )
-        return
 
     if not participant_id:
         if before_side_effect is not None:
@@ -1245,15 +1235,6 @@ def handle_participant_left(
     redis = get_redis()
     host_id = _resolve_host_id(redis, meeting_id_str, participant)
     role = _role_for(participant, host_id)
-
-    if role == "bot":
-        log.info(
-            "participant left: bot",
-            role="bot",
-            meeting_ref=provider_log_ref(str(meeting_id)),
-            participant_ref=provider_log_ref(participant_id),
-        )
-        return
 
     if not participant_id:
         if before_side_effect is not None:

@@ -39,8 +39,8 @@ ZOOM_WATCHDOG_ARM_EVENT = "internal.zoom_watchdog_arm"
 ZOOM_WATCHDOG_MAX_CHECKS = 5
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _PSEUDONYMOUS_EVENT_PREFIX = "hmac-v1:"
-# Keep aligned with app.services.recall.BOT_NAME without importing that module
-# here (recall itself imports inbox logging helpers during application startup).
+# Mirrors app.services.recall.BOT_NAME. Zoom display names are joiner-chosen, so
+# projection never derives a bot classification from this value.
 _ZOOM_BOT_PARTICIPANT_NAME = "Cosmas AI Note-Taker"
 _RECALL_TERMINAL_BOT_EVENTS = frozenset(
     {"bot.recording_permission_denied", "bot.call_ended", "bot.done", "bot.fatal"}
@@ -214,11 +214,6 @@ def _project_zoom(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
             for key in ("id", "user_id")
             if participant.get(key) is not None
         }
-        # The handlers need to exclude our bot, but no clinical/display name
-        # needs to survive ingress. Persist only the derived classification.
-        projected_participant["is_bot"] = (
-            participant.get("user_name") == _ZOOM_BOT_PARTICIPANT_NAME
-        )
         projected_obj["participant"] = projected_participant
     projected: dict[str, Any] = {
         "event": event_type,

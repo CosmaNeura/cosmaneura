@@ -1406,7 +1406,7 @@ def test_unavailable_obf_blocks_dispatch(
     assert meeting.capture_authorization_consumed_at is None
 
 
-def test_projected_bot_boolean_is_recognized_without_persisting_display_name(
+def test_is_bot_flag_does_not_exclude_participant_or_persist_display_name(
     clean_redis,
     doctor_with_zoom,
     mock_recall,
@@ -1422,7 +1422,7 @@ def test_projected_bot_boolean_is_recognized_without_persisting_display_name(
 
     zoom_webhooks.handle_participant_joined(payload)
 
-    assert clean_redis.get(_key("patient_count")) is None
+    assert int(clean_redis.get(_key("patient_count"))) == 1
     assert clean_redis.get(_key("participants_names")) is None
 
 
