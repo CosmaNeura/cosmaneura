@@ -13,8 +13,8 @@ PR #1079 ships its API and web changes together. If they are ever shipped separa
 Production flags are plain lines in .env.production.backend. A Terraform Production Plan run reads that file from master, and a Terraform Apply run pushes the new values to the API and worker Container Apps as a new revision. There is no vault toggle for these flags; 1Password holds only the Stripe item fields the file points at.
 
 - `.env.production.backend:108` — `export STRIPE_INTEGRATION_ENABLED=true`
-- `.env.production.backend:109` — `export STRIPE_BILLING_ENABLED=false`
-- `.env.production.backend:110` — `export PUBLIC_ONBOARDING_ENABLED=false`
+- `.env.production.backend:109` — `export STRIPE_BILLING_ENABLED=true`
+- `.env.production.backend:110` — `export PUBLIC_ONBOARDING_ENABLED=true`
 - `.env.production.backend:111` — `export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy`
 - `app/configuration/stripe.py:6` — `STRIPE_INTEGRATION_ENABLED = config(`
 - `app/configuration/stripe.py:9` — `STRIPE_BILLING_ENABLED = config("STRIPE_BILLING_ENABLED", default=False, cast=bool)`
@@ -51,9 +51,9 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 ## Stage B - billing on
 
 - **When:** After Stage A is live AND the Production Plan's drain/activation preflight reports ready (ready_for_acquisition true), the 24h5m wait is skipped; if the preflight does not report ready, the 24h5m wait is kept.
-- **PR change:** .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true
-- **Live users:** Existing practices keep access and stay on invoice. Entitled existing practices see no Pay now button and the API refuses their Checkout. Invoice-lane and exempt practices are refused card Checkout. Lapsed practices may use Checkout to return.
-- **Undo:** Merge a revert of the Stage B PR (billing back to false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
+- **PR change:** .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true and :110 PUBLIC_ONBOARDING_ENABLED false -> true
+- **Live users:** Existing practices keep access and stay on invoice. Entitled existing practices see no Pay now button and the API refuses their Checkout. Invoice-lane and exempt practices are refused card Checkout. Only new public sign-ups are stamped for Checkout. Lapsed practices may use Checkout to return.
+- **Undo:** Merge a revert of the Stage B PR (billing and public onboarding back to false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
 
 ## Prices ($60 MCD / $90 public)
 
@@ -64,9 +64,9 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 ## Settings and code names
 
 - `STRIPE_INTEGRATION_ENABLED` (`app/configuration/stripe.py`) — gates authenticated Stripe maintenance, signature-ready webhooks, and portal readiness. Production line: `.env.production.backend:108`. Production today: `True`. **Changed in Stage A.**
-- `STRIPE_BILLING_ENABLED` (`app/configuration/stripe.py`) — acquisition kill switch; required for stripe_billing_configured() and new Checkout. Production line: `.env.production.backend:109`. Production today: `False`. **Changed in Stage B.**
+- `STRIPE_BILLING_ENABLED` (`app/configuration/stripe.py`) — acquisition kill switch; required for stripe_billing_configured() and new Checkout. Production line: `.env.production.backend:109`. Production today: `True`. **Changed in Stage B.**
 - `STRIPE_BILLING_ITEM_ID` (`.env.production.backend`) — id of the production Stripe 1Password item; required when the integration is on. It is an item id, not a secret value. Production line: `.env.production.backend:111`. Production today: `bhwmie2die72oewt57waje4kmy`. **Changed in Stage A.**
-- `PUBLIC_ONBOARDING_ENABLED` (`app/configuration/public_onboarding.py`) — public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured(). Production line: `.env.production.backend:110`. Production today: `False`. Wired in production as false and passed through infra like STRIPE_BILLING_ENABLED. A later values-only flip can set it true with STRIPE_BILLING_ENABLED. While it is false, create_practice never stamps checkout_required_at and the /public-onboarding/v1 router stays off.
+- `PUBLIC_ONBOARDING_ENABLED` (`app/configuration/public_onboarding.py`) — public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured(). Production line: `.env.production.backend:110`. Production today: `True`. **Changed in Stage B.** Wired through infra like STRIPE_BILLING_ENABLED and flipped true with it in Stage B. While it is false, create_practice never stamps checkout_required_at and the /public-onboarding/v1 router stays off. Existing managed and invoice practices stay unstamped forever.
 - `STRIPE_PRICE_ID` (`app/configuration/stripe.py`) — public $90 per clinician per month price id.
 - `STRIPE_MCD_PRICE_ID` (`app/configuration/stripe.py`) — MCD $60 per clinician per month price id.
 - `STRIPE_LEGACY_PRICE_IDS` (`app/configuration/stripe.py`) — accepted bound-subscription legacy price ids (today's $89 class).
@@ -88,11 +88,13 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 ## Post-checks
 
 - **billing_flag_true:** STRIPE_BILLING_ENABLED is true (Stage B)
+- **public_onboarding_flag_true:** PUBLIC_ONBOARDING_ENABLED is true (Stage B)
 - **integration_still_true:** STRIPE_INTEGRATION_ENABLED remains true
 - **acquisition_ready:** stripe_billing_configured() is true in the running app
 - **existing_access:** Existing entitled practices still pass entitlement / doctor_access gates
 - **no_pay_now_for_existing:** Entitled existing practices (checkout_required_at NULL) see no Pay now button and Checkout returns 409
 - **invoice_refuses_card_checkout:** Open invoice-lane practices raise StripeManagedBilling on create_checkout_session
+- **only_new_public_signups_stamped:** create_practice stamps checkout_required_at only while public_onboarding_configured() is true; existing managed/invoice rows stay NULL
 
 ## Gaps found in code (do not invent names)
 

@@ -149,18 +149,23 @@ def test_flag_mechanism_matches_production_env_and_workflows():
         assert fact["text"] in lines[fact["line"] - 1], fact
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
     assert "export STRIPE_INTEGRATION_ENABLED=true" in env
-    assert "export STRIPE_BILLING_ENABLED=false" in env
-    assert "export PUBLIC_ONBOARDING_ENABLED=false" in env
+    assert "export STRIPE_BILLING_ENABLED=true" in env
+    assert "export PUBLIC_ONBOARDING_ENABLED=true" in env
     assert "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in env
     by_name = {item["name"]: item for item in source["settings"]}
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["before_turn_on"] is True
-    assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is False
-    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["before_turn_on"] is False
+    assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is True
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["before_turn_on"] is True
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["changed_in_stage"] == "A"
     assert by_name["STRIPE_BILLING_ENABLED"]["changed_in_stage"] == "B"
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["changed_in_stage"] == "B"
     assert by_name["PUBLIC_ONBOARDING_ENABLED"]["prod_line"] == (
         ".env.production.backend:110"
     )
+    stage_b = next(stage for stage in source["stages"] if stage["id"] == "B")
+    pr_change = " ".join(str(stage_b["pr_change"]).split())
+    assert "STRIPE_BILLING_ENABLED false -> true" in pr_change
+    assert "PUBLIC_ONBOARDING_ENABLED false -> true" in pr_change
     variables = (ROOT / "infra/variables.tf").read_text(encoding="utf-8")
     assert '"just", "direnv_export", ".env.production.backend"' in variables
     billing_vars = variables[variables.index('variable "python_billing_public_vars"') :]
@@ -268,6 +273,7 @@ def _synthetic_practice(**overrides: Any) -> Practice:
         "subscription_status": None,
         "trial_ends_at": None,
         "acquisition_source": "managed",
+        "checkout_required_at": None,
         "stripe_subscription_id": None,
         "stripe_customer_id": None,
         "stripe_state_version": 0,
@@ -311,20 +317,40 @@ def _synthetic_practice(**overrides: Any) -> Practice:
             },
         ),
         ("legacy", {"trial_ends_at": NOW + timedelta(days=14)}),
+        (
+            "managed_invoice",
+            {
+                "billing_exempt": True,
+                "acquisition_source": "managed",
+                "checkout_required_at": None,
+            },
+        ),
     ],
 )
-def test_existing_practice_kinds_keep_access_when_billing_configured(kind, overrides):
-    """Flags alone do not revoke entitlement for current practice shapes."""
+def test_existing_practice_kinds_keep_access_when_billing_configured(
+    kind, overrides, monkeypatch
+):
+    """Stage B flags do not revoke entitlement or stamp existing practices."""
+    from app.configuration import public_onboarding as public_onboarding_config
     from app.configuration import stripe as stripe_config
 
+    monkeypatch.setattr(stripe_config, "STRIPE_INTEGRATION_ENABLED", True)
+    monkeypatch.setattr(stripe_config, "STRIPE_BILLING_ENABLED", True)
+    monkeypatch.setattr(public_onboarding_config, "PUBLIC_ONBOARDING_ENABLED", True)
+    assert stripe_config.STRIPE_BILLING_ENABLED is True
+    assert public_onboarding_config.PUBLIC_ONBOARDING_ENABLED is True
+
     practice = _synthetic_practice(**overrides)
+    assert practice.checkout_required_at is None
     assert practice.entitled(at=NOW) is True
     before = practice.entitled(at=NOW)
     # Prove against real helpers: acquisition readiness is additive, not revoking.
     assert hasattr(stripe_config, "STRIPE_BILLING_ENABLED")
     assert hasattr(stripe_config, "STRIPE_INTEGRATION_ENABLED")
+    assert hasattr(public_onboarding_config, "PUBLIC_ONBOARDING_ENABLED")
     assert before is True and practice.entitled(at=NOW) is True
-    assert kind in {"exempt", "active", "trialing", "legacy"}
+    assert practice.checkout_required_at is None
+    assert kind in {"exempt", "active", "trialing", "legacy", "managed_invoice"}
 
 
 def test_invoice_and_exempt_paths_block_card_checkout_creation(monkeypatch):

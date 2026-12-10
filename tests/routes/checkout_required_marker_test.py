@@ -96,6 +96,10 @@ def test_existing_managed_practice_stays_unstamped_with_public_onboarding_on(
 ):
     """Existing managed practices are never stamped when the public lane opens."""
 
+    assert stripe_config.STRIPE_BILLING_ENABLED is True
+    assert public_onboarding_config.PUBLIC_ONBOARDING_ENABLED is True
+    assert public_onboarding_config.public_onboarding_configured() is True
+
     practice = _own_practice(_dev_doctor())
     assert practice.acquisition_source == "managed"
     assert practice.checkout_required_at is None
@@ -210,6 +214,10 @@ def test_create_practice_stamps_marker_when_public_onboarding_configured(
     bare_authenticated_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    assert stripe_config.STRIPE_BILLING_ENABLED is True
+    assert public_onboarding_config.PUBLIC_ONBOARDING_ENABLED is True
+    assert public_onboarding_config.public_onboarding_configured() is True
+
     doctor = _dev_doctor()
     _bind_verified_email(monkeypatch, doctor)
 
@@ -228,6 +236,7 @@ def test_create_practice_stamps_marker_when_public_onboarding_configured(
 
     practice = _own_practice(doctor)
     assert practice.checkout_required_at is not None
+    assert practice.acquisition_source == "public_self_service"
 
 
 def test_create_practice_leaves_marker_null_when_flags_off(
