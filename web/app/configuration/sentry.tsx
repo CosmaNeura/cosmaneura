@@ -1,6 +1,6 @@
 import { ViewAsProtectedErrorGuard } from "~/components/ViewAsRouteGuard"
+import { getSentryEnvironment } from "~/utils/deployment-environment"
 import {
-  environmentName,
   isDevelopment,
   isProduction,
   isTesting,
@@ -32,7 +32,7 @@ if (isProduction()) {
   Sentry.init({
     dsn: requireEnv("VITE_SENTRY_DSN"),
 
-    environment: environmentName(),
+    environment: getSentryEnvironment(),
     // TODO this may not be needed if we integrate sentry release, unsure
     release: requireEnv("VITE_BUILD_COMMIT"),
 
