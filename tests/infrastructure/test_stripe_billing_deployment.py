@@ -83,9 +83,7 @@ def test_backend_envs_keep_acquisition_closed_and_resolve_vault_coordinates() ->
         assert "export STRIPE_BILLING_ENABLED=false" in source
         assert "export STRIPE_API_VERSION=2025-09-30.clover" in source
         if path == ".env.production.backend":
-            assert (
-                "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in source
-            )
+            assert "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in source
             assert (
                 "export STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
                 in source

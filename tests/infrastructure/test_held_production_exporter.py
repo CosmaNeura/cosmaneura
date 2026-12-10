@@ -123,10 +123,7 @@ def test_normal_export_retains_explicit_held_value_and_existing_settings(
     assert values["STRIPE_INTEGRATION_ENABLED"] == "true"
     assert values["STRIPE_BILLING_ENABLED"] == "false"
     assert values["STRIPE_BILLING_ITEM_ID"] == "bhwmie2die72oewt57waje4kmy"
-    assert (
-        values["STRIPE_PORTAL_CONFIGURATION_ID"]
-        == "bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
-    )
+    assert values["STRIPE_PORTAL_CONFIGURATION_ID"] == "bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
     assert values["AUTHORITY_KERNEL_ENABLED"] == "false"
     assert values["AGENT_API_ENABLED"] == "false"
 
