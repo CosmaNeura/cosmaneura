@@ -1,0 +1,174 @@
+"""Entitlement gate copy branches — status code and access decision unchanged."""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException, Request, status
+
+from app.routes.dependencies import practice_gate
+from app.routes.dependencies.practice_gate import EntitlementDenialCopy
+from app.services.doctor_access import DoctorAccessDecision
+
+
+class TestEntitlementDenialCopy:
+    @staticmethod
+    def test_setup_pending_when_billing_off_or_never_started() -> None:
+        assert (
+            EntitlementDenialCopy.is_setup_pending(
+                billing_enabled=False,
+                subscription_status=None,
+                trial_ends_at=None,
+            )
+            is True
+        )
+        assert (
+            EntitlementDenialCopy.is_setup_pending(
+                billing_enabled=True,
+                subscription_status=None,
+                trial_ends_at=None,
+            )
+            is True
+        )
+        assert (
+            EntitlementDenialCopy.is_setup_pending(
+                billing_enabled=False,
+                subscription_status=None,
+                trial_ends_at=datetime.now(timezone.utc) - timedelta(days=1),
+            )
+            is True
+        )
+
+    @staticmethod
+    def test_lapsed_when_trial_or_subscription_projection_exists() -> None:
+        assert (
+            EntitlementDenialCopy.is_setup_pending(
+                billing_enabled=True,
+                subscription_status=None,
+                trial_ends_at=datetime.now(timezone.utc) - timedelta(days=1),
+            )
+            is False
+        )
+        assert (
+            EntitlementDenialCopy.is_setup_pending(
+                billing_enabled=False,
+                subscription_status="past_due",
+                trial_ends_at=None,
+            )
+            is False
+        )
+        assert (
+            EntitlementDenialCopy.is_setup_pending(
+                billing_enabled=True,
+                subscription_status="canceled",
+                trial_ends_at=datetime.now(timezone.utc) - timedelta(days=30),
+            )
+            is False
+        )
+
+    @staticmethod
+    def test_detail_branches_keep_distinct_wording() -> None:
+        setup = EntitlementDenialCopy.detail(
+            billing_enabled=False,
+            subscription_status=None,
+            trial_ends_at=None,
+        )
+        lapsed = EntitlementDenialCopy.detail(
+            billing_enabled=True,
+            subscription_status=None,
+            trial_ends_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+        assert setup == EntitlementDenialCopy.SETUP_PENDING
+        assert "isn't open yet" in setup
+        assert "finish setup" in setup
+        assert "free trial has ended" not in setup
+        assert lapsed == EntitlementDenialCopy.LAPSED
+        assert "free trial has ended" in lapsed
+        assert setup != lapsed
+
+
+def _entitlement_denied_request(doctor) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "path": "/internal/v1/notes",
+            "headers": [],
+            "server": ("synthetic.invalid", 443),
+            "route": SimpleNamespace(name="note_list"),
+            "state": {"doctor": doctor, "view_as": None},
+        }
+    )
+
+
+def test_gate_402_setup_pending_copy_when_billing_never_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doctor = SimpleNamespace(id="doctor_synthetic_setup")
+
+    monkeypatch.setattr(
+        practice_gate,
+        "resolve_doctor_access",
+        lambda *_args, **_kwargs: DoctorAccessDecision(
+            allowed=False,
+            authorization_basis=None,
+            denial_reason="entitlement_not_in_force",
+            baa_in_force=True,
+            entitlement_in_force=False,
+        ),
+    )
+    monkeypatch.setattr(
+        practice_gate,
+        "_session_prep_active_account_route",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        practice_gate,
+        "EntitlementDenialCopy",
+        SimpleNamespace(
+            for_doctor=lambda _doctor: EntitlementDenialCopy.SETUP_PENDING,
+        ),
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        practice_gate.require_practice_in_force(_entitlement_denied_request(doctor))
+    assert caught.value.status_code == status.HTTP_402_PAYMENT_REQUIRED
+    assert caught.value.detail == EntitlementDenialCopy.SETUP_PENDING
+    assert "free trial has ended" not in caught.value.detail
+
+
+def test_gate_402_lapsed_copy_when_trial_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doctor = SimpleNamespace(id="doctor_synthetic_lapsed")
+
+    monkeypatch.setattr(
+        practice_gate,
+        "resolve_doctor_access",
+        lambda *_args, **_kwargs: DoctorAccessDecision(
+            allowed=False,
+            authorization_basis=None,
+            denial_reason="entitlement_not_in_force",
+            baa_in_force=True,
+            entitlement_in_force=False,
+        ),
+    )
+    monkeypatch.setattr(
+        practice_gate,
+        "_session_prep_active_account_route",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        practice_gate,
+        "EntitlementDenialCopy",
+        SimpleNamespace(
+            for_doctor=lambda _doctor: EntitlementDenialCopy.LAPSED,
+        ),
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        practice_gate.require_practice_in_force(_entitlement_denied_request(doctor))
+    assert caught.value.status_code == status.HTTP_402_PAYMENT_REQUIRED
+    assert caught.value.detail == EntitlementDenialCopy.LAPSED
+    assert "isn't open yet" not in caught.value.detail

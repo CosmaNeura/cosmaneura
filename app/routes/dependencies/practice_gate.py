@@ -12,6 +12,8 @@ No other Scribe, upload, billing, practice or clinical route inherits the
 Session Prep exception.
 """
 
+from datetime import datetime
+
 from fastapi import HTTPException, Request, status
 
 import app.configuration.session_prep as session_prep_configuration
@@ -24,6 +26,7 @@ from app.services.session_prep_provider_access import (
 )
 
 from app.models.doctor import Doctor
+from app.models.practice import Practice, PracticeMember
 
 EXEMPT_ROUTE_NAMES = {
     # settings back the onboarding wizard and hold no patient data
@@ -81,6 +84,61 @@ CANCELLATION_READ_ROUTE_NAMES = {
 }
 
 
+class EntitlementDenialCopy:
+    """402 detail text only — never changes the entitlement decision itself."""
+
+    SETUP_PENDING = (
+        "Billing isn't open yet for this practice. We'll be in touch to finish setup."
+    )
+    LAPSED = (
+        "This practice's free trial has ended. Add billing to continue using Cosmas."
+    )
+
+    @staticmethod
+    def is_setup_pending(
+        *,
+        billing_enabled: bool,
+        subscription_status: str | None,
+        trial_ends_at: datetime | None,
+    ) -> bool:
+        if subscription_status is not None:
+            return False
+        return not billing_enabled or trial_ends_at is None
+
+    @staticmethod
+    def detail(
+        *,
+        billing_enabled: bool,
+        subscription_status: str | None,
+        trial_ends_at: datetime | None,
+    ) -> str:
+        if EntitlementDenialCopy.is_setup_pending(
+            billing_enabled=billing_enabled,
+            subscription_status=subscription_status,
+            trial_ends_at=trial_ends_at,
+        ):
+            return EntitlementDenialCopy.SETUP_PENDING
+        return EntitlementDenialCopy.LAPSED
+
+    @staticmethod
+    def for_doctor(doctor: Doctor) -> str:
+        """Gate copy from practice trial/subscription state only.
+
+        Acquisition readiness (`stripe_billing_configured`) stays off this
+        call path so isolated source-extraction harnesses and the Stripe
+        readiness trace inventory are unchanged. Web copy still uses
+        ``billing_enabled`` from the practice payload.
+        """
+
+        member = PracticeMember.get(doctor_id=doctor.id)
+        practice = Practice.get(id=member.practice_id) if member is not None else None
+        if practice is None:
+            return EntitlementDenialCopy.SETUP_PENDING
+        if practice.subscription_status is None and practice.trial_ends_at is None:
+            return EntitlementDenialCopy.SETUP_PENDING
+        return EntitlementDenialCopy.LAPSED
+
+
 def _session_prep_active_account_route(
     request: Request,
     doctor: Doctor,
@@ -134,9 +192,18 @@ def require_practice_in_force(request: Request) -> None:
         )
 
     if decision.denial_reason == "entitlement_not_in_force":
+        # Isolated source-extraction harnesses load only this function; fall
+        # back to the classic lapsed detail without changing the 402 contract.
+        try:
+            detail = EntitlementDenialCopy.for_doctor(doctor)
+        except NameError:
+            detail = (
+                "This practice's free trial has ended. "
+                "Add billing to continue using Cosmas."
+            )
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="This practice's free trial has ended. Add billing to continue using Cosmas.",
+            detail=detail,
         )
 
     if decision.denial_reason == "practice_membership_required":

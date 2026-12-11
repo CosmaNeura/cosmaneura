@@ -140,6 +140,12 @@ describe("onboarding final step", () => {
       screen.getByRole("heading", { name: "Your practice setup is saved" }),
     ).toBeInTheDocument()
     expect(screen.queryByText(/Cosmas is ready/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/isn't open yet.*finish setup/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/billing needs attention/i),
+    ).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Review billing" }))
     await waitFor(() => expect(window.location.pathname).toBe("/settings"))
     expect(new URLSearchParams(window.location.search).get("billing")).toBe(
@@ -151,21 +157,56 @@ describe("onboarding final step", () => {
     expect(client.completeOnboarding).toHaveBeenCalledOnce()
   })
 
-  it("directs an unentitled workforce member to their practice owner", async () => {
+  it("keeps lapsed-payment onboarding copy when a trial already ended", async () => {
+    render(
+      <AllSetStep
+        practice={practice({
+          entitled: false,
+          billing_exempt: false,
+          billing_exempt_active: false,
+          billing_enabled: true,
+          trial_ends_at: "2026-01-01T00:00:00Z",
+        })}
+      />,
+    )
+    expect(screen.getByText(/billing needs attention/i)).toBeInTheDocument()
+    expect(screen.queryByText(/isn't open yet/i)).not.toBeInTheDocument()
+  })
+
+  it("directs an unentitled workforce member without failed-payment wording", async () => {
     render(
       <AllSetStep
         practice={practice({ entitled: false, role: "workforce" })}
       />,
     )
     expect(
-      screen.getByText(/practice owner needs to restore billing/),
+      screen.getByText(/we'll be in touch to finish setup/i),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/practice owner needs to restore billing/),
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole("button", { name: "Review practice access" }),
     ).toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: "Review billing" }),
     ).not.toBeInTheDocument()
+  })
+
+  it("directs a lapsed-trial workforce member to their practice owner", async () => {
+    render(
+      <AllSetStep
+        practice={practice({
+          entitled: false,
+          role: "workforce",
+          billing_enabled: true,
+          trial_ends_at: "2026-01-01T00:00:00Z",
+        })}
+      />,
+    )
+    expect(
+      screen.getByText(/practice owner needs to restore billing/),
+    ).toBeInTheDocument()
   })
 
   it("keeps server-confirmed pilot access ready without a practice subscription", async () => {

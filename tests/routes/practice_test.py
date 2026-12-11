@@ -11,6 +11,7 @@ from structlog.testing import capture_logs
 
 from app.configuration.redis import get_redis
 from app.routes import internal
+from app.routes.dependencies.practice_gate import EntitlementDenialCopy
 from app.server import api_app
 from app.services import stripe_billing
 from app.services.public_entitlements import (
@@ -1317,9 +1318,29 @@ def test_public_baa_acceptance_does_not_start_trial_or_open_product_gate(
     assert body["entitled"] is False
     assert body["billing_exempt"] is False
     assert body["trial_ends_at"] is None
+    assert body["subscription_status"] is None
+    assert body["billing_enabled"] is False
 
     still_blocked = bare_authenticated_client.get(api_app.url_path_for("note_list"))
     assert still_blocked.status_code == status.HTTP_402_PAYMENT_REQUIRED
+    assert still_blocked.json()["detail"] == EntitlementDenialCopy.SETUP_PENDING
+    assert "free trial has ended" not in still_blocked.json()["detail"]
+
+
+def test_ended_trial_402_uses_lapsed_copy_when_billing_configured(
+    bare_authenticated_client: TestClient,
+):
+    doctor = _authed_doctor()
+    _create_practice(bare_authenticated_client)
+    _accept_baa(bare_authenticated_client)
+    practice = _own_practice(doctor)
+    practice.trial_ends_at = datetime.now(timezone.utc) - timedelta(days=1)
+    practice.save()
+
+    lapsed = bare_authenticated_client.get(api_app.url_path_for("note_list"))
+    assert lapsed.status_code == status.HTTP_402_PAYMENT_REQUIRED
+    assert lapsed.json()["detail"] == EntitlementDenialCopy.LAPSED
+    assert "isn't open yet" not in lapsed.json()["detail"]
 
 
 def test_expired_timed_comp_does_not_create_public_baa_trial(
@@ -1350,6 +1371,9 @@ def test_public_subscription_gate_and_exemption_sources(
     practice.save()
     lapsed = bare_authenticated_client.get(api_app.url_path_for("note_list"))
     assert lapsed.status_code == status.HTTP_402_PAYMENT_REQUIRED
+    # A real ended trial clock keeps the lapsed detail (never-started stays soft).
+    assert lapsed.json()["detail"] == EntitlementDenialCopy.LAPSED
+    assert "isn't open yet" not in lapsed.json()["detail"]
 
     # pilot comp (billing_exempt) reopens the gate
     practice.billing_exempt = True

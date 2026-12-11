@@ -54,11 +54,19 @@ describe("PracticeJoinPanel billing recovery", () => {
     )
   })
 
-  it("shows an honest recovery state when a lapsed owner cannot check out", () => {
-    const expired = practice({ billing_enabled: false, entitled: false })
-    expect(billingActionKind(expired, NOW)).toBe("checkout-unavailable")
-    render(<PracticeJoinPanel practice={expired} showBillingActions />)
-    expect(screen.getByText(/practice access is paused/i)).toBeInTheDocument()
+  it("shows setup-pending copy when billing never opened and checkout is unavailable", () => {
+    const pending = practice({ billing_enabled: false, entitled: false })
+    expect(billingActionKind(pending, NOW)).toBe("checkout-unavailable")
+    render(<PracticeJoinPanel practice={pending} showBillingActions />)
+    expect(
+      screen.getByText(/clinical tools aren't open yet/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/isn't open yet.*finish setup/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/billing needs attention/i),
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole("button", {
         name: /reactivation temporarily unavailable/i,
@@ -67,14 +75,56 @@ describe("PracticeJoinPanel billing recovery", () => {
     expect(screen.getByText(/records remain stored/i)).toBeInTheDocument()
   })
 
+  it("keeps paused-access copy for a real lapsed trial when billing is configured", () => {
+    const expired = practice({
+      billing_enabled: true,
+      entitled: false,
+      trial_ends_at: "2026-08-01T20:00:00Z",
+    })
+    render(<PracticeJoinPanel practice={expired} showBillingActions />)
+    expect(screen.getByText(/practice access is paused/i)).toBeInTheDocument()
+    expect(screen.getByText(/billing needs attention/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/clinical tools aren't open yet/i),
+    ).not.toBeInTheDocument()
+  })
+
   it("tells lapsed workforce to contact the owner without exposing billing controls", () => {
     render(
       <PracticeJoinPanel
-        practice={practice({ role: "workforce", entitled: false })}
+        practice={practice({
+          role: "workforce",
+          entitled: false,
+          billing_enabled: true,
+          trial_ends_at: "2026-08-01T20:00:00Z",
+        })}
         showBillingActions
       />,
     )
     expect(screen.getByText(/contact your practice owner/i)).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+  })
+
+  it("tells never-billed workforce that setup is still finishing", () => {
+    render(
+      <PracticeJoinPanel
+        practice={practice({
+          role: "workforce",
+          entitled: false,
+          billing_enabled: false,
+          trial_ends_at: null,
+          subscription_status: null,
+        })}
+        showBillingActions
+      />,
+    )
+    expect(
+      screen.getByText(/clinical tools aren't open yet/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/finish setup/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/contact your practice owner about billing/i),
+    ).not.toBeInTheDocument()
     expect(screen.queryByRole("button")).not.toBeInTheDocument()
   })
 

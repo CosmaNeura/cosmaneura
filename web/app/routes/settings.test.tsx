@@ -380,7 +380,15 @@ describe("settings current practice agreement", () => {
     expect(
       screen.queryByRole("button", { name: "Review current BAA" }),
     ).not.toBeInTheDocument()
-    expect(screen.getByText("Practice access is paused")).toBeInTheDocument()
+    expect(
+      screen.getByText("Clinical tools aren't open yet"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/isn't open yet.*finish setup/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText("Practice access is paused"),
+    ).not.toBeInTheDocument()
     expect(practiceApi.acceptPracticeBaa).toHaveBeenCalledExactlyOnceWith({
       doc_id: "CN-BAA-CUST-CW",
       version: "2.3",
