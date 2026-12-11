@@ -8,6 +8,10 @@ from sqlmodel import Relationship
 
 from .doctor import Doctor
 
+# Same bound as the Scribe person-name `Label`. The column is unbounded, so
+# every caller-supplied patient name must be checked against this before save.
+PATIENT_NAME_MAX_LENGTH = 200
+
 
 class Patient(BaseModel, TimestampsMixin, TypeIDMixin("patient"), table=True):
     """

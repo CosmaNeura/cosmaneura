@@ -5,7 +5,7 @@ Create a new intake form
 from datetime import date, datetime, timezone
 from typing import cast
 
-from pydantic import BaseModel, EmailStr, HttpUrl, model_validator
+from pydantic import BaseModel, EmailStr, Field, HttpUrl, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app import log
@@ -15,11 +15,11 @@ from activemodel.types import TypeIDType
 from app.models.appointment import Appointment
 from app.models.doctor import Doctor
 from app.models.intake.intake import Intake
-from app.models.patient import Patient
+from app.models.patient import PATIENT_NAME_MAX_LENGTH, Patient
 
 
 class PatientRequest(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=PATIENT_NAME_MAX_LENGTH)
     "name of the patient"
 
     dob: date

@@ -5,7 +5,7 @@ from app import log
 
 from app.models.appointment import Appointment
 from app.models.doctor import Doctor
-from app.models.patient import Patient
+from app.models.patient import PATIENT_NAME_MAX_LENGTH, Patient
 from app.models.visit_audio_file import VisitAudioFile
 
 
@@ -20,6 +20,9 @@ def perform(
     """
     Handles processing a doctor uploading a visit audio file for an appointment
     """
+
+    if not 1 <= len(patient_name) <= PATIENT_NAME_MAX_LENGTH:
+        raise ValueError("patient name is outside the allowed length")
 
     # Registration can be retried if the API process loses its response after
     # durable writes. The server-generated blob key is the idempotency key;

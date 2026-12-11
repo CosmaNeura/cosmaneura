@@ -1,6 +1,6 @@
 import hashlib
 import secrets
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, cast
 
@@ -15,8 +15,10 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, computed_field, model_validator
 from redis.exceptions import RedisError
+from starlette.types import Message
 
 import app.commands.uploads.sas
 import app.commands.uploads.upload_visit_audio_file
@@ -179,7 +181,7 @@ from app.models.note_type_customization import (
     default_customization,
 )
 from app.models.organization_access import ProviderOrganization
-from app.models.patient import Patient
+from app.models.patient import PATIENT_NAME_MAX_LENGTH, Patient
 from app.models.patient_medication import (
     MedicationKind,
     MedicationSource,
@@ -902,7 +904,7 @@ class VisitAudioUploadRequest(BaseModel, extra="forbid"):
         pattern=r"^[A-Za-z0-9_-]+$",
     )
     appointment_date: datetime
-    patient_name: str
+    patient_name: str = Field(min_length=1, max_length=PATIENT_NAME_MAX_LENGTH)
     date_of_birth: datetime
 
 
@@ -910,7 +912,64 @@ class VisitAudioUploadResponse(BaseModel):
     appointment_id: str
 
 
-@internal_api_app.post("/visit-audio-file/upload-complete")
+# Four short JSON fields; leaves room for a maximum-length name written
+# entirely as JSON \u escapes.
+VISIT_UPLOAD_COMPLETION_MAX_BODY_BYTES = 8 * 1024
+
+
+def _bounded_body_request(request: Request, max_body_bytes: int) -> Request:
+    lengths = request.headers.getlist("content-length")
+    if len(lengths) > 1 or (
+        lengths and not (lengths[0].isascii() and lengths[0].isdigit())
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Content-Length",
+        )
+    if lengths and (
+        len(lengths[0]) > len(str(max_body_bytes)) or int(lengths[0]) > max_body_bytes
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Request body is too large",
+        )
+
+    receive = request.receive
+    received = 0
+
+    async def bounded_receive() -> Message:
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > max_body_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail="Request body is too large",
+                )
+        return message
+
+    return Request(request.scope, bounded_receive)
+
+
+class _VisitUploadCompletionRoute(APIRoute):
+    # FastAPI buffers and parses a declared body before any dependency or
+    # field validation runs, so the size cap has to wrap the receive channel.
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def bounded_handler(request: Request) -> Response:
+            return await handler(
+                _bounded_body_request(request, VISIT_UPLOAD_COMPLETION_MAX_BODY_BYTES)
+            )
+
+        return bounded_handler
+
+
+visit_upload_completion_api = APIRouter(route_class=_VisitUploadCompletionRoute)
+
+
+@visit_upload_completion_api.post("/visit-audio-file/upload-complete")
 def upload_visit_audio_file(
     request: Request, data: VisitAudioUploadRequest
 ) -> VisitAudioUploadResponse:
@@ -966,6 +1025,9 @@ def upload_visit_audio_file(
             upload_type=UploadType.VISIT.value,
         )
     return VisitAudioUploadResponse(appointment_id=result)
+
+
+internal_api_app.include_router(visit_upload_completion_api)
 
 
 class ExampleNoteUploadGrant(BaseModel, extra="forbid"):

@@ -8867,6 +8867,8 @@
           },
           "patient_name": {
             "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
             "title": "Patient Name"
           },
           "date_of_birth": {
