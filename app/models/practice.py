@@ -59,6 +59,48 @@ class PracticeAcquisitionSource(str, Enum):
     public_self_service = "public_self_service"
 
 
+class PracticeBaaTrial:
+    """Shared BAA-acceptance trial start for managed and pre-Checkout self-serve."""
+
+    @staticmethod
+    def _checkout_owns_public_trial() -> bool:
+        # Lazy import: practice is loaded during app bootstrap before Stripe config
+        # consumers, and stripe configuration must not import models.
+        from app.configuration.stripe import stripe_billing_configured
+
+        return stripe_billing_configured()
+
+    @staticmethod
+    def should_start(practice: "Practice") -> bool:
+        if practice.trial_ends_at is not None:
+            return False
+        if (
+            practice.acquisition_source
+            == PracticeAcquisitionSource.public_self_service.value
+        ):
+            # Once Stripe acquisition is live, Checkout owns the public trial.
+            return not PracticeBaaTrial._checkout_owns_public_trial()
+        return True
+
+    @staticmethod
+    def start(practice: "Practice", *, accepted_at: datetime) -> None:
+        practice.trial_ends_at = accepted_at + TRIAL_LENGTH
+
+    @staticmethod
+    def unbound_timestamp_entitles(practice: "Practice") -> bool:
+        """Whether a BAA-time trial_ends_at alone can entitle this practice."""
+
+        if (
+            practice.acquisition_source
+            != PracticeAcquisitionSource.public_self_service.value
+        ):
+            return True
+        # Public acquisition starts its trial at authoritative Checkout when
+        # billing is configured; a legacy BAA-time timestamp alone is never
+        # paid-pilot authority in that mode.
+        return not PracticeBaaTrial._checkout_owns_public_trial()
+
+
 class Practice(BaseModel, TimestampsMixin, TypeIDMixin("practice"), table=True):
     """Covered entity. The BAA principal for Cosmas — not the individual clinician."""
 
@@ -368,12 +410,7 @@ class Practice(BaseModel, TimestampsMixin, TypeIDMixin("practice"), table=True):
             # Once an explicit billing projection exists, a stale legacy trial
             # timestamp cannot outrank its non-entitled state.
             return False
-        if (
-            self.acquisition_source
-            == PracticeAcquisitionSource.public_self_service.value
-        ):
-            # Public acquisition starts its trial at authoritative Checkout;
-            # a legacy BAA-time timestamp alone is never paid-pilot authority.
+        if not PracticeBaaTrial.unbound_timestamp_entitles(self):
             return False
         return self.trial_ends_at is not None and self.trial_ends_at > now
 

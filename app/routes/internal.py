@@ -188,11 +188,11 @@ from app.models.patient_medication import (
 )
 from app.models.practice import (
     SEAT_HOLDING_ACCESS_STATES,
-    TRIAL_LENGTH,
     MemberAccessState,
     OriginChannel,
     Practice,
     PracticeAcquisitionSource,
+    PracticeBaaTrial,
     PracticeMember,
     PracticeRole,
     member_access_state,
@@ -2065,8 +2065,9 @@ def accept_practice_baa(request: Request, data: AcceptBaaBody) -> PracticeStatus
         )
     # Serialize acceptance per practice. The legal execution record, its gate
     # mirror, any legacy managed-practice trial, and owner attestation commit
-    # atomically. Public self-service trials start only after card collection
-    # at Checkout. Retrying an execution that predates this invariant repairs
+    # atomically. Public self-service trials start at Checkout when Stripe
+    # billing is configured; while billing is off they share the managed BAA
+    # trial. Retrying an execution that predates this invariant repairs
     # mirrors from the original acceptance timestamp instead of creating a
     # second record.
     with get_session() as session:
@@ -2114,12 +2115,8 @@ def accept_practice_baa(request: Request, data: AcceptBaaBody) -> PracticeStatus
         practice.baa_accepted_by_doctor_id = acceptance.accepted_by_doctor_id
         practice.baa_signature_name = acceptance.accepted_by_name
         practice.baa_signature_title = acceptance.accepted_by_title
-        if (
-            practice.acquisition_source
-            != PracticeAcquisitionSource.public_self_service.value
-            and practice.trial_ends_at is None
-        ):
-            practice.trial_ends_at = accepted_at + TRIAL_LENGTH
+        if PracticeBaaTrial.should_start(practice):
+            PracticeBaaTrial.start(practice, accepted_at=accepted_at)
 
         locked_member.attested_at = locked_member.attested_at or accepted_at
         locked_member.attestation_name = (
