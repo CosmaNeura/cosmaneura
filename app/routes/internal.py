@@ -3813,8 +3813,9 @@ def medication_update(
                 row.rxnorm_cui = rxnorm_cui
                 # match on a key derived from the shown name so 'vitamin D'
                 # and 'vitamin d' never split a patient's list
-                row.display_name = canonical or row.display_name
-                row.normalized_name = row.display_name.strip().lower()
+                display = canonical or row.display_name or row.name
+                row.display_name = display
+                row.normalized_name = display.strip().lower()
     elif data.confirmed is not None and not data.confirmed:
         row.confirmed = False
         row.confirmed_at = None
