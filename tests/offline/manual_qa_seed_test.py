@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import pytest
@@ -41,12 +42,26 @@ def load_body(path, names, namespace):
     return namespace
 
 
-def valid_env():
+@pytest.fixture
+def ca_bundle(tmp_path):
+    path = tmp_path / "qa-ca.pem"
+    path.write_text(
+        "-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----\n"
+    )
+    return path
+
+
+def tls_query(ca_bundle):
+    return urlencode({"sslmode": "verify-full", "sslrootcert": str(ca_bundle)})
+
+
+def valid_env(ca_bundle):
     return {
         "PYTHON_ENV": "staging",
         "QA_SYNTHETIC_ONLY": "yes",
         "AUTO_MIGRATE_ON_STARTUP": "false",
-        "DATABASE_URL": "postgresql://operator:secret@qa.invalid/synthetic",
+        "DATABASE_URL": "postgresql://operator:secret@qa.invalid/synthetic?"
+        + tls_query(ca_bundle),
         "CLERK_PRIVATE_KEY": "sk_test_synthetic",
         "QA_CLERK_KEY_SHA256": hashlib.sha256(b"sk_test_synthetic").hexdigest(),
         "STRIPE_LIVE_MODE": "false",
@@ -61,11 +76,38 @@ def valid_env():
         ("QA_SYNTHETIC_ONLY", ""),
         ("AUTO_MIGRATE_ON_STARTUP", "true"),
         ("AUTO_MIGRATE_ON_STARTUP", ""),
-        ("DATABASE_URL", "postgresql://operator:secret@prod.invalid/synthetic"),
-        ("DATABASE_URL", "postgresql://operator:secret@qa.invalid/real"),
+        ("DATABASE_URL", "postgresql://operator:secret@prod.invalid/synthetic?{tls}"),
+        ("DATABASE_URL", "postgresql://operator:secret@qa.invalid/real?{tls}"),
         (
             "DATABASE_URL",
-            "postgresql://operator:secret@qa.invalid/synthetic?host=prod.invalid",
+            "postgresql://operator:secret@qa.invalid/synthetic?{tls}&host=prod.invalid",
+        ),
+        ("DATABASE_URL", "postgresql://operator:secret@qa.invalid/synthetic"),
+        (
+            "DATABASE_URL",
+            "postgresql://operator:secret@qa.invalid/synthetic?sslmode=require",
+        ),
+        (
+            "DATABASE_URL",
+            "postgresql://operator:secret@qa.invalid/synthetic?sslmode=verify-full",
+        ),
+        (
+            "DATABASE_URL",
+            "postgresql://operator:secret@qa.invalid/synthetic"
+            "?sslmode=verify-full&sslrootcert=system",
+        ),
+        (
+            "DATABASE_URL",
+            "postgresql://operator:secret@qa.invalid/synthetic"
+            "?sslmode=verify-full&sslrootcert=/nonexistent/qa-ca.pem",
+        ),
+        (
+            "DATABASE_URL",
+            "postgresql://operator:secret@qa.invalid,prod.invalid/synthetic?{tls}",
+        ),
+        (
+            "DATABASE_URL",
+            "postgresql://operator:secret@prod.invalid@qa.invalid/synthetic?{tls}",
         ),
         ("CLERK_PRIVATE_KEY", "sk_live_synthetic"),
         ("QA_CLERK_KEY_SHA256", "0" * 64),
@@ -74,15 +116,22 @@ def valid_env():
         ("STRIPE_SECRET_KEY", "sk_live_synthetic"),
     ],
 )
-def test_target_guards(key, value):
-    env = valid_env()
-    env[key] = value
+def test_target_guards(key, value, ca_bundle):
+    env = valid_env(ca_bundle)
+    env[key] = value.replace("{tls}", tls_query(ca_bundle))
     with pytest.raises(ValueError):
         SCRIPT["validate_target"](env, "qa.invalid", "synthetic")
 
 
-def test_matching_target_and_offline_default(monkeypatch, capsys):
-    SCRIPT["validate_target"](valid_env(), "qa.invalid", "synthetic")
+def test_matching_target_and_offline_default(monkeypatch, capsys, ca_bundle):
+    target = SCRIPT["validate_target"](valid_env(ca_bundle), "qa.invalid", "synthetic")
+    assert target.url == valid_env(ca_bundle)["DATABASE_URL"]
+    assert (target.host, target.port, target.database) == (
+        "qa.invalid",
+        5432,
+        "synthetic",
+    )
+    assert target.sslrootcert == str(ca_bundle)
     monkeypatch.setenv("PYTHON_ENV", "production")
     assert SCRIPT["main"](["accounts"]) == 0
     assert "DRY RUN" in capsys.readouterr().out
