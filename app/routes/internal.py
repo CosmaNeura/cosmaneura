@@ -11,11 +11,12 @@ from fastapi import (
     Header,
     HTTPException,
     Path,
+    Query,
     Request,
     Response,
     status,
 )
-from pydantic import BaseModel, Field, computed_field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, computed_field, model_validator
 from redis.exceptions import RedisError
 
 import app.commands.uploads.sas
@@ -54,6 +55,7 @@ from app.configuration.stripe import (
     stripe_webhook_configured,
 )
 from app.routes.scribe_visit_extras import router as scribe_visit_extras_api
+from app.routes.utils.bounded_body import BoundedBodyRoute
 from app.routes.visit_prep_core import visit_prep_provider_api
 from app.services import lab_ranges as lab_ranges_service
 from app.services.billing_header_contract import BillingHeaderSource
@@ -78,6 +80,12 @@ from app.services.managed_organization_access import (
     ManagedOrganizationAccessState,
     resolve_managed_organization_access,
     uses_managed_organization_path,
+)
+from app.services.note_template_name import (
+    NOTE_TEMPLATE_NAME_MAX_LENGTH,
+    NoteTemplateName,
+    note_template_name_within_limit,
+    reject_control_characters,
 )
 from app.services.nutrient_depletion import DISCLAIMER as DEPLETION_DISCLAIMER
 from app.services.nutrient_depletion import depletions_for
@@ -979,7 +987,15 @@ class ExampleNoteUploadRegistration(BaseModel, extra="forbid"):
         max_length=43,
         pattern=r"^[A-Za-z0-9_-]+$",
     )
-    note_type: str
+    note_type: NoteTemplateName
+
+
+class ExampleNoteRegistrationRoute(BoundedBodyRoute):
+    # A token and a 160-character UTF-8 name in JSON stay well under this.
+    max_body_bytes = 1024
+
+
+example_note_registration_api = APIRouter(route_class=ExampleNoteRegistrationRoute)
 
 
 @internal_api_app.post(
@@ -995,14 +1011,18 @@ def generate_signed_example_note_upload_url(
     return example_note_upload.issue_legacy_example_note_upload_url()
 
 
-@internal_api_app.post(
+@example_note_registration_api.post(
     "/notes/upload-example",
     deprecated=True,
 )
 def upload_example_note(
     request: Request,
     file_name: str,
-    note_type: str,
+    note_type: Annotated[
+        str,
+        Query(max_length=NOTE_TEMPLATE_NAME_MAX_LENGTH),
+        AfterValidator(reject_control_characters),
+    ],
 ) -> None:
     doctor: Doctor = request.state.doctor
 
@@ -1036,7 +1056,7 @@ def generate_signed_example_note_upload_url_v2(
     )
 
 
-@internal_api_app.post("/notes/v2/upload-example")
+@example_note_registration_api.post("/notes/v2/upload-example")
 def upload_example_note_v2(
     request: Request,
     data: ExampleNoteUploadRegistration,
@@ -1110,6 +1130,9 @@ def upload_example_note_v2(
             "example note upload receipt completion deferred",
             event_code="example_note_upload_receipt_completion_deferred",
         )
+
+
+internal_api_app.include_router(example_note_registration_api)
 
 
 class NoteTypeCustomizationData(BaseModel, extra="forbid"):
@@ -1257,6 +1280,7 @@ def settings_data(request: Request) -> SettingsData:
             DoctorNoteSchema.where(
                 (DoctorNoteSchema.doctor_id == doctor.id)
                 & cast(Any, DoctorNoteSchema.deleted_at).is_(None)
+                & note_template_name_within_limit(DoctorNoteSchema.note_type)
             ).all()
         ),
     )

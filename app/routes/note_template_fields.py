@@ -12,6 +12,7 @@ from app.services.default_note_template import (
     DefaultTemplateOwnerUnavailable,
     provision_default_note_template,
 )
+from app.services.note_template_name import NOTE_TEMPLATE_NAME_MAX_LENGTH
 from app.services.note_template_preferences import (
     TemplatePreference,
     preference_row,
@@ -66,7 +67,7 @@ class UpdateTemplateFields(TemplateSections):
 
 
 class CreateNoteTemplate(TemplateSections):
-    note_type: str = Field(min_length=1, max_length=160)
+    note_type: str = Field(min_length=1, max_length=NOTE_TEMPLATE_NAME_MAX_LENGTH)
 
     @model_validator(mode="after")
     def named_template(self) -> "CreateNoteTemplate":

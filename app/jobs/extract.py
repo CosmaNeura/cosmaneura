@@ -31,6 +31,10 @@ from app.services.example_note_upload import (
     download_registered_or_legacy_example_note,
 )
 from app.services.external_webhook_inbox import provider_log_ref
+from app.services.note_template_name import (
+    is_valid_note_template_name,
+    note_template_name_within_limit,
+)
 
 from activemodel.types import TypeIDType
 from app.models.doctor import Doctor
@@ -65,7 +69,24 @@ def perform(doctor_note_file_id: str | TypeID | TypeIDType):
         note_ref=note_ref,
     )
 
-    note = DoctorNoteFile.one(id=doctor_note_file_id)
+    note = DoctorNoteFile.get(
+        DoctorNoteFile.id == doctor_note_file_id,
+        note_template_name_within_limit(DoctorNoteFile.note_type),
+    )
+    if note is None:
+        # Select only the id: a missing row still raises, and a stored name
+        # over the limit is never loaded.
+        DoctorNoteFile.select(DoctorNoteFile.id).where(
+            DoctorNoteFile.id == doctor_note_file_id
+        ).one()
+    if note is None or not is_valid_note_template_name(note.note_type):
+        log.warning(
+            "clinical note extraction skipped: invalid template name",
+            event_code="note_extraction_invalid_template_name",
+            note_ref=note_ref,
+        )
+        return
+
     doctor_ref = provider_log_ref(f"doctor:{note.doctor_id}")
     doctor = Doctor.get(id=note.doctor_id)
     if doctor is None or not doctor_access_in_force(doctor):
