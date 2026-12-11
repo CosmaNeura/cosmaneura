@@ -3274,3 +3274,379 @@ def test_blocked_continuation_is_quiet_and_cannot_create_another_segment(
     assert mock_recall["start_recording"] == []
     assert captured_alerts == []
     assert clean_redis.get(_key(capture_fence)) == b"1"
+
+
+# --- Display name is not a note-taker identity ---
+#
+# Zoom guests choose the display name that arrives in participant.user_name on
+# a signed meeting.participant_joined / meeting.participant_left webhook. The
+# deployment's default ingress (DURABLE_WEBHOOK_INBOX_ENABLED false) verifies
+# that signature, queues the raw body, and the legacy consumer projects the
+# body before the visit handler runs. These tests require a guest whose name
+# equals the note-taker name to follow the same start and last-guest rules as
+# any other guest. The Recall bot id is a different identifier and is not the
+# Zoom participant id used below.
+
+
+def _note_taker_display_name() -> str:
+    from app.services.external_webhook_inbox import _ZOOM_BOT_PARTICIPANT_NAME
+    from app.services.recall import BOT_NAME
+
+    assert BOT_NAME == _ZOOM_BOT_PARTICIPANT_NAME == "Cosmas AI Note-Taker"
+    return BOT_NAME
+
+
+def _install_inline_zoom_consumer(
+    monkeypatch, *, durable: bool, queued: list | None = None
+) -> None:
+    """Run the legacy webhook task body in-process and skip merge-window expiry."""
+
+    from types import SimpleNamespace
+
+    from app.jobs import merge_window
+    from app.jobs import webhooks as legacy_webhooks
+    from app.routes import webhooks as webhook_routes
+
+    monkeypatch.setattr(webhook_routes, "ZOOM_SECRET_TOKEN", "test-zoom-secret-token")
+    monkeypatch.setattr(webhook_routes, "DURABLE_WEBHOOK_INBOX_ENABLED", durable)
+
+    def delay(*args, **kwargs):
+        if queued is not None:
+            queued.append(kwargs)
+        legacy_webhooks.perform(*args, **kwargs)
+        return SimpleNamespace(id="inline-webhook")
+
+    monkeypatch.setattr(legacy_webhooks.perform_celery, "delay", delay)
+    monkeypatch.setattr(
+        merge_window.expire,
+        "apply_async",
+        lambda *args, **kwargs: SimpleNamespace(id="celery-task-mw"),
+    )
+
+
+def _zoom_sign(body: bytes, timestamp: str) -> str:
+    import hashlib
+    import hmac
+
+    message = b"v0:" + timestamp.encode("ascii") + b":" + body
+    digest = hmac.new(b"test-zoom-secret-token", message, hashlib.sha256).hexdigest()
+    return f"v0={digest}"
+
+
+def _post_signed_zoom_webhook(webhook_routes, raw: bytes, tracking_id: str):
+    """Invoke the Zoom webhook route with the bytes a signed delivery carries."""
+
+    import asyncio
+    import time
+
+    from starlette.requests import Request
+
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent = True
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    stamp = str(int(time.time()))
+    request = Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "https",
+            "path": "/external/v1/webhooks/zoom",
+            "raw_path": b"/external/v1/webhooks/zoom",
+            "query_string": b"",
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"x-zm-request-timestamp", stamp.encode("ascii")),
+                (b"x-zm-signature", _zoom_sign(raw, stamp).encode("ascii")),
+                (b"x-zm-trackingid", tracking_id.encode("ascii")),
+            ],
+            "client": ("203.0.113.10", 443),
+            "server": ("testserver", 443),
+        },
+        receive,
+    )
+    result = asyncio.run(webhook_routes.zoom_webhook(request))
+    status_code = getattr(result, "status_code", None)
+    if status_code is not None:
+        assert status_code == 200, result.body
+        return
+    assert result.status == "ok"
+
+
+@pytest.fixture
+def signed_zoom_visit(
+    monkeypatch, clean_redis, doctor_with_zoom, mock_recall, mock_zoom
+):
+    """Post signed Zoom webhooks through the route the product exposes."""
+
+    import json
+    from itertools import count
+
+    from app.routes import webhooks as webhook_routes
+
+    timestamps = count(1_710_000_000_000)
+    tracking = count(1)
+    queued: list[dict] = []
+    _install_inline_zoom_consumer(monkeypatch, durable=False, queued=queued)
+
+    def post(event_type: str, participant: dict | None = None) -> dict:
+        event_ts = next(timestamps)
+        obj: dict = {
+            "id": MEETING_ID,
+            "uuid": OCCURRENCE_UUID,
+            "host_id": HOST_ID,
+        }
+        if participant is not None:
+            obj["participant"] = participant
+        raw = json.dumps(
+            {"event": event_type, "event_ts": event_ts, "payload": {"object": obj}}
+        ).encode()
+        track = f"zm-display-name-{next(tracking)}"
+        _post_signed_zoom_webhook(webhook_routes, raw, track)
+        return {"tracking": track, "body": json.loads(raw)}
+
+    yield post, queued, mock_recall, clean_redis
+
+
+def _guest(user_name: str, user_id: str, participant_id: str = "") -> dict:
+    # Zoom leaves participant.id empty for a join-link guest and always sets
+    # the meeting-scoped user_id. The display name is the guest's own.
+    return {"id": participant_id, "user_id": user_id, "user_name": user_name}
+
+
+def _doctor_participant() -> dict:
+    return {"id": HOST_ID, "user_id": "16778000", "user_name": "Test Doctor"}
+
+
+def _assert_capture_started(mock_recall, clean_redis) -> None:
+    assert len(mock_recall["create_bot"]) == 1
+    assert mock_recall["start_recording"] == [BOT_ID]
+    assert clean_redis.get(_key("recording_active")) == b"1"
+
+
+def test_signed_ordinary_guest_starts_visit_capture(signed_zoom_visit):
+    """Control: a join-link guest with their own name still starts capture."""
+
+    post, _queued, mock_recall, clean_redis = signed_zoom_visit
+    post("meeting.started")
+    post(
+        "meeting.participant_joined",
+        _guest("Synthetic Guest", "16778240"),
+    )
+    post("meeting.participant_joined", _doctor_participant())
+    _assert_capture_started(mock_recall, clean_redis)
+
+
+def test_signed_note_taker_display_name_before_doctor_starts_and_stops_with_guest(
+    signed_zoom_visit,
+):
+    """A one-to-one guest named as the note-taker is present for capture.
+
+    Joining before the clinician must still start the Recall bot once the
+    clinician arrives. Leaving as the last guest must pause that capture.
+    """
+
+    post, queued, mock_recall, clean_redis = signed_zoom_visit
+    name = _note_taker_display_name()
+    post("meeting.started")
+    post("meeting.participant_joined", _guest(name, "16778240"))
+    assert any(
+        call["payload"]["payload"]["object"]["participant"]["user_name"] == name
+        for call in queued
+        if call["event_type"] == "meeting.participant_joined"
+    )
+    post("meeting.participant_joined", _doctor_participant())
+    _assert_capture_started(mock_recall, clean_redis)
+    assert int(clean_redis.get(_key("patient_count"))) == 1
+
+    post(
+        "meeting.participant_left",
+        _guest(name, "16778240"),
+    )
+    assert mock_recall["stop_recording"] == [BOT_ID]
+    assert clean_redis.get(_key("recording_active")) is None
+    assert int(clean_redis.get(_key("patient_count"))) == 0
+
+
+def test_signed_note_taker_display_name_after_doctor_starts_capture(
+    signed_zoom_visit,
+):
+    post, _queued, mock_recall, clean_redis = signed_zoom_visit
+    post("meeting.started")
+    post("meeting.participant_joined", _doctor_participant())
+    assert mock_recall["create_bot"] == []
+    post(
+        "meeting.participant_joined",
+        _guest(_note_taker_display_name(), "16778240"),
+    )
+    _assert_capture_started(mock_recall, clean_redis)
+    assert int(clean_redis.get(_key("patient_count"))) == 1
+
+
+def test_signed_note_taker_display_name_keeps_capture_when_other_guest_leaves(
+    signed_zoom_visit,
+):
+    """A guest who is still in the meeting under the note-taker name counts.
+
+    Capture pauses only when the last non-doctor leaves. A remaining guest
+    must keep the active recording even if their display name matches.
+    """
+
+    post, _queued, mock_recall, clean_redis = signed_zoom_visit
+    post("meeting.started")
+    post("meeting.participant_joined", _doctor_participant())
+    post(
+        "meeting.participant_joined",
+        _guest("Synthetic Guest", "16778111", "patient-real"),
+    )
+    _assert_capture_started(mock_recall, clean_redis)
+    post(
+        "meeting.participant_joined",
+        _guest(_note_taker_display_name(), "16778240"),
+    )
+    post(
+        "meeting.participant_left",
+        _guest("Synthetic Guest", "16778111", "patient-real"),
+    )
+    assert mock_recall["stop_recording"] == []
+    assert clean_redis.get(_key("recording_active")) == b"1"
+    assert int(clean_redis.get(_key("patient_count"))) == 1
+
+
+def test_signed_rejoin_under_note_taker_display_name_is_a_present_guest(
+    signed_zoom_visit,
+):
+    """After the last guest leaves, a rejoin under the note-taker name counts.
+
+    Recording continuation stays blocked for every guest. The rejoining guest
+    must still be a present non-doctor, the same as a rejoin under any other
+    name.
+    """
+
+    post, _queued, mock_recall, clean_redis = signed_zoom_visit
+    post("meeting.started")
+    post("meeting.participant_joined", _doctor_participant())
+    post(
+        "meeting.participant_joined",
+        _guest("Synthetic Guest", "16778111", "patient-real"),
+    )
+    _assert_capture_started(mock_recall, clean_redis)
+    post(
+        "meeting.participant_left",
+        _guest("Synthetic Guest", "16778111", "patient-real"),
+    )
+    assert mock_recall["stop_recording"] == [BOT_ID]
+    assert clean_redis.get(_key("recording_active")) is None
+
+    # Zoom assigns a new meeting-scoped user_id when the same person rejoins.
+    post(
+        "meeting.participant_joined",
+        _guest(_note_taker_display_name(), "16778299"),
+    )
+    assert int(clean_redis.get(_key("patient_count"))) == 1
+    assert clean_redis.llen(_key("participants_order")) == 1
+    assert mock_recall["start_recording"] == [BOT_ID]
+    assert clean_redis.get(_key("recording_active")) is None
+
+
+def test_durable_inbox_note_taker_display_name_starts_capture(
+    monkeypatch,
+    clean_redis,
+    doctor_with_zoom,
+    mock_recall,
+    mock_zoom,
+):
+    """The commit-before-publish ingress projects the same display name."""
+
+    import json
+
+    from app.routes import webhooks as webhook_routes
+    from app.services import external_webhook_inbox as inbox
+    from app.services.external_webhook_inbox import digest_provider_reference
+
+    from app.models.external_webhook_delivery import ExternalWebhookDelivery
+
+    _install_inline_zoom_consumer(monkeypatch, durable=True)
+    monkeypatch.setattr(inbox, "publish_best_effort", lambda _delivery_id: None)
+    name = _note_taker_display_name()
+
+    def post(event_type: str, participant: dict | None, event_ts: int, track: str):
+        obj: dict = {
+            "id": MEETING_ID,
+            "uuid": OCCURRENCE_UUID,
+            "host_id": HOST_ID,
+        }
+        if participant is not None:
+            obj["participant"] = participant
+        raw = json.dumps(
+            {"event": event_type, "event_ts": event_ts, "payload": {"object": obj}}
+        ).encode()
+        _post_signed_zoom_webhook(webhook_routes, raw, track)
+        delivery = ExternalWebhookDelivery.get(
+            provider="zoom",
+            provider_event_digest=digest_provider_reference(track),
+        )
+        assert delivery is not None
+        inbox.process_delivery(str(delivery.id))
+
+    post("meeting.started", None, 1_710_000_100_000, "zm-durable-started")
+    post(
+        "meeting.participant_joined",
+        _doctor_participant(),
+        1_710_000_100_001,
+        "zm-durable-doctor",
+    )
+    post(
+        "meeting.participant_joined",
+        _guest(name, "16778240"),
+        1_710_000_100_002,
+        "zm-durable-guest",
+    )
+
+    _assert_capture_started(mock_recall, clean_redis)
+
+
+def test_handler_note_taker_display_name_without_bot_flag_starts_and_pauses(
+    clean_redis,
+    doctor_with_zoom,
+    mock_recall,
+    mock_zoom,
+    monkeypatch,
+):
+    """The join and leave handlers also match the raw display name.
+
+    Projection removes user_name before the handler. This feeds the handler
+    the signed participant object directly so a name check in the role
+    classifier cannot keep excluding the guest.
+    """
+
+    from types import SimpleNamespace
+
+    from app.jobs import merge_window
+    from app.services import zoom_webhooks
+
+    monkeypatch.setattr(
+        merge_window.expire,
+        "apply_async",
+        lambda *args, **kwargs: SimpleNamespace(id="celery-task-mw"),
+    )
+    name = _note_taker_display_name()
+    zoom_webhooks.handle_meeting_started(_started_payload())
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload(HOST_ID, "Test Doctor")
+    )
+    zoom_webhooks.handle_participant_joined(
+        _participant_joined_payload("", name, user_id="16778240")
+    )
+    _assert_capture_started(mock_recall, clean_redis)
+    zoom_webhooks.handle_participant_left(
+        _participant_left_payload("", name, user_id="16778240")
+    )
+    assert mock_recall["stop_recording"] == [BOT_ID]
+    assert int(clean_redis.get(_key("patient_count"))) == 0
