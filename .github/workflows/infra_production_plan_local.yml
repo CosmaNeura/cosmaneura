@@ -204,7 +204,15 @@ jobs:
           case "$plan_exit" in
             0 | 2) ;;
             *)
-              if grep -Eq 'op://|(item|field) not found|could not find (item|field)|unknown field|no field named' "$plan_log"; then
+              # Prefer a closed Stripe field+reason line when present. Matches
+              # only field names and reason categories — never secret values.
+              stripe_field_reason=$(
+                grep -Eo 'STRIPE_[A-Z0-9_]+: (lookup failed|missing field|duplicate field|wrong prefix)' \
+                  "$plan_log" 2>/dev/null | head -n 1 || true
+              )
+              if [[ -n "$stripe_field_reason" ]]; then
+                echo "$stripe_field_reason"
+              elif grep -Eq 'op://|(item|field) not found|could not find (item|field)|unknown field|no field named' "$plan_log"; then
                 echo "1Password field/item resolution"
               elif grep -Eq 'stripe_configuration_valid|Stripe integration/acquisition flags and required configuration are inconsistent' "$plan_log"; then
                 echo "Stripe configuration check (stripe_configuration_valid precondition)"

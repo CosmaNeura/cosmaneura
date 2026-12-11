@@ -66,14 +66,11 @@ def test_production_scopes_stripe_capabilities_to_api_and_worker() -> None:
         'lower(try(data.external.secrets.result["STRIPE_LIVE_MODE"], "")) == "true"'
         in main
     )
-    assert (
-        'startswith(trimspace(try(data.external.secrets.result["STRIPE_SECRET_KEY"], "")), "sk_live_")'
-        in main
-    )
-    assert (
-        'startswith(trimspace(try(data.external.secrets.result["STRIPE_SECRET_KEY"], "")), "rk_live_")'
-        in main
-    )
+    assert 'startswith(local.stripe_secret_key_value, "sk_live_")' in main
+    assert 'startswith(local.stripe_secret_key_value, "rk_live_")' in main
+    assert "stripe_configuration_error_message" in main
+    assert "STRIPE_SECRET_KEY: missing field" in main
+    assert "STRIPE_SECRET_KEY: wrong prefix" in main
 
 
 def test_backend_envs_keep_acquisition_closed_and_resolve_vault_coordinates() -> None:
@@ -416,10 +413,8 @@ def test_portal_configuration_is_scoped_like_other_billing_settings() -> None:
 
 def test_integration_requires_pinned_portal_configuration_shape() -> None:
     main = _read("infra/main.tf")
-    assert (
-        'startswith(trimspace(try(data.external.secrets.result["STRIPE_PORTAL_CONFIGURATION_ID"], "")), "bpc_")'
-        in main
-    )
+    assert 'startswith(local.stripe_portal_configuration_id_value, "bpc_")' in main
+    assert "STRIPE_PORTAL_CONFIGURATION_ID: wrong prefix" in main
 
     deploy = _read("infra-staging/deploy.sh")
     assert '"STRIPE_PORTAL_CONFIGURATION_ID": ("bpc_",),' in deploy
