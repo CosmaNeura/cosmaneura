@@ -575,15 +575,23 @@ class ConfigParseTests(unittest.TestCase):
         self.assertEqual(flags["STRIPE_DRAIN_STARTED_AT"], DRAIN_OLD)
 
     def test_current_production_backend_keeps_billing_off(self):
-        # Stage B flip: production config turns billing on; drain stamp stays absent.
+        # Stage B flip: production config turns billing on with reviewed drain stamp.
         text = (REPO_ROOT / ".env.production.backend").read_text(encoding="utf-8")
         flags = StageBPreflight.parse_config_exports(text)
         self.assertEqual(flags.get("STRIPE_BILLING_ENABLED"), "true")
-        self.assertNotIn("STRIPE_DRAIN_STARTED_AT", flags)
+        self.assertEqual(flags.get("STRIPE_DRAIN_STARTED_AT"), "2026-12-11T14:38:11Z")
+        self.assertIn("export STRIPE_DRAIN_STARTED_AT=2026-12-11T14:38:11Z", text)
+        started = StageBPreflight.parse_drain_started_at(
+            flags["STRIPE_DRAIN_STARTED_AT"]
+        )
+        self.assertEqual(started.year, 2026)
+        self.assertEqual(started.month, 12)
+        self.assertEqual(started.day, 11)
         self.assertIn("export PUBLIC_ONBOARDING_ENABLED=true", text)
         staging = (REPO_ROOT / ".env.staging.backend").read_text(encoding="utf-8")
         self.assertIn("export STRIPE_BILLING_ENABLED=false", staging)
         self.assertNotIn("PUBLIC_ONBOARDING_ENABLED", staging)
+        self.assertNotIn("STRIPE_DRAIN_STARTED_AT", staging)
 
 
 class PlanFixtureFileTests(unittest.TestCase):
