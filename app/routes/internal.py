@@ -128,6 +128,7 @@ from app.services.reference_links import (
     resource_links_for,
 )
 from app.services.reference_toolkit_gate import reference_toolkit_enabled_for
+from app.services.rxnorm import normalize_drug_name
 from app.services.scribe_activation_events import activate_scribe_after_commit
 from app.services.scribe_cancellation_access import doctor_cancellation_denial
 from app.services.sovereign_record_grant import (
@@ -3800,6 +3801,20 @@ def medication_update(
     if data.confirmed is not None and data.confirmed and not row.confirmed:
         row.confirmed = True
         row.confirmed_at = datetime.now(timezone.utc)
+        if (
+            row.source == MedicationSource.transcript
+            and data.name is None
+            and row.rxnorm_cui is None
+        ):
+            # Extraction defers RxNorm to this point: only a provider-confirmed
+            # name may go to RxNav, which is not BAA-covered.
+            rxnorm_cui, canonical = normalize_drug_name(row.name)
+            if rxnorm_cui is not None:
+                row.rxnorm_cui = rxnorm_cui
+                # match on a key derived from the shown name so 'vitamin D'
+                # and 'vitamin d' never split a patient's list
+                row.display_name = canonical or row.display_name
+                row.normalized_name = row.display_name.strip().lower()
     elif data.confirmed is not None and not data.confirmed:
         row.confirmed = False
         row.confirmed_at = None

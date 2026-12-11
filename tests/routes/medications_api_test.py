@@ -235,6 +235,34 @@ def test_confirming_sets_confirmed_flag(authenticated_client: TestClient):
     row = PatientMedication.one(id=row.id)
     assert row.confirmed is True
     assert row.confirmed_at is not None
+    # extraction leaves RxNorm to the confirmation step
+    assert row.rxnorm_cui == "6809"
+
+
+def test_confirming_unshareable_name_skips_rxnorm(authenticated_client: TestClient):
+    doctor = _authed_doctor()
+    patient = _patient_for(doctor)
+    spoken = "Synthetic Person born 1900-01-01"
+    row = PatientMedication(
+        doctor_id=doctor.id,
+        patient_id=patient.id,
+        name=spoken,
+        display_name=spoken,
+        normalized_name=spoken.lower(),
+        source=MedicationSource.transcript,
+        confirmed=False,
+    ).save()
+
+    resp = authenticated_client.patch(
+        api_app.url_path_for("medication_update", medication_id=str(row.id)),
+        json={"confirmed": True},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+
+    row = PatientMedication.one(id=row.id)
+    assert row.confirmed is True
+    assert row.rxnorm_cui is None
+    assert row.display_name == spoken
 
 
 def test_other_doctors_patient_is_404(authenticated_client: TestClient):

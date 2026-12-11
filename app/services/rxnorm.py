@@ -14,6 +14,7 @@ import os
 import httpx
 
 from app import log
+from app.services.drug_name import shareable_drug_name
 
 RXNAV_BASE = "https://rxnav.nlm.nih.gov/REST"
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
@@ -40,8 +41,8 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
     enrichment, never a hard dependency, so callers proceed without it.
     """
 
-    query = name.strip()
-    if not query:
+    query = shareable_drug_name(name)
+    if query is None:
         return None, None
 
     if should_use_test_fallback():
@@ -62,8 +63,8 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
             return None, None
         cui = cuis[0]
     except Exception as e:
-        # name-only query, so no PHI in the error; log the type, not patient data
-        log.warning("rxnorm lookup failed", error=str(e))
+        # httpx error text embeds the request URL, query included
+        log.warning("rxnorm lookup failed", error_type=type(e).__name__)
         return None, None
 
     canonical = None
@@ -80,6 +81,6 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
         if props:
             canonical = props[0].get("propValue")
     except Exception as e:
-        log.warning("rxnorm name lookup failed", error=str(e))
+        log.warning("rxnorm name lookup failed", error_type=type(e).__name__)
 
     return cui, canonical
