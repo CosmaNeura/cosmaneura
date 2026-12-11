@@ -215,6 +215,23 @@ def test_priority_prefers_stripe_field_reason_over_generic_categories(tmp_path):
     assert list(tmpdir.iterdir()) == []
 
 
+def test_priority_prefers_stripe_lookup_failed_over_generic_categories(tmp_path):
+    mixed = (
+        f"AADSTS700016 and Error acquiring the state lock and {LEAK}\n"
+        "local.stripe_configuration_valid was false\n"
+        "STRIPE fields: lookup failed (all six blank)\n"
+        "could not resolve op://Production/synthetic-item/password\n"
+        f"value={LEAK}\n"
+    )
+    result, tmpdir = _run_plan_step(tmp_path, plan_text=mixed, plan_exit=1)
+    assert result.returncode == 1
+    assert result.stdout == "STRIPE fields: lookup failed (all six blank)\n"
+    assert LEAK not in result.stdout
+    assert "op://" not in result.stdout
+    assert "duplicate field" not in result.stdout
+    assert list(tmpdir.iterdir()) == []
+
+
 @pytest.mark.parametrize("plan_exit", [0, 2])
 def test_exit_zero_and_two_print_no_category_and_continue(tmp_path, plan_exit):
     # Success path must not print a category line. Fake tofu show + python3

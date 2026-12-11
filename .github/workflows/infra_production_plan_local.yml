@@ -207,7 +207,7 @@ jobs:
               # Prefer a closed Stripe field+reason line when present. Matches
               # only field names and reason categories — never secret values.
               stripe_field_reason=$(
-                grep -Eo 'STRIPE_[A-Z0-9_]+: (lookup failed|missing field|duplicate field|wrong prefix)' \
+                grep -Eo 'STRIPE fields: lookup failed \(all six blank\)|STRIPE_[A-Z0-9_]+: (missing field|wrong prefix)' \
                   "$plan_log" 2>/dev/null | head -n 1 || true
               )
               if [[ -n "$stripe_field_reason" ]]; then

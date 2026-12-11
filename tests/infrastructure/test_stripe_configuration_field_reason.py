@@ -1,8 +1,9 @@
 """Field+reason coverage for production Stripe configuration checks.
 
-Covers missing-field and wrong-prefix reasons from the infra precondition,
-and asserts the production Plan step prints field+reason without value text.
-Lookup-failed and duplicate-field live in test_op_inject_source_field_reason.
+Covers lookup-failed (all six blank), missing-field, and wrong-prefix from the
+infra precondition, and asserts the production Plan step prints field+reason
+without value text. Duplicate-field detection was dropped with the .envrc
+revert; .envrc stays byte-identical to master.
 """
 
 from __future__ import annotations
@@ -18,10 +19,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = ROOT / "infra/main.tf"
+ENVRC = ROOT / ".envrc"
 WORKFLOW = ROOT / ".github/workflows/infra_production_plan_local.yml"
 STEP_NAME = "tofu plan against protected production state"
 
 LEAK = "sk_live_SYNTHETIC_LEAK_TOKEN_xyzzy_9f3a_never_print"
+LOOKUP_FAILED = "STRIPE fields: lookup failed (all six blank)"
 VALUE_MARKERS = (
     LEAK,
     "sk_live_",
@@ -50,36 +53,47 @@ def _stripe_field_reason(values: dict[str, str], *, integration_enabled: bool) -
         return ""
 
     secret = values.get("STRIPE_SECRET_KEY", "").strip()
+    webhook = values.get("STRIPE_WEBHOOK_SECRET", "").strip()
+    account = values.get("STRIPE_ACCOUNT_ID", "").strip()
+    price = values.get("STRIPE_PRICE_ID", "").strip()
+    portal = values.get("STRIPE_PORTAL_CONFIGURATION_ID", "").strip()
+    api_version = values.get("STRIPE_API_VERSION", "").strip()
+
+    if (
+        secret == ""
+        and webhook == ""
+        and account == ""
+        and price == ""
+        and portal == ""
+        and api_version == ""
+    ):
+        return LOOKUP_FAILED
+
     if secret == "":
         return "STRIPE_SECRET_KEY: missing field"
     if not (secret.startswith("sk_live_") or secret.startswith("rk_live_")):
         return "STRIPE_SECRET_KEY: wrong prefix"
 
-    webhook = values.get("STRIPE_WEBHOOK_SECRET", "").strip()
     if webhook == "":
         return "STRIPE_WEBHOOK_SECRET: missing field"
     if not webhook.startswith("whsec_"):
         return "STRIPE_WEBHOOK_SECRET: wrong prefix"
 
-    account = values.get("STRIPE_ACCOUNT_ID", "").strip()
     if account == "":
         return "STRIPE_ACCOUNT_ID: missing field"
     if not account.startswith("acct_"):
         return "STRIPE_ACCOUNT_ID: wrong prefix"
 
-    price = values.get("STRIPE_PRICE_ID", "").strip()
     if price == "":
         return "STRIPE_PRICE_ID: missing field"
     if not price.startswith("price_"):
         return "STRIPE_PRICE_ID: wrong prefix"
 
-    portal = values.get("STRIPE_PORTAL_CONFIGURATION_ID", "").strip()
     if portal == "":
         return "STRIPE_PORTAL_CONFIGURATION_ID: missing field"
     if not portal.startswith("bpc_"):
         return "STRIPE_PORTAL_CONFIGURATION_ID: wrong prefix"
 
-    api_version = values.get("STRIPE_API_VERSION", "").strip()
     if api_version == "":
         return "STRIPE_API_VERSION: missing field"
     return ""
@@ -94,6 +108,20 @@ def _valid_integration_values() -> dict[str, str]:
         "STRIPE_PORTAL_CONFIGURATION_ID": "bpc_SYNTHETIC_VALUE_portal",
         "STRIPE_API_VERSION": "2025-09-30.clover",
     }
+
+
+def test_lookup_failed_when_all_six_blank() -> None:
+    message = _stripe_field_reason(
+        {field: "" for field in SIX_FIELDS},
+        integration_enabled=True,
+    )
+    assert message == LOOKUP_FAILED
+    for field in SIX_FIELDS:
+        assert field.split("_")[0] == "STRIPE"  # fields remain named in SIX_FIELDS
+    assert "STRIPE fields" in message
+    assert "lookup failed" in message
+    for marker in VALUE_MARKERS:
+        assert marker not in message
 
 
 @pytest.mark.parametrize(
@@ -165,6 +193,7 @@ def test_missing_and_wrong_prefix_reasons(field: str, reason: str, mutate) -> No
     mutate(values)
     message = _stripe_field_reason(values, integration_enabled=True)
     assert message == f"{field}: {reason}"
+    assert message != LOOKUP_FAILED
     for marker in VALUE_MARKERS:
         assert marker not in message
 
@@ -183,17 +212,32 @@ def test_main_tf_wires_field_reason_into_precondition_error_message() -> None:
     assert "stripe_configuration_error_message" in source
     assert "error_message = local.stripe_configuration_error_message" in source
     assert source.count("error_message = local.stripe_configuration_error_message") == 2
+    assert f'"{LOOKUP_FAILED}"' in source
+    assert "stripe_all_six_blank" in source
     for field in SIX_FIELDS:
         if field == "STRIPE_API_VERSION":
             assert f'"{field}: missing field"' in source
         else:
             assert f'"{field}: missing field"' in source
             assert f'"{field}: wrong prefix"' in source
-    # Error strings must not embed secret values or prefixes as value material.
     assert LEAK not in source
-    # The closed reason categories appear as named outcomes.
     assert "missing field" in source
     assert "wrong prefix" in source
+    assert "lookup failed" in source
+    assert "duplicate field" not in source
+
+
+def test_envrc_matches_master_byte_for_byte() -> None:
+    # Staging-control audits .envrc; this PR must leave it identical to master.
+    result = subprocess.run(
+        ["git", "diff", "--exit-code", "origin/master", "--", ".envrc"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'chmod 0600 "$tmpfile"' in ENVRC.read_text(encoding="utf-8")
 
 
 def _plan_step_run() -> str:
@@ -288,8 +332,7 @@ def _run_plan_step(
     [
         "STRIPE_SECRET_KEY: missing field",
         "STRIPE_WEBHOOK_SECRET: wrong prefix",
-        "STRIPE_ACCOUNT_ID: lookup failed",
-        "STRIPE_PRICE_ID: duplicate field",
+        LOOKUP_FAILED,
     ],
 )
 def test_plan_prints_field_reason_without_value_text(
@@ -310,6 +353,7 @@ def test_plan_prints_field_reason_without_value_text(
     assert LEAK not in combined
     assert "op://" not in combined
     assert "SyntheticVault" not in combined
+    assert "duplicate field" not in combined
 
 
 def test_plan_success_path_remains_silent(tmp_path: Path) -> None:

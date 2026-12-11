@@ -67,24 +67,36 @@ locals {
   stripe_price_id_value                = trimspace(try(data.external.secrets.result["STRIPE_PRICE_ID"], ""))
   stripe_portal_configuration_id_value = trimspace(try(data.external.secrets.result["STRIPE_PORTAL_CONFIGURATION_ID"], ""))
   stripe_api_version_value             = trimspace(try(data.external.secrets.result["STRIPE_API_VERSION"], ""))
-  # First failing Stripe field among the six integration shape checks. Reasons
-  # are a closed set: missing field | wrong prefix. Lookup/duplicate fail in
-  # op_inject_source before these values reach Terraform.
+  # All six shape fields empty is the swallowed-lookup signal: name the fields
+  # and the lookup-failed reason only — never values.
+  stripe_all_six_blank = (
+    local.stripe_secret_key_value == "" &&
+    local.stripe_webhook_secret_value == "" &&
+    local.stripe_account_id_value == "" &&
+    local.stripe_price_id_value == "" &&
+    local.stripe_portal_configuration_id_value == "" &&
+    local.stripe_api_version_value == ""
+  )
+  stripe_lookup_failed_message = "STRIPE fields: lookup failed (all six blank)"
+  # First failing Stripe field among the six integration shape checks. Closed
+  # reasons: lookup failed (all six blank) | missing field | wrong prefix.
   stripe_field_reason = !local.stripe_integration_enabled ? "" : (
-    local.stripe_secret_key_value == "" ? "STRIPE_SECRET_KEY: missing field" : (
-      !(
-        startswith(local.stripe_secret_key_value, "sk_live_") ||
-        startswith(local.stripe_secret_key_value, "rk_live_")
-        ) ? "STRIPE_SECRET_KEY: wrong prefix" : (
-        local.stripe_webhook_secret_value == "" ? "STRIPE_WEBHOOK_SECRET: missing field" : (
-          !startswith(local.stripe_webhook_secret_value, "whsec_") ? "STRIPE_WEBHOOK_SECRET: wrong prefix" : (
-            local.stripe_account_id_value == "" ? "STRIPE_ACCOUNT_ID: missing field" : (
-              !startswith(local.stripe_account_id_value, "acct_") ? "STRIPE_ACCOUNT_ID: wrong prefix" : (
-                local.stripe_price_id_value == "" ? "STRIPE_PRICE_ID: missing field" : (
-                  !startswith(local.stripe_price_id_value, "price_") ? "STRIPE_PRICE_ID: wrong prefix" : (
-                    local.stripe_portal_configuration_id_value == "" ? "STRIPE_PORTAL_CONFIGURATION_ID: missing field" : (
-                      !startswith(local.stripe_portal_configuration_id_value, "bpc_") ? "STRIPE_PORTAL_CONFIGURATION_ID: wrong prefix" : (
-                        local.stripe_api_version_value == "" ? "STRIPE_API_VERSION: missing field" : ""
+    local.stripe_all_six_blank ? local.stripe_lookup_failed_message : (
+      local.stripe_secret_key_value == "" ? "STRIPE_SECRET_KEY: missing field" : (
+        !(
+          startswith(local.stripe_secret_key_value, "sk_live_") ||
+          startswith(local.stripe_secret_key_value, "rk_live_")
+          ) ? "STRIPE_SECRET_KEY: wrong prefix" : (
+          local.stripe_webhook_secret_value == "" ? "STRIPE_WEBHOOK_SECRET: missing field" : (
+            !startswith(local.stripe_webhook_secret_value, "whsec_") ? "STRIPE_WEBHOOK_SECRET: wrong prefix" : (
+              local.stripe_account_id_value == "" ? "STRIPE_ACCOUNT_ID: missing field" : (
+                !startswith(local.stripe_account_id_value, "acct_") ? "STRIPE_ACCOUNT_ID: wrong prefix" : (
+                  local.stripe_price_id_value == "" ? "STRIPE_PRICE_ID: missing field" : (
+                    !startswith(local.stripe_price_id_value, "price_") ? "STRIPE_PRICE_ID: wrong prefix" : (
+                      local.stripe_portal_configuration_id_value == "" ? "STRIPE_PORTAL_CONFIGURATION_ID: missing field" : (
+                        !startswith(local.stripe_portal_configuration_id_value, "bpc_") ? "STRIPE_PORTAL_CONFIGURATION_ID: wrong prefix" : (
+                          local.stripe_api_version_value == "" ? "STRIPE_API_VERSION: missing field" : ""
+                        )
                       )
                     )
                   )
