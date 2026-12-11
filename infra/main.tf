@@ -59,22 +59,69 @@ locals {
   stripe_billing_enabled_text     = lower(try(data.external.secrets.result["STRIPE_BILLING_ENABLED"], "false"))
   stripe_integration_enabled      = local.stripe_integration_enabled_text == "true"
   stripe_billing_enabled          = local.stripe_billing_enabled_text == "true"
-  stripe_configuration_valid = (
+  # Trimmed copies for shape checks only. Never interpolate these into
+  # error_message, outputs, diagnostics, or logs — only field names + reasons.
+  stripe_secret_key_value              = trimspace(try(data.external.secrets.result["STRIPE_SECRET_KEY"], ""))
+  stripe_webhook_secret_value          = trimspace(try(data.external.secrets.result["STRIPE_WEBHOOK_SECRET"], ""))
+  stripe_account_id_value              = trimspace(try(data.external.secrets.result["STRIPE_ACCOUNT_ID"], ""))
+  stripe_price_id_value                = trimspace(try(data.external.secrets.result["STRIPE_PRICE_ID"], ""))
+  stripe_portal_configuration_id_value = trimspace(try(data.external.secrets.result["STRIPE_PORTAL_CONFIGURATION_ID"], ""))
+  stripe_api_version_value             = trimspace(try(data.external.secrets.result["STRIPE_API_VERSION"], ""))
+  # All six shape fields empty is the swallowed-lookup signal: name the fields
+  # and the lookup-failed reason only — never values.
+  stripe_all_six_blank = (
+    local.stripe_secret_key_value == "" &&
+    local.stripe_webhook_secret_value == "" &&
+    local.stripe_account_id_value == "" &&
+    local.stripe_price_id_value == "" &&
+    local.stripe_portal_configuration_id_value == "" &&
+    local.stripe_api_version_value == ""
+  )
+  stripe_lookup_failed_message = "STRIPE fields: lookup failed (all six blank)"
+  # First failing Stripe field among the six integration shape checks. Closed
+  # reasons: lookup failed (all six blank) | missing field | wrong prefix.
+  stripe_field_reason = !local.stripe_integration_enabled ? "" : (
+    local.stripe_all_six_blank ? local.stripe_lookup_failed_message : (
+      local.stripe_secret_key_value == "" ? "STRIPE_SECRET_KEY: missing field" : (
+        !(
+          startswith(local.stripe_secret_key_value, "sk_live_") ||
+          startswith(local.stripe_secret_key_value, "rk_live_")
+          ) ? "STRIPE_SECRET_KEY: wrong prefix" : (
+          local.stripe_webhook_secret_value == "" ? "STRIPE_WEBHOOK_SECRET: missing field" : (
+            !startswith(local.stripe_webhook_secret_value, "whsec_") ? "STRIPE_WEBHOOK_SECRET: wrong prefix" : (
+              local.stripe_account_id_value == "" ? "STRIPE_ACCOUNT_ID: missing field" : (
+                !startswith(local.stripe_account_id_value, "acct_") ? "STRIPE_ACCOUNT_ID: wrong prefix" : (
+                  local.stripe_price_id_value == "" ? "STRIPE_PRICE_ID: missing field" : (
+                    !startswith(local.stripe_price_id_value, "price_") ? "STRIPE_PRICE_ID: wrong prefix" : (
+                      local.stripe_portal_configuration_id_value == "" ? "STRIPE_PORTAL_CONFIGURATION_ID: missing field" : (
+                        !startswith(local.stripe_portal_configuration_id_value, "bpc_") ? "STRIPE_PORTAL_CONFIGURATION_ID: wrong prefix" : (
+                          local.stripe_api_version_value == "" ? "STRIPE_API_VERSION: missing field" : ""
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  stripe_flags_valid = (
     contains(["true", "false"], local.stripe_integration_enabled_text) &&
     contains(["true", "false"], local.stripe_billing_enabled_text) &&
     lower(try(data.external.secrets.result["STRIPE_LIVE_MODE"], "")) == "true" &&
-    (!local.stripe_billing_enabled || local.stripe_integration_enabled) &&
-    (!local.stripe_integration_enabled || (
-      (
-        startswith(trimspace(try(data.external.secrets.result["STRIPE_SECRET_KEY"], "")), "sk_live_") ||
-        startswith(trimspace(try(data.external.secrets.result["STRIPE_SECRET_KEY"], "")), "rk_live_")
-      ) &&
-      startswith(trimspace(try(data.external.secrets.result["STRIPE_WEBHOOK_SECRET"], "")), "whsec_") &&
-      startswith(trimspace(try(data.external.secrets.result["STRIPE_ACCOUNT_ID"], "")), "acct_") &&
-      startswith(trimspace(try(data.external.secrets.result["STRIPE_PRICE_ID"], "")), "price_") &&
-      startswith(trimspace(try(data.external.secrets.result["STRIPE_PORTAL_CONFIGURATION_ID"], "")), "bpc_") &&
-      trimspace(try(data.external.secrets.result["STRIPE_API_VERSION"], "")) != ""
-    ))
+    (!local.stripe_billing_enabled || local.stripe_integration_enabled)
+  )
+  stripe_configuration_valid = (
+    local.stripe_flags_valid &&
+    (!local.stripe_integration_enabled || local.stripe_field_reason == "")
+  )
+  stripe_configuration_error_message = (
+    local.stripe_field_reason != ""
+    ? local.stripe_field_reason
+    : "Stripe integration/acquisition flags and required configuration are inconsistent"
   )
 
   recall_webhook_secret         = try(data.external.secrets.result["RECALL_WEBHOOK_SECRET"], "")
@@ -856,7 +903,7 @@ resource "azurerm_container_app" "app" {
 
     precondition {
       condition     = local.stripe_configuration_valid
-      error_message = "Stripe integration/acquisition flags and required configuration are inconsistent"
+      error_message = local.stripe_configuration_error_message
     }
 
     ignore_changes = [
@@ -1300,7 +1347,7 @@ resource "azurerm_container_app" "worker" {
 
     precondition {
       condition     = local.stripe_configuration_valid
-      error_message = "Stripe integration/acquisition flags and required configuration are inconsistent"
+      error_message = local.stripe_configuration_error_message
     }
 
     ignore_changes = [

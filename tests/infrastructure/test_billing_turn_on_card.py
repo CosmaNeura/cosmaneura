@@ -434,8 +434,9 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
         if line.startswith("export STRIPE_PORTAL_CONFIGURATION_ID=")
     )
     assert ".env.production.backend:108" in card and ":116" in card
-    main_tf = (ROOT / "infra/main.tf").read_text(encoding="utf-8").splitlines()
-    assert '"STRIPE_PORTAL_CONFIGURATION_ID"' in main_tf[74] and '"bpc_"' in main_tf[74]
+    main_tf = (ROOT / "infra/main.tf").read_text(encoding="utf-8")
+    assert "STRIPE_PORTAL_CONFIGURATION_ID" in main_tf
+    assert 'startswith(local.stripe_portal_configuration_id_value, "bpc_")' in main_tf
     assert "https://dashboard.stripe.com/settings/billing/portal" in card
     assert "portal_pinned" not in by_id
     assert all(item["who"] in {"john", "team", "cos"} for item in by_id.values())
