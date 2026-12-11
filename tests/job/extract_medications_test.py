@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime
 from types import SimpleNamespace
 from typing import cast
@@ -176,10 +177,19 @@ def test_literal_held_sdk_result_persists_source_and_repeat_does_not_overwrite(
         row.appointment_id == transcript.appointment_id and row.doctor_id == doctor.id
     )
     assert row.source == MedicationSource.transcript and row.dosage == "500mg"
-    prompt = calls[0]["messages"][0]["content"]
-    assert "Metformin 500mg is temporarily on hold." in prompt
-    assert 'Do not label a temporary hold "active" or "stopped"' in prompt
-    assert '"status": "active" | "stopped" | "held"' in prompt
+    system, user = calls[0]["messages"]
+    assert (system["role"], user["role"]) == ("system", "user")
+    assert "Metformin 500mg is temporarily on hold." not in system["content"]
+    assert 'Do not label a temporary hold "active" or "stopped"' in system["content"]
+    assert '"status": "active" | "stopped" | "held"' in system["content"]
+    fenced = re.fullmatch(
+        r'Visit transcript:\n<untrusted_transcript nonce="([0-9a-f]{32})">\n'
+        r'(.*)\n</untrusted_transcript nonce="\1">',
+        user["content"],
+        re.DOTALL,
+    )
+    assert fenced is not None
+    assert "Metformin 500mg is temporarily on hold." in fenced.group(2)
     row.confirmed = True
     row.save()
     perform(transcript.id)
