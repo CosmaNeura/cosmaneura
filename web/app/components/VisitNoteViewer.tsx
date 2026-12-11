@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react"
-import Markdown from "react-markdown"
 
 import { ChevronDown } from "lucide-react"
 
@@ -13,6 +12,7 @@ import {
 import { cn } from "@/lib/utils"
 import VisitTranscriptViewer from "~/components/VisitTranscriptViewer"
 import { CopyButton } from "~/components/shared/CopyButton"
+import { NoteMarkdown } from "~/components/shared/NoteMarkdown"
 import type {
   AiVisitNote,
   AiVisitTranscript,
@@ -146,7 +146,7 @@ export default function VisitNoteViewer({
                   sectionRefs.current.set(sectionTitle, element)
                 }}
               >
-                <Markdown>{noteContent as string}</Markdown>
+                <NoteMarkdown>{noteContent as string}</NoteMarkdown>
               </div>
             </div>
           ))}
