@@ -6,6 +6,7 @@ import type {
   OrganizationAccessOpportunity,
   PracticeStatus,
 } from "~/lib/practice-api"
+import { SUPPORT_MAILTO } from "~/lib/support"
 
 import {
   AccountRecoveryRequired,
@@ -469,6 +470,6 @@ describe("AccountRecoveryRequired", () => {
     ).toBeInTheDocument()
     expect(
       screen.getByRole("link", { name: /contact support/i }),
-    ).toHaveAttribute("href", "mailto:info@cosmaneura.com")
+    ).toHaveAttribute("href", SUPPORT_MAILTO)
   })
 })

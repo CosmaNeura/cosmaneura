@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createBillingCheckout } from "~/lib/practice-api"
 import type { BillingSeatSummary, PracticeStatus } from "~/lib/practice-api"
+import { SUPPORT_MAILTO } from "~/lib/support"
 
 import { PracticeJoinPanel, billingActionKind } from "./PracticeJoinPanel"
 import { fireEvent, render, screen } from "@testing-library/react"
@@ -72,6 +73,9 @@ describe("PracticeJoinPanel billing recovery", () => {
         name: /reactivation temporarily unavailable/i,
       }),
     ).toBeDisabled()
+    expect(
+      screen.getByRole("link", { name: /contact support/i }),
+    ).toHaveAttribute("href", SUPPORT_MAILTO)
     expect(screen.getByText(/records remain stored/i)).toBeInTheDocument()
   })
 
@@ -245,6 +249,9 @@ describe("PracticeJoinPanel billing recovery", () => {
     expect(
       screen.getByRole("button", { name: /manage billing unavailable/i }),
     ).toBeDisabled()
+    expect(
+      screen.getByRole("link", { name: /contact support/i }),
+    ).toHaveAttribute("href", SUPPORT_MAILTO)
   })
 
   it("keeps the portal visible for a terminal customer when acquisition is off", () => {
