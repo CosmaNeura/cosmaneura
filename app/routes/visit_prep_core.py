@@ -6,8 +6,9 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from typeid import TypeID
 from typeid.errors import TypeIDException
 
@@ -25,6 +26,7 @@ from app.services.visit_prep_journey import (
     VisitPrepNotFound,
     VisitPrepUnavailable,
     VisitPrepValidation,
+    authorize_visit_prep_token,
     complete_interview,
     confirm_interview,
     copy_visit_prep_link,
@@ -50,9 +52,14 @@ from app.services.visit_prep_questions import (
 
 from activemodel.session_manager import aglobal_session
 from activemodel.types import TypeIDType
+from app.models.visit_prep import VisitPrep
 
 _BEARER = re.compile(r"^Bearer (vp1_[A-Za-z0-9_-]{43})$")
 _DOCUMENTED_BEARER = HTTPBearer(auto_error=False, scheme_name="VisitPrepBearer")
+# Bodies are read only after the caller is authorized, and never buffered past
+# these caps. A 2000-character answer is at most 8000 UTF-8 bytes plus envelope.
+MAX_PUBLIC_VISIT_PREP_BODY_BYTES = 8 * 1024
+MAX_PROVIDER_VISIT_PREP_BODY_BYTES = 256 * 1024
 Role = Literal["patient", "caregiver"]
 _X = ConfigDict(extra="forbid")
 # fmt: off
@@ -63,7 +70,7 @@ VersionBody = cast(type[BaseModel], create_model("VersionBody", __config__=_X, n
 RecipientBody = cast(type[BaseModel], create_model("RecipientBody", __config__=_X, first_name=(str, ...), role=(Role, "patient"), email=(str | None, None), phone=(str | None, None)))
 CreatePrepBody = cast(type[BaseModel], create_model("CreatePrepBody", __config__=_X, idempotency_key=(str, ...), recipient=(RecipientBody, ...), physician_display_name=(str, ...), scheduled_at=(datetime, ...), timezone_name=(str, ...), question_set_version_id=(str, ...)))
 ConfirmBody = cast(type[BaseModel], create_model("ConfirmBody", __config__=_X, first_name=(str, ...), role=(Role, ...)))
-ResponseBody = cast(type[BaseModel], create_model("ResponseBody", __config__=_X, question_key=(str, ...), response_kind=(Literal["answered", "skipped"], ...), answer=(str | None, None)))
+ResponseBody = cast(type[BaseModel], create_model("ResponseBody", __config__=_X, question_key=(str, ...), response_kind=(Literal["answered", "skipped"], ...), answer=(str | None, Field(default=None, max_length=2000))))
 T = TypeVar("T")
 def _type_id(value: str, *, prefix: str) -> TypeIDType:
     try:
@@ -112,6 +119,35 @@ def require_public_visit_prep_bearer(request: Request, credentials: Annotated[HT
     if m is None or not VISIT_PREP_SETTINGS.public_api_enabled or not VISIT_PREP_SETTINGS.enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
     return m.group(1)
+def require_public_visit_prep(access_token: Annotated[str, Depends(require_public_visit_prep_bearer)]) -> VisitPrep:
+    return _jcall(lambda: authorize_visit_prep_token(access_token))
+async def _read_bounded_body(request: Request, *, limit: int) -> bytes:
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not declared.isdigit():
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid content-length")
+        if int(declared) > limit:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "request body too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > limit - len(body):
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "request body too large")
+        body.extend(chunk)
+    return bytes(body)
+async def _parse_body(request: Request, model: type[BaseModel], *, limit: int) -> Any:
+    raw = await _read_bounded_body(request, limit=limit)
+    try:
+        return model.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError([{**e, "loc": ("body", *e["loc"])} for e in exc.errors(include_url=False)]) from exc
+async def _confirm_body(request: Request, _prep: Annotated[VisitPrep, Depends(require_public_visit_prep)]) -> Any:
+    return await _parse_body(request, ConfirmBody, limit=MAX_PUBLIC_VISIT_PREP_BODY_BYTES)
+async def _response_body(request: Request, _prep: Annotated[VisitPrep, Depends(require_public_visit_prep)]) -> Any:
+    return await _parse_body(request, ResponseBody, limit=MAX_PUBLIC_VISIT_PREP_BODY_BYTES)
+async def _create_prep_body(request: Request, _access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)]) -> Any:
+    return await _parse_body(request, CreatePrepBody, limit=MAX_PROVIDER_VISIT_PREP_BODY_BYTES)
+async def _version_body(request: Request, _access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)]) -> Any:
+    return await _parse_body(request, VersionBody, limit=MAX_PROVIDER_VISIT_PREP_BODY_BYTES)
 visit_prep_provider_api = APIRouter(prefix="/visit-prep", dependencies=[Depends(aglobal_session)], include_in_schema=False)
 visit_prep_public_api = APIRouter(prefix="/external/v1/visit-prep", dependencies=[Depends(aglobal_session)], include_in_schema=False)
 def visit_prep_question_set_list(access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_read)]):
@@ -120,13 +156,13 @@ def visit_prep_question_set_list(access: Annotated[VisitPrepAccessDecision, Depe
 def visit_prep_question_set_default(access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)]):
     mid = _member(access)
     return _version_payload(_qcall(lambda: ensure_default_question_set(owner_practice_member_id=mid)))
-def visit_prep_question_set_publish(question_set_id: str, body: VersionBody, access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)]):  # type: ignore[valid-type]
+def visit_prep_question_set_publish(question_set_id: str, access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)], body: Annotated[Any, Depends(_version_body)]):
     mid, b = _member(access), cast(Any, body)
     return _version_payload(_qcall(lambda: publish_question_set_version(owner_practice_member_id=mid, question_set_id=_type_id(question_set_id, prefix="visit_prep_question_set"), definition=_to_version_in(b), make_default=b.make_default)))
 def visit_prep_list(access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_read)]):
     mid = _member(access)
     return {"preparations": [_prep_payload(p) for p in list_visit_preps(owner_practice_member_id=mid)]}
-def visit_prep_create(body: CreatePrepBody, access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)]):  # type: ignore[valid-type]
+def visit_prep_create(access: Annotated[VisitPrepAccessDecision, Depends(require_visit_prep_write)], body: Annotated[Any, Depends(_create_prep_body)]):
     mid, b = _member(access), cast(Any, body)
     assert access.practice_id is not None
     pid = access.practice_id
@@ -140,18 +176,18 @@ def visit_prep_package(prep_id: str, access: Annotated[VisitPrepAccessDecision, 
     mid = _member(access)
     pkg = _jcall(lambda: read_package(owner_practice_member_id=mid, visit_prep_id=_type_id(prep_id, prefix="visit_prep")))
     return {"contract": pkg.contract, "package_id": str(pkg.package_id), "source_version": pkg.source_version, "actor_role": pkg.actor_role, "current_answers_complete": pkg.current_answers_complete, "preparation": _prep_payload(pkg.preparation), "topics": [{"question_key": t.question_key, "prompt": t.prompt, "kind": t.kind, "choices": list(t.choices), "response_kind": t.response_kind, "answer": t.answer, "recorded_at": t.recorded_at, "response_id": None if t.response_id is None else str(t.response_id)} for t in pkg.topics], "synthesis": pkg.synthesis, "raw_answers_always_available": True}
-def visit_prep_interview_state(access_token: Annotated[str, Depends(require_public_visit_prep_bearer)]):
-    return _interview_payload(_jcall(lambda: get_interview(access_token)))
-def visit_prep_interview_confirm(body: ConfirmBody, access_token: Annotated[str, Depends(require_public_visit_prep_bearer)]):  # type: ignore[valid-type]
-    b = cast(Any, body)
-    return {"interview": _interview_payload(_jcall(lambda: confirm_interview(access_token, first_name=b.first_name, role=b.role))), "disposition": "confirmed"}
-def visit_prep_interview_response(body: ResponseBody, access_token: Annotated[str, Depends(require_public_visit_prep_bearer)], idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):  # type: ignore[valid-type]
+def visit_prep_interview_state(prep: Annotated[VisitPrep, Depends(require_public_visit_prep)]):
+    return _interview_payload(_jcall(lambda: get_interview(prep)))
+def visit_prep_interview_confirm(prep: Annotated[VisitPrep, Depends(require_public_visit_prep)], body: Annotated[Any, Depends(_confirm_body)]):
+    b = body
+    return {"interview": _interview_payload(_jcall(lambda: confirm_interview(prep, first_name=b.first_name, role=b.role))), "disposition": "confirmed"}
+def visit_prep_interview_response(prep: Annotated[VisitPrep, Depends(require_public_visit_prep)], body: Annotated[Any, Depends(_response_body)], idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None):
     if idempotency_key is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "idempotency required")
-    b = cast(Any, body)
-    return {"interview": _interview_payload(_jcall(lambda: submit_response(access_token, question_key=b.question_key, response_kind=b.response_kind, answer=b.answer, idempotency_key=idempotency_key))), "disposition": "accepted"}
-def visit_prep_interview_complete(access_token: Annotated[str, Depends(require_public_visit_prep_bearer)]):
-    return {"interview": _interview_payload(_jcall(lambda: complete_interview(access_token))), "disposition": "completed"}
+    b = body
+    return {"interview": _interview_payload(_jcall(lambda: submit_response(prep, question_key=b.question_key, response_kind=b.response_kind, answer=b.answer, idempotency_key=idempotency_key))), "disposition": "accepted"}
+def visit_prep_interview_complete(prep: Annotated[VisitPrep, Depends(require_public_visit_prep)]):
+    return {"interview": _interview_payload(_jcall(lambda: complete_interview(prep))), "disposition": "completed"}
 def _reg(r: APIRouter, rows: list[tuple[str, Callable[..., Any], list[str]]]) -> None:
     for path, fn, methods in rows:
         r.add_api_route(path, fn, methods=methods, name=fn.__name__)

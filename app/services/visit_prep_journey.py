@@ -275,6 +275,13 @@ def _load_by_token(token: str, *, settings: VisitPrepSettings) -> VisitPrep:
     if prep is None or prep.credential_revoked_at is not None or prep.credential_expires_at <= now:
         raise VisitPrepUnavailable("Visit Prep link is unavailable")
     return prep
+def authorize_visit_prep_token(token: str, *, settings: VisitPrepSettings | None = None) -> VisitPrep:
+    return _load_by_token(token, settings=_resolved_settings(settings))
+def _bound(access: str | VisitPrep, *, settings: VisitPrepSettings) -> VisitPrep:
+    return access if isinstance(access, VisitPrep) else _load_by_token(access, settings=settings)
+def _require_same_credential(locked: VisitPrep, authorized: VisitPrep) -> None:
+    if locked.token_hash != authorized.token_hash or locked.credential_generation != authorized.credential_generation or locked.credential_revoked_at is not None or locked.credential_expires_at <= _utc():
+        raise VisitPrepUnavailable("Visit Prep link is unavailable")
 def _questions_for(prep: VisitPrep) -> list[VisitPrepQuestion]:
     qrows = cast(list[VisitPrepQuestion], list(VisitPrepQuestion.where(VisitPrepQuestion.question_set_version_id == prep.question_set_version_id).all()))
     return sorted(qrows, key=lambda q: q.position)
@@ -324,15 +331,15 @@ def _interview_state(prep: VisitPrep) -> InterviewState:
     if pending is None:
         return _state("ready_to_complete", prep, submitted)
     return _state("in_progress", prep, submitted, _interview_question(pending))
-def get_interview(token: str, *, settings: VisitPrepSettings | None = None) -> InterviewState:
-    return _interview_state(_load_by_token(token, settings=_resolved_settings(settings)))
-def confirm_interview(token: str, *, first_name: str, role: RecipientRole, settings: VisitPrepSettings | None = None, now: datetime | None = None) -> InterviewState:
+def get_interview(token: str | VisitPrep, *, settings: VisitPrepSettings | None = None) -> InterviewState:
+    return _interview_state(_bound(token, settings=_resolved_settings(settings)))
+def confirm_interview(token: str | VisitPrep, *, first_name: str, role: RecipientRole, settings: VisitPrepSettings | None = None, now: datetime | None = None) -> InterviewState:
     settings = _resolved_settings(settings)
     if role not in {"patient", "caregiver"}:
         raise VisitPrepValidation("confirmation is invalid")
     name = _text(first_name, maximum=120, message="confirmation is invalid")
     effective = _utc(now)
-    prep = _load_by_token(token, settings=settings)
+    prep = _bound(token, settings=settings)
     try:
         digest = pseudonymous_digest(name.casefold(), context=_CONFIRM_HMAC)
         recipient = json.loads(decrypt_value(prep.recipient_snapshot_ciphertext))
@@ -343,6 +350,7 @@ def confirm_interview(token: str, *, first_name: str, role: RecipientRole, setti
         raise VisitPrepValidation("confirmation is invalid")
     with get_session() as session:
         locked = cast(VisitPrep, _sx(session, select(VisitPrep).where(VisitPrep.id == prep.id).with_for_update()).one())
+        _require_same_credential(locked, prep)
         if locked.lifecycle_state == "invited":
             locked.lifecycle_state = "confirmed"
             locked.confirmed_at = effective
@@ -365,7 +373,7 @@ def _normalize_answer(value: object) -> str:
 def _response_hmac(prep_id: TypeIDType, question_key: str, response_kind: str, answer: str | None) -> str:
     return pseudonymous_digest(_json_compact({"answer": answer, "question_key": question_key, "response_kind": response_kind, "visit_prep_id": str(prep_id), "version": 1}), context=_RESPONSE_HMAC)
 def submit_response(
-    token: str,
+    token: str | VisitPrep,
     *,
     question_key: str,
     response_kind: ResponseKind,
@@ -377,7 +385,7 @@ def submit_response(
     settings = _resolved_settings(settings)
     effective = _utc(now)
     key = _uuid(idempotency_key)
-    prep = _load_by_token(token, settings=settings)
+    prep = _bound(token, settings=settings)
     if prep.lifecycle_state == "invited":
         raise VisitPrepConflict("confirmation required")
     if prep.lifecycle_state == "completed":
@@ -411,6 +419,7 @@ def submit_response(
         raise VisitPrepUnavailable("Visit Prep link is unavailable") from exc
     with get_session() as session:
         locked = cast(VisitPrep, _sx(session, select(VisitPrep).where(VisitPrep.id == prep.id).with_for_update()).one())
+        _require_same_credential(locked, prep)
         prior = cast(VisitPrepQuestionResponse | None, _sx(session, select(VisitPrepQuestionResponse).where(VisitPrepQuestionResponse.visit_prep_id == locked.id, VisitPrepQuestionResponse.idempotency_key == key)).one_or_none())
         if prior is not None:
             return _interview_state(locked)
@@ -424,10 +433,10 @@ def submit_response(
         session.commit()
         session.refresh(locked)
         return _interview_state(locked)
-def complete_interview(token: str, *, settings: VisitPrepSettings | None = None, now: datetime | None = None) -> InterviewState:
+def complete_interview(token: str | VisitPrep, *, settings: VisitPrepSettings | None = None, now: datetime | None = None) -> InterviewState:
     settings = _resolved_settings(settings)
     effective = _utc(now)
-    prep = _load_by_token(token, settings=settings)
+    prep = _bound(token, settings=settings)
     state = _interview_state(prep)
     if state.status == "completed":
         return state
@@ -435,6 +444,7 @@ def complete_interview(token: str, *, settings: VisitPrepSettings | None = None,
         raise VisitPrepConflict("interview is incomplete")
     with get_session() as session:
         locked = cast(VisitPrep, _sx(session, select(VisitPrep).where(VisitPrep.id == prep.id).with_for_update()).one())
+        _require_same_credential(locked, prep)
         locked.lifecycle_state = "completed"
         locked.completed_at = effective
         locked.credential_revoked_at = effective
