@@ -4,11 +4,9 @@ This is the first step in the visit upload process
 
 """
 
-import json
 import os
 import subprocess
 import uuid
-from textwrap import dedent
 from typing import Any, cast
 
 import assemblyai as assembly
@@ -25,7 +23,7 @@ from app.configuration.azure import (
     AZURE_UPLOADS_ACCOUNT_URL,
     AZURE_UPLOADS_CONTAINER_NAME,
 )
-from app.configuration.openai import DEFAULT_MULTI_MODAL_MODEL, openai
+from app.configuration.openai import openai as openai
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
 
@@ -245,11 +243,10 @@ def transcribe_audio(visit_audio_file: VisitAudioFile) -> TranscriptionResult:
             log.info("cleaning up audio file")
             os.remove(audio_file)
 
-    # AssemblyAI labels speakers "A"/"B"; map those onto Doctor/Patient. Shared
-    # with the Zoom/Recall path (recall_webhooks.py), which arrives with Zoom
-    # participant names instead — label_speakers normalizes both.
+    # AssemblyAI diarization carries no role evidence, so uploaded speakers stay
+    # unverified; see label_speakers.
     log.info("structuring transcript data")
-    structured_transcript = label_speakers(
+    structured_transcript = unverified_speakers(
         [
             TranscriptEntry(
                 speaker=utterance.speaker or "Unknown",
@@ -268,28 +265,41 @@ def transcribe_audio(visit_audio_file: VisitAudioFile) -> TranscriptionResult:
     )
 
 
-def label_speakers(entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
-    """Classify two source speakers; qualify other source labels as unverified.
+class SpeakerRolesUnbound(ValueError):
+    """Two source speakers, but no source metadata binds either to the clinician."""
+
+
+def unverified_speakers(entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
+    """Keep distinct source labels without claiming a clinical role."""
+    return [
+        entry.model_copy(update={"speaker": f"Unverified speaker ({entry.speaker})"})
+        for entry in entries
+    ]
+
+
+def label_speakers(
+    entries: list[TranscriptEntry], *, clinician_label: str | None = None
+) -> list[TranscriptEntry]:
+    """Assign Doctor/Patient only from source metadata, never from speech.
 
     The raw speaker labels differ by source: AssemblyAI (audio upload) uses
     ``"A"``/``"B"``, while Recall (Zoom bot) uses the participant display name.
     Downstream consumers -- note generation and, critically,
     ``reconstruct_patient_text`` for engagement scoring -- only recognize the
-    literal ``"Patient"`` label, so both paths must normalize here.
+    literal ``"Patient"``/``"Doctor"`` labels.
 
-    The doctor-identification prompt is hardcoded to two speakers ``A`` and
-    ``B``, so we map the distinct raw labels onto A/B for the LLM, then map its
-    answer back to the raw label. The round-trip is fully reversible, so the
-    final Doctor/Patient assignment is independent of the A/B mapping direction.
-    A participant label is not acoustic diarization: one participant can carry
-    several voices. The two-role classifier cannot resolve one or three-plus
-    source labels, so those recordings retain distinct unverified source labels.
-    Neither this classification nor a participant label verifies a clinical role.
+    The transcript is spoken by the people being labeled, so neither its text
+    nor a model reading it may decide a role. The only role evidence accepted
+    is ``clinician_label``: a source label the caller bound to the clinician
+    from provider metadata (the Zoom meeting host). A participant label is not
+    acoustic diarization, so one or three-plus source labels keep distinct
+    unverified labels. Two source labels without a bound clinician raise
+    ``SpeakerRolesUnbound``; callers then store ``unverified_speakers``.
+    ``openai`` is re-exported here only so tests can assert no model is called.
     """
     if not entries:
         return entries
 
-    # Distinct source labels do not establish clinical roles or acoustic voices.
     raw_labels: list[str] = []
     for entry in entries:
         if entry.speaker not in raw_labels:
@@ -297,101 +307,29 @@ def label_speakers(entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
 
     if len(raw_labels) != 2:
         log.info("speaker roles unresolved", speaker_count=len(raw_labels))
-        return [
-            entry.model_copy(
-                update={"speaker": f"Unverified speaker ({entry.speaker})"}
-            )
-            for entry in entries
-        ]
+        return unverified_speakers(entries)
 
-    synthetic_by_raw = {raw: chr(ord("A") + i) for i, raw in enumerate(raw_labels)}
-    raw_by_synthetic = {syn: raw for raw, syn in synthetic_by_raw.items()}
+    if clinician_label not in raw_labels:
+        log.info("speaker roles unbound", speaker_count=2)
+        raise SpeakerRolesUnbound("No source metadata binds a clinician speaker.")
 
-    log.info("identifying speakers", speaker_count=len(raw_labels))
-    sample = "\n".join(
-        f"{synthetic_by_raw[e.speaker]}: {e.content}" for e in entries[:10]
-    )
-    classification = identify_doctor_from_transcript(sample)
-    doctor_synthetic = extract_doctor_classification(classification)
-    if doctor_synthetic not in raw_by_synthetic:
-        log.error("speaker identification failed")
-        raise ValueError("Could not extract doctor classification from reasoning.")
-
-    doctor_raw = raw_by_synthetic.get(doctor_synthetic)
+    log.info("speaker roles bound from source metadata", speaker_count=2)
     return [
         entry.model_copy(
-            update={"speaker": "Doctor" if entry.speaker == doctor_raw else "Patient"}
+            update={
+                "speaker": "Doctor" if entry.speaker == clinician_label else "Patient"
+            }
         )
         for entry in entries
     ]
 
 
-def identify_doctor_from_transcript(transcript: str) -> str | None:
-    prompt = dedent(f"""
-        I'm going to give you a transcript from a clinical encounter between a
-        patient and a doctor. The transcript will have two speakers in it labeled A
-        and B. One is the doctor and one is the patient. I want you to tell me which
-        one you think the doctor is.
-
-        <transcript>
-        {transcript}
-        </transcript>
-
-        Take your time and think step by step. Which speaker label do you think
-        corresponds with the doctor? What evidence do you have to support this
-        theory? What are some quotes from the transcript that back up your decision?
-    """)
-
-    response = openai.chat.completions.create(
-        model=DEFAULT_MULTI_MODAL_MODEL,
-        messages=[
-            {"role": "system", "content": "You are an assistant."},
-            {"role": "user", "content": prompt},
-        ],
-    )
-
-    reasoning = response.choices[0].message.content
-    return reasoning if reasoning is not None else None
-
-
 def extract_doctor_classification(reasoning: str | None) -> str | None:
-    if reasoning is None:
-        log.error("no reasoning provided for doctor classification")
-        return None
+    """Free-text reasoning over a transcript never selects a clinical speaker.
 
-    # TODO Use structured outputs instead of json mode. This allows for definition of
-    # response schema with pydantic and better refusal handling.
-    # https://platform.openai.com/docs/guides/structured-outputs
-    prompt = dedent(f"""
-        I'm going to give you the output of another LLM. The LLM was given a
-        transcript of a clinical encounter between a patient and a doctor with
-        the speakers labeled as A and B. The LLM was asked to identify
-        which speaker (A or B) was the doctor. Here is its reasoning:
-
-        <reasoning>
-        {reasoning}
-        </reasoning>
-
-        Your job is to extract the LLM's classification from the reasoning above.
-        Respond only in JSON format with the following schema:
-
-        {{
-          doctor: "A" | "B"
-        }}
-    """)
-
-    response = openai.chat.completions.create(
-        model=DEFAULT_MULTI_MODAL_MODEL,
-        messages=[
-            {"role": "system", "content": "You are an assistant."},
-            {"role": "user", "content": prompt},
-        ],
-        response_format={"type": "json_object"},
-    )
-    # Parse and return the value of "doctor"
-    response_content = response.choices[0].message.content
-    if response_content is None:
-        log.error("no response content from OpenAI")
-        return None
-
-    return json.loads(response_content)["doctor"]
+    Such reasoning quotes what participants said, so a participant can dictate
+    its conclusion. Roles come only from ``label_speakers(clinician_label=...)``.
+    """
+    if reasoning is not None:
+        log.warning("free-text speaker classification refused")
+    return None

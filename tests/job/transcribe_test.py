@@ -39,6 +39,13 @@ def count_transcripts_for_audio_file(audio_file: VisitAudioFile) -> int:
     ).count()
 
 
+def assert_unverified_speakers(transcript) -> None:
+    # Uploaded audio carries no role evidence; diarized speakers stay unverified.
+    speakers = {te.speaker for te in transcript}
+    assert len(speakers) >= 2
+    assert all(speaker.startswith("Unverified speaker (") for speaker in speakers)
+
+
 def test_perform_idempotency():
     # Created in test seeds.
     audio_file = VisitAudioFile.get(
@@ -79,12 +86,7 @@ def test_wav_transcription():
     result = transcribe_audio(audio_file)
 
     assert result.duration <= 305  # SHORT versions were trimmed to 5 min exactly.
-    doctor_entries = list(filter(lambda te: te.speaker == "Doctor", result.transcript))
-    assert len(doctor_entries) >= 5
-    patient_entries = list(
-        filter(lambda te: te.speaker == "Patient", result.transcript)
-    )
-    assert len(patient_entries) >= 6
+    assert_unverified_speakers(result.transcript)
 
 
 def test_m4a_transcription():
@@ -97,12 +99,7 @@ def test_m4a_transcription():
     result = transcribe_audio(audio_file)
 
     assert result.duration <= 305  # SHORT versions were trimmed to 5 min exactly.
-    doctor_entries = list(filter(lambda te: te.speaker == "Doctor", result.transcript))
-    assert len(doctor_entries) >= 5
-    patient_entries = list(
-        filter(lambda te: te.speaker == "Patient", result.transcript)
-    )
-    assert len(patient_entries) >= 6
+    assert_unverified_speakers(result.transcript)
 
 
 def test_mp4_transcription():
@@ -115,12 +112,7 @@ def test_mp4_transcription():
     result = transcribe_audio(audio_file)
 
     assert result.duration <= 305  # SHORT versions were trimmed to 5 min exactly.
-    doctor_entries = list(filter(lambda te: te.speaker == "Doctor", result.transcript))
-    assert len(doctor_entries) >= 5
-    patient_entries = list(
-        filter(lambda te: te.speaker == "Patient", result.transcript)
-    )
-    assert len(patient_entries) >= 6
+    assert_unverified_speakers(result.transcript)
 
 
 def test_avi_transcription():
@@ -133,12 +125,7 @@ def test_avi_transcription():
     result = transcribe_audio(audio_file)
 
     assert result.duration <= 305  # SHORT versions were trimmed to 5 min exactly.
-    doctor_entries = list(filter(lambda te: te.speaker == "Doctor", result.transcript))
-    assert len(doctor_entries) >= 5
-    patient_entries = list(
-        filter(lambda te: te.speaker == "Patient", result.transcript)
-    )
-    assert len(patient_entries) >= 6
+    assert_unverified_speakers(result.transcript)
 
 
 def test_mov_transcription():
@@ -151,9 +138,4 @@ def test_mov_transcription():
     result = transcribe_audio(audio_file)
 
     assert result.duration <= 305  # SHORT versions were trimmed to 5 min exactly.
-    doctor_entries = list(filter(lambda te: te.speaker == "Doctor", result.transcript))
-    assert len(doctor_entries) >= 5
-    patient_entries = list(
-        filter(lambda te: te.speaker == "Patient", result.transcript)
-    )
-    assert len(patient_entries) >= 6
+    assert_unverified_speakers(result.transcript)

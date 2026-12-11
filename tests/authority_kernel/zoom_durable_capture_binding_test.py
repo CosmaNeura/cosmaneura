@@ -166,7 +166,9 @@ def test_normal_transcript_done_persists_same_visit_without_redis(capture, monke
         ],
     )
     monkeypatch.setattr(
-        recall_webhooks.transcribe_job, "label_speakers", lambda entries: entries
+        recall_webhooks.transcribe_job,
+        "label_speakers",
+        lambda entries, **_kwargs: entries,
     )
     dispatched = []
     monkeypatch.setattr(
