@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { getDeploymentEnvironment } from "./deployment-environment"
+import {
+  getDeploymentEnvironment,
+  getSentryEnvironment,
+} from "./deployment-environment"
 
 afterEach(() => vi.unstubAllEnvs())
 
@@ -21,6 +24,16 @@ describe("deployment environment", () => {
   ])("classifies the actual deployed origin: %s", (url, expected) => {
     vi.stubEnv("VITE_PYTHON_URL", url)
     expect(getDeploymentEnvironment()).toBe(expected)
+  })
+
+  it("tags Sentry environment staging for a staging host", () => {
+    vi.stubEnv("VITE_PYTHON_URL", "https://staging-app.cosmaneura.com/")
+    expect(getSentryEnvironment()).toBe("staging")
+  })
+
+  it("tags Sentry environment production for a production host", () => {
+    vi.stubEnv("VITE_PYTHON_URL", "https://app.cosmaneura.com/")
+    expect(getSentryEnvironment()).toBe("production")
   })
 
   it.each([
