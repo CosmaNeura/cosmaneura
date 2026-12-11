@@ -5,7 +5,7 @@ Create a new intake form
 from datetime import date, datetime, timezone
 from typing import cast
 
-from pydantic import BaseModel, EmailStr, HttpUrl, model_validator
+from pydantic import BaseModel, EmailStr, Field, HttpUrl, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app import log
@@ -16,6 +16,8 @@ from app.models.appointment import Appointment
 from app.models.doctor import Doctor
 from app.models.intake.intake import Intake
 from app.models.patient import Patient
+
+MAX_EXTERNAL_APPOINTMENT_ID_LENGTH = 128
 
 
 class PatientRequest(BaseModel):
@@ -31,7 +33,7 @@ class AppointmentRequest(BaseModel):
     A valid doctor association must be provided or the API will return an error.
     """
 
-    id: str
+    id: str = Field(max_length=MAX_EXTERNAL_APPOINTMENT_ID_LENGTH)
     "ID of the appointment in the external system"
 
     date: datetime
