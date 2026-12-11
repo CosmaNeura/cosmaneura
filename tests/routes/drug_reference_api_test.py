@@ -113,3 +113,69 @@ def test_other_doctors_patient_is_404(authenticated_client: TestClient):
         )
     )
     assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+
+def test_unshareable_confirmed_name_is_none_without_queue(
+    authenticated_client: TestClient, monkeypatch
+):
+    import app.jobs.fetch_drug_reference as fetch_job
+
+    queued = []
+    monkeypatch.setattr(fetch_job, "queue", lambda *a, **k: queued.append((a, k)))
+
+    doctor = _authed_doctor()
+    patient = PatientFactory.build(doctor_id=doctor.id).save()
+    spoken = "Synthetic Person born 1900-01-01"
+    _confirmed_med(doctor, patient, spoken, MedicationKind.prescription)
+
+    resp = authenticated_client.get(
+        api_app.url_path_for("medication_drug_reference", patient_id=str(patient.id))
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    body = resp.json()
+    assert len(body["medications"]) == 1
+    assert body["medications"][0]["status"] == "none"
+    assert body["medications"][0]["sections"] == []
+    assert queued == []
+
+
+def test_whitespace_collapsed_key_matches_cache_and_queue_arg(
+    authenticated_client: TestClient, monkeypatch
+):
+    import app.jobs.fetch_drug_reference as fetch_job
+
+    queued = []
+    monkeypatch.setattr(fetch_job, "queue", lambda *a, **k: queued.append(a[0]))
+
+    doctor = _authed_doctor()
+    patient = PatientFactory.build(doctor_id=doctor.id).save()
+    # stored with doubled spaces; gate collapses before cache/queue
+    PatientMedication(
+        doctor_id=doctor.id,
+        patient_id=patient.id,
+        name="Metformin",
+        normalized_name="metformin  tartrate",
+        kind=MedicationKind.prescription,
+        source=MedicationSource.transcript,
+        confirmed=True,
+    ).save()
+    DrugReference(
+        normalized_name="metformin tartrate",
+        sections=[
+            {
+                "key": "warnings",
+                "label": "Warnings",
+                "text": "Synthetic label text.",
+            }
+        ],
+        found=True,
+    ).save()
+
+    resp = authenticated_client.get(
+        api_app.url_path_for("medication_drug_reference", patient_id=str(patient.id))
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    med = resp.json()["medications"][0]
+    assert med["status"] == "ready"
+    assert med["sections"][0]["text"] == "Synthetic label text."
+    assert queued == []

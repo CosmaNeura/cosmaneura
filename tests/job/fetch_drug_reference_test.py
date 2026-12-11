@@ -87,3 +87,30 @@ def test_empty_name_is_noop():
     perform("")
     # nothing created
     assert DrugReference.count() == 0
+
+
+def test_unshareable_name_makes_no_lookup(monkeypatch):
+    def boom(_name):
+        raise AssertionError("openFDA must not be called for unshareable names")
+
+    monkeypatch.setattr(job, "fetch_label_sections", boom)
+    perform("Synthetic Person born 1900-01-01")
+    assert DrugReference.count() == 0
+
+
+def test_collapses_whitespace_to_match_cache_key(monkeypatch):
+    monkeypatch.setattr(
+        job,
+        "fetch_label_sections",
+        lambda name: [
+            {
+                "key": "adverse_reactions",
+                "label": "Adverse reactions",
+                "text": "Nausea.",
+            }
+        ],
+    )
+    perform("  Metformin  ")
+    row = DrugReference.get(normalized_name="metformin")
+    assert row is not None
+    assert row.found is True

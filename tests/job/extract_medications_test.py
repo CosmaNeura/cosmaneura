@@ -41,7 +41,14 @@ def _transcript(doctor, patient, lines: list[tuple[str, str]]) -> AIVisitTranscr
     ).save()
 
 
-def test_extracts_unconfirmed_rows_from_transcript():
+def test_extracts_unconfirmed_rows_from_transcript(monkeypatch):
+    import httpx
+
+    def boom(*_a, **_k):
+        raise AssertionError("extraction must not call RxNav or openFDA")
+
+    monkeypatch.setattr(httpx, "get", boom)
+
     doctor = DoctorFactory.build().save()
     patient = PatientFactory.build(doctor_id=doctor.id).save()
     transcript = _transcript(
@@ -65,6 +72,7 @@ def test_extracts_unconfirmed_rows_from_transcript():
     assert "vitamin d" in names
     assert all(r.source == MedicationSource.transcript for r in rows)
     assert all(r.confirmed is False for r in rows)
+    assert all(r.rxnorm_cui is None for r in rows)
 
     metformin = next(r for r in rows if r.normalized_name == "metformin")
     assert metformin.kind == MedicationKind.prescription

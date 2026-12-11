@@ -46,3 +46,15 @@ def test_name_is_url_encoded():
 def test_directory_is_non_empty_and_links_out():
     assert PROVIDER_RESOURCE_DIRECTORY
     assert all(link.url.startswith("https://") for link in PROVIDER_RESOURCE_DIRECTORY)
+
+
+def test_unshareable_link_set_carries_no_name():
+    spoken = "Synthetic Person born 1900-01-01"
+    links = resource_links_for(
+        spoken, MedicationKind.prescription, has_natmed_subscription=True
+    )
+    assert links  # subscription still surfaces the bare interaction checker
+    assert all(spoken not in link.url for link in links)
+    assert all("Synthetic" not in link.url for link in links)
+    assert all("1900" not in link.url for link in links)
+    assert all(spoken not in link.label for link in links)
