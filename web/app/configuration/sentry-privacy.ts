@@ -1,6 +1,7 @@
 export const REDACTED_AZURE_SAS_URL = "[Filtered Azure Blob SAS URL]"
 export const REDACTED_INTAKE_CREDENTIAL = "[Filtered-intake-credential]"
 export const REDACTED_INVITATION_FRAGMENT = "[Filtered-invitation-fragment]"
+export const REDACTED_VISIT_PREP_CREDENTIAL = "[Filtered-visit-prep-credential]"
 export const REDACTED_LEGACY_EXAMPLE_NOTE_URL =
   "[Filtered legacy example-note request]"
 export const REDACTED_ZOOM_JOIN_URL = "[Filtered Zoom join URL]"
@@ -24,11 +25,21 @@ const INVITATION_FRAGMENT_TOKEN_PATTERN =
   /(#(?:[^#\s"'<>]*?&)?t=)[^&#\s"'<>]*/giu
 const INVITE_PATH_FRAGMENT_PATTERN =
   /(\/invite\/?(?:\?[^#\s"'<>]*)?)#[^\s"'<>]*/giu
+// A visit-prep patient link carries its bearer in an `access_token` fragment
+// that the patient page strips the same way. The token itself is redacted
+// wherever it appears (including truncated or percent-encoded copies) before
+// the parameter and path passes, so no part of it survives either pass.
+const VISIT_PREP_TOKEN_PATTERN = /vp1(?:_|%5f)[a-z0-9_-]*/giu
+const ACCESS_TOKEN_PARAMETER_PATTERN =
+  /((?:^|[#?&;]|%23|%26|%3f)access(?:_|%5f)token(?:=|%3d))[^&#\s"'<>]*/giu
+const VISIT_PREP_PATH_FRAGMENT_PATTERN =
+  /(\/visit-prep(?:\/[^?#\s"'<>]*)?(?:\?[^#\s"'<>]*)?)#[^\s"'<>]*/giu
 const BEARER_CREDENTIAL_PATTERN = /\bbearer\s+[a-z0-9._~+/=-]+/giu
 const MOUNT_CONTEXT_TOKEN_PATTERN = /\bmctx_[a-z0-9._~-]+\b/giu
 const SENSITIVE_NORMALIZED_KEYS = new Set([
   "accesstoken",
   "accesscode",
+  "accessurl",
   "authorization",
   "contexttoken",
   "intakeid",
@@ -171,11 +182,43 @@ function redactInvitationFragments(value: string): string {
   )
 }
 
+/** True when a string contains a visit-prep bearer or its link fragment. */
+export function containsVisitPrepCredential(value: string): boolean {
+  VISIT_PREP_TOKEN_PATTERN.lastIndex = 0
+  if (VISIT_PREP_TOKEN_PATTERN.test(value)) return true
+  ACCESS_TOKEN_PARAMETER_PATTERN.lastIndex = 0
+  if (ACCESS_TOKEN_PARAMETER_PATTERN.test(value)) return true
+  VISIT_PREP_PATH_FRAGMENT_PATTERN.lastIndex = 0
+  return VISIT_PREP_PATH_FRAGMENT_PATTERN.test(value)
+}
+
+function redactVisitPrepCredentials(value: string): string {
+  VISIT_PREP_TOKEN_PATTERN.lastIndex = 0
+  const tokenRedacted = value.replace(
+    VISIT_PREP_TOKEN_PATTERN,
+    REDACTED_VISIT_PREP_CREDENTIAL,
+  )
+  ACCESS_TOKEN_PARAMETER_PATTERN.lastIndex = 0
+  const parameterRedacted = tokenRedacted.replace(
+    ACCESS_TOKEN_PARAMETER_PATTERN,
+    (_candidate, prefix: string) =>
+      `${prefix}${REDACTED_VISIT_PREP_CREDENTIAL}`,
+  )
+  VISIT_PREP_PATH_FRAGMENT_PATTERN.lastIndex = 0
+  return parameterRedacted.replace(
+    VISIT_PREP_PATH_FRAGMENT_PATTERN,
+    (_candidate, prefix: string) =>
+      `${prefix}#${REDACTED_VISIT_PREP_CREDENTIAL}`,
+  )
+}
+
 function redactSensitiveTelemetryString(value: string): string {
   const urlRedacted = redactInvitationFragments(
-    redactLegacyExampleNoteQuery(
-      redactZoomJoinUrls(
-        redactIntakeBearerCredentials(redactAzureBlobSasUrls(value)),
+    redactVisitPrepCredentials(
+      redactLegacyExampleNoteQuery(
+        redactZoomJoinUrls(
+          redactIntakeBearerCredentials(redactAzureBlobSasUrls(value)),
+        ),
       ),
     ),
   )
@@ -243,7 +286,8 @@ export function shouldCreateSentryRequestSpan(url: string): boolean {
     !containsAzureBlobSasUrl(url) &&
     !containsIntakeBearerCredential(url) &&
     !containsZoomJoinUrl(url) &&
-    !containsLegacyExampleNoteQuery(url)
+    !containsLegacyExampleNoteQuery(url) &&
+    !containsVisitPrepCredential(url)
   )
 }
 
