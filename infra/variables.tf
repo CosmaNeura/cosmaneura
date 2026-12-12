@@ -129,7 +129,7 @@ variable "python_billing_public_vars" {
   description = "Non-secret Stripe configuration exposed only to API and worker"
   type        = set(string)
   default = [
-    "STRIPE_INTEGRATION_ENABLED", "STRIPE_BILLING_ENABLED", "STRIPE_ACCOUNT_ID",
+    "STRIPE_INTEGRATION_ENABLED", "STRIPE_BILLING_ENABLED", "PUBLIC_ONBOARDING_ENABLED", "STRIPE_ACCOUNT_ID",
     "STRIPE_PRICE_ID", "STRIPE_MCD_PRICE_ID", "STRIPE_LEGACY_PRICE_IDS", "STRIPE_API_VERSION", "STRIPE_LIVE_MODE",
     "STRIPE_PORTAL_CONFIGURATION_ID",
   ]

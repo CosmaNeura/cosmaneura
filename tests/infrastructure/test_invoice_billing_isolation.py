@@ -22,8 +22,7 @@ def test_access_modules_do_not_reference_invoice_billing_model():
 def test_env_files_flag_values_unchanged():
     # Golden hashes of flag declarations on F1's master base. This test does
     # not depend on remote refs being present in a shallow CI checkout.
-    # CBL-132 Stage A: STRIPE_INTEGRATION_ENABLED false -> true in
-    # .env.production.backend; re-pin expected only for that flip.
+    # Stage A on + Stage B: billing and public onboarding true in production only.
     names = ".env .env.dev .env.dev.local-example .env.local-example .env.production.backend .env.production.frontend .env.shared .env.staging.backend .env.staging.frontend .env.test .envrc".split()
     evidence = "\n".join(
         f"{name}:"
@@ -34,12 +33,15 @@ def test_env_files_flag_values_unchanged():
         )
         for name in names
     )
-    expected = "6f9dd377f9c75295bcc63d2a36c0a79730e46189e7814c8b07ad29a5e3384cbe"
+    expected = "e301050a13d3408a3da6db8a4a3cced6aa3d6b121ba74d5d3f345ce26a3c4079"
     assert hashlib.sha256(evidence.encode()).hexdigest() == expected
-    assert (
-        "export STRIPE_BILLING_ENABLED=false"
-        in (ROOT / ".env.production.backend").read_text()
-    )
+    production = (ROOT / ".env.production.backend").read_text()
+    assert "export STRIPE_INTEGRATION_ENABLED=true" in production
+    assert "export STRIPE_BILLING_ENABLED=true" in production
+    assert "export PUBLIC_ONBOARDING_ENABLED=true" in production
+    staging = (ROOT / ".env.staging.backend").read_text()
+    assert "export STRIPE_BILLING_ENABLED=false" in staging
+    assert "PUBLIC_ONBOARDING_ENABLED" not in staging
 
 
 def test_invoice_table_migration_is_add_only_without_backfill():
