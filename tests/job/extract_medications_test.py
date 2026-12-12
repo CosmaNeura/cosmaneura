@@ -41,7 +41,14 @@ def _transcript(doctor, patient, lines: list[tuple[str, str]]) -> AIVisitTranscr
     ).save()
 
 
-def test_extracts_unconfirmed_rows_from_transcript():
+def test_extracts_unconfirmed_rows_from_transcript(monkeypatch):
+    import httpx
+
+    def boom(*_a, **_k):
+        raise AssertionError("extraction must not call RxNav or openFDA")
+
+    monkeypatch.setattr(httpx, "get", boom)
+
     doctor = DoctorFactory.build().save()
     patient = PatientFactory.build(doctor_id=doctor.id).save()
     transcript = _transcript(
@@ -65,6 +72,7 @@ def test_extracts_unconfirmed_rows_from_transcript():
     assert "vitamin d" in names
     assert all(r.source == MedicationSource.transcript for r in rows)
     assert all(r.confirmed is False for r in rows)
+    assert all(r.rxnorm_cui is None for r in rows)
 
     metformin = next(r for r in rows if r.normalized_name == "metformin")
     assert metformin.kind == MedicationKind.prescription
@@ -101,7 +109,6 @@ def test_disabled_holds_are_omitted_before_lookup_without_relabeling_old_values(
         doctor, patient, [("Patient", "Synthetic medication statuses.")]
     )
     extraction_calls = []
-    lookup_names = []
 
     def extract(_text):
         extraction_calls.append(_text)
@@ -109,12 +116,7 @@ def test_disabled_holds_are_omitted_before_lookup_without_relabeling_old_values(
             {"name": value, "status": value} for value in ("held", "active", "stopped")
         ]
 
-    def lookup(name):
-        lookup_names.append(name)
-        return None, None
-
     monkeypatch.setattr(job, "extract_from_text", extract)
-    monkeypatch.setattr(job, "normalize_drug_name", lookup)
     perform(transcript.id)
     rows = cast(
         list[PatientMedication],
@@ -124,13 +126,12 @@ def test_disabled_holds_are_omitted_before_lookup_without_relabeling_old_values(
         ("active", "active"),
         ("stopped", "stopped"),
     }
-    assert lookup_names == ["active", "stopped"]
     assert all(
         row.appointment_id == transcript.appointment_id and not row.confirmed
         for row in rows
     )
     perform(transcript.id)
-    assert len(extraction_calls) == 1 and lookup_names == ["active", "stopped"]
+    assert len(extraction_calls) == 1
 
 
 def test_literal_held_sdk_result_persists_source_and_repeat_does_not_overwrite(
@@ -168,7 +169,6 @@ def test_literal_held_sdk_result_persists_source_and_repeat_does_not_overwrite(
 
     monkeypatch.setattr(job, "should_use_test_openai_fallback", lambda: False)
     monkeypatch.setattr(job.openai.chat.completions, "create", complete)
-    monkeypatch.setattr(job, "normalize_drug_name", lambda _name: (None, None))
     perform(transcript.id)
     row = PatientMedication.one(patient_id=patient.id)
     assert row.status.value == "held" and not row.confirmed
@@ -203,7 +203,6 @@ def test_existing_explicit_extraction_statuses_are_preserved(monkeypatch, status
         "extract_from_text",
         lambda _text: [{"name": "metformin", "status": status_value}],
     )
-    monkeypatch.setattr(job, "normalize_drug_name", lambda _name: (None, None))
     perform(transcript.id)
     assert PatientMedication.one(patient_id=patient.id).status.value == status_value
 
@@ -226,11 +225,6 @@ def test_missing_or_unknown_status_does_not_invent_active(monkeypatch, item):
         doctor, patient, [("Patient", "Metformin mentioned without current status.")]
     )
     monkeypatch.setattr(job, "extract_from_text", lambda _text: [item])
-
-    def no_lookup(_name):
-        raise AssertionError("unsupported status must not trigger drug lookup")
-
-    monkeypatch.setattr(job, "normalize_drug_name", no_lookup)
     perform(transcript.id)
     assert (
         PatientMedication.where(PatientMedication.patient_id == patient.id).count() == 0

@@ -235,6 +235,52 @@ def test_confirming_sets_confirmed_flag(authenticated_client: TestClient):
     row = PatientMedication.one(id=row.id)
     assert row.confirmed is True
     assert row.confirmed_at is not None
+    # extraction leaves RxNorm to the confirmation step
+    assert row.rxnorm_cui == "6809"
+
+
+def test_confirming_unshareable_name_skips_rxnorm(
+    authenticated_client: TestClient, monkeypatch
+):
+    # Without the gate this would call RxNav under a forced live path; with the
+    # gate, httpx.get must never run.
+    import httpx
+
+    import app.services.rxnorm as rxnorm
+
+    http_calls = []
+
+    def boom(*args, **kwargs):
+        http_calls.append((args, kwargs))
+        raise AssertionError("RxNav must not be called for unshareable names")
+
+    monkeypatch.setattr(rxnorm, "should_use_test_fallback", lambda: False)
+    monkeypatch.setattr(httpx, "get", boom)
+
+    doctor = _authed_doctor()
+    patient = _patient_for(doctor)
+    spoken = "Synthetic Person born 1900-01-01"
+    row = PatientMedication(
+        doctor_id=doctor.id,
+        patient_id=patient.id,
+        name=spoken,
+        display_name=spoken,
+        normalized_name=spoken.lower(),
+        source=MedicationSource.transcript,
+        confirmed=False,
+    ).save()
+
+    resp = authenticated_client.patch(
+        api_app.url_path_for("medication_update", medication_id=str(row.id)),
+        json={"confirmed": True},
+    )
+    assert resp.status_code == status.HTTP_200_OK
+
+    row = PatientMedication.one(id=row.id)
+    assert row.confirmed is True
+    assert row.rxnorm_cui is None
+    assert row.display_name == spoken
+    assert http_calls == []
 
 
 def test_other_doctors_patient_is_404(authenticated_client: TestClient):

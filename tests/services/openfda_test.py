@@ -119,3 +119,42 @@ def test_network_error_degrades_to_none(monkeypatch):
 
 def test_empty_name_returns_none():
     assert fetch_label_sections("  ") is None
+
+
+def test_unshareable_name_makes_no_http_call(monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("openFDA must not be called for unshareable names")
+
+    monkeypatch.setattr(httpx, "get", boom)
+    assert fetch_label_sections("Synthetic Person born 1900-01-01") is None
+
+
+def test_dailymed_unshareable_url_carries_no_name():
+    from app.services.openfda import dailymed_search_url
+
+    spoken = "Synthetic Person born 1900-01-01"
+    url = dailymed_search_url(spoken)
+    assert spoken not in url
+    assert "Synthetic" not in url
+    assert "1900" not in url
+    assert url.endswith("labeltype=all")
+
+
+def test_lookup_failure_log_has_no_error_text(monkeypatch):
+    from structlog.testing import capture_logs
+
+    def boom(*_a, **_k):
+        raise httpx.ConnectError("https://api.fda.gov/drug/label.json?search=secret")
+
+    monkeypatch.setattr(httpx, "get", boom)
+    with capture_logs() as logs:
+        assert fetch_label_sections("metformin") is None
+
+    failures = [
+        entry for entry in logs if entry.get("event") == "openfda lookup failed"
+    ]
+    assert failures
+    for entry in failures:
+        assert entry.get("error_type") == "ConnectError"
+        assert "error" not in entry
+        assert "secret" not in str(entry)

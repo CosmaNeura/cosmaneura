@@ -74,6 +74,7 @@ from app.services.doctor_access import (
     practice_members_access_in_force,
     resolve_doctor_access,
 )
+from app.services.drug_name import shareable_drug_name
 from app.services.managed_organization_access import (
     ManagedOrganizationAccessState,
     resolve_managed_organization_access,
@@ -128,6 +129,7 @@ from app.services.reference_links import (
     resource_links_for,
 )
 from app.services.reference_toolkit_gate import reference_toolkit_enabled_for
+from app.services.rxnorm import normalize_drug_name_for_confirm
 from app.services.scribe_activation_events import activate_scribe_after_commit
 from app.services.scribe_cancellation_access import doctor_cancellation_denial
 from app.services.sovereign_record_grant import (
@@ -3800,6 +3802,22 @@ def medication_update(
     if data.confirmed is not None and data.confirmed and not row.confirmed:
         row.confirmed = True
         row.confirmed_at = datetime.now(timezone.utc)
+        if (
+            row.source == MedicationSource.transcript
+            and data.name is None
+            and row.rxnorm_cui is None
+        ):
+            # Extraction defers RxNorm to this point: only a provider-confirmed
+            # name may go to RxNav, which is not BAA-covered. Cap the wait so a
+            # slow public endpoint cannot stall the confirm click.
+            rxnorm_cui, canonical = normalize_drug_name_for_confirm(row.name)
+            if rxnorm_cui is not None:
+                row.rxnorm_cui = rxnorm_cui
+                # match on a key derived from the shown name so 'vitamin D'
+                # and 'vitamin d' never split a patient's list
+                display = canonical or row.display_name or row.name
+                row.display_name = display
+                row.normalized_name = display.strip().lower()
     elif data.confirmed is not None and not data.confirmed:
         row.confirmed = False
         row.confirmed_at = None
@@ -3956,7 +3974,21 @@ def medication_drug_reference(
     _require_medication_reader(request, (row.status for row in confirmed_drugs))
     entries: list[MedicationDrugReference] = []
     for med in confirmed_drugs:
-        key = (med.normalized_name or med.name).strip().lower()
+        # Gate before any cache miss queues work: unshareable names must never
+        # ride the broker, and whitespace-collapsed keys must match the job.
+        gated = shareable_drug_name(med.normalized_name or med.name)
+        if gated is None:
+            entries.append(
+                MedicationDrugReference(
+                    medication_id=str(med.id),
+                    name=med.name,
+                    status="none",
+                    sections=[],
+                )
+            )
+            continue
+
+        key = gated.lower()
         cached = DrugReference.get(normalized_name=key)
 
         if cached is None:

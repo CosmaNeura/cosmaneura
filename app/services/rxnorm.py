@@ -14,9 +14,13 @@ import os
 import httpx
 
 from app import log
+from app.services.drug_name import shareable_drug_name
 
 RXNAV_BASE = "https://rxnav.nlm.nih.gov/REST"
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+# Confirm runs inside the request; keep this short so a slow RxNav cannot
+# stall the provider click for the full background-job budget.
+_CONFIRM_TIMEOUT = httpx.Timeout(3.0, connect=2.0)
 
 # Deterministic stand-ins for the tests, mirroring the offline fallback pattern
 # in app/jobs/extract_medications.py. Without this the suite calls RxNav for
@@ -33,15 +37,17 @@ def should_use_test_fallback() -> bool:
     return os.environ.get("PYTHON_ENV") == "test"
 
 
-def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
+def normalize_drug_name(
+    name: str, *, timeout: httpx.Timeout | None = None
+) -> tuple[str | None, str | None]:
     """Best-effort (rxnorm_cui, canonical_name) for a drug name.
 
     Returns (None, None) when RxNav has no match or is unreachable — this is an
     enrichment, never a hard dependency, so callers proceed without it.
     """
 
-    query = name.strip()
-    if not query:
+    query = shareable_drug_name(name)
+    if query is None:
         return None, None
 
     if should_use_test_fallback():
@@ -50,11 +56,13 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
         # nutrition-led practice takes most often.
         return _TEST_CANONICALS.get(query.lower(), (None, None))
 
+    request_timeout = timeout if timeout is not None else _TIMEOUT
+
     try:
         response = httpx.get(
             f"{RXNAV_BASE}/rxcui.json",
             params={"name": query, "search": "2"},  # 2 = normalized/approximate
-            timeout=_TIMEOUT,
+            timeout=request_timeout,
         )
         response.raise_for_status()
         cuis = (response.json().get("idGroup") or {}).get("rxnormId") or []
@@ -62,8 +70,8 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
             return None, None
         cui = cuis[0]
     except Exception as e:
-        # name-only query, so no PHI in the error; log the type, not patient data
-        log.warning("rxnorm lookup failed", error=str(e))
+        # httpx error text embeds the request URL, query included
+        log.warning("rxnorm lookup failed", error_type=type(e).__name__)
         return None, None
 
     canonical = None
@@ -71,7 +79,7 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
         name_response = httpx.get(
             f"{RXNAV_BASE}/rxcui/{cui}/property.json",
             params={"propName": "RxNorm Name"},
-            timeout=_TIMEOUT,
+            timeout=request_timeout,
         )
         name_response.raise_for_status()
         props = (name_response.json().get("propConceptGroup") or {}).get(
@@ -80,6 +88,11 @@ def normalize_drug_name(name: str) -> tuple[str | None, str | None]:
         if props:
             canonical = props[0].get("propValue")
     except Exception as e:
-        log.warning("rxnorm name lookup failed", error=str(e))
+        log.warning("rxnorm name lookup failed", error_type=type(e).__name__)
 
     return cui, canonical
+
+
+def normalize_drug_name_for_confirm(name: str) -> tuple[str | None, str | None]:
+    "same enrichment as normalize_drug_name, capped for the confirm request path"
+    return normalize_drug_name(name, timeout=_CONFIRM_TIMEOUT)

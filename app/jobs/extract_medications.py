@@ -22,7 +22,6 @@ from app.configuration.openai import DEFAULT_MULTI_MODAL_MODEL, openai
 from app.environments import should_use_test_openai_fallback
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
-from app.services.rxnorm import normalize_drug_name
 
 from activemodel.types import TypeIDType
 from app.models.ai_visit_transcript import AIVisitTranscript
@@ -161,32 +160,23 @@ def perform(transcript_id: str | TypeID | TypeIDType):
 
         if status_value == "held" and not held_medication_writes_enabled():
             # Preserve the literal source status: never turn a dormant hold
-            # into active/stopped, or perform a lookup for an omitted row.
+            # into active/stopped.
             continue
 
         kind = item.get("kind")
         if kind not in _VALID_KINDS:
             kind = MedicationKind.unknown.value
 
-        rxnorm_cui, canonical = normalize_drug_name(name)
-
-        # RxNorm is a *drug* vocabulary: it recognizes prescriptions well and
-        # supplements poorly, so for a nutrition-led practice the no-match path
-        # is the common one. Display the best name we have, but always match on
-        # a lowercased key derived from it — otherwise the same substance keys
-        # as 'vitamin D' or 'vitamin d' depending on whether RxNav answered,
-        # which silently splits a patient's list and misses downstream lookups.
-        display_name = canonical or name
-        normalized_name = display_name.strip().lower()
-
+        # The name is model output over patient speech and may carry anything
+        # the patient said, so RxNorm normalization waits for the provider to
+        # confirm the row (see medication_update) rather than running here.
         PatientMedication(
             doctor_id=transcript.doctor_id,
             patient_id=transcript.patient_id,
             appointment_id=transcript.appointment_id,
             name=name,
-            display_name=display_name,
-            normalized_name=normalized_name,
-            rxnorm_cui=rxnorm_cui,
+            display_name=name,
+            normalized_name=name.lower(),
             kind=MedicationKind(kind),
             status=MedicationStatus(status_value),
             source=MedicationSource.transcript,

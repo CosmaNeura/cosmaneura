@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from app import log
 from app.celery import celery_app
+from app.services.drug_name import shareable_drug_name
 from app.services.openfda import fetch_label_sections
 
 from app.models.drug_reference import DrugReference
@@ -26,8 +27,9 @@ def _is_fresh(row: DrugReference) -> bool:
 
 
 def perform(normalized_name: str):
-    name = (normalized_name or "").strip().lower()
+    name = (shareable_drug_name(normalized_name) or "").lower()
     if not name:
+        log.info("drug reference skipped: not a plain drug name")
         return
 
     row = DrugReference.get(normalized_name=name)

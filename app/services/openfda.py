@@ -18,6 +18,7 @@ from urllib.parse import quote
 import httpx
 
 from app import log
+from app.services.drug_name import shareable_drug_name
 
 OPENFDA_LABEL_URL = "https://api.fda.gov/drug/label.json"
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
@@ -49,10 +50,11 @@ def dailymed_search_url(name: str) -> str:
     openFDA is an API with no provider-facing page, so a truncated section
     needs somewhere to send the reader for the complete text.
     """
-    return (
-        "https://dailymed.nlm.nih.gov/dailymed/search.cfm"
-        f"?labeltype=all&query={quote(name)}"
-    )
+    base = "https://dailymed.nlm.nih.gov/dailymed/search.cfm?labeltype=all"
+    query = shareable_drug_name(name)
+    if query is None:
+        return base
+    return f"{base}&query={quote(query)}"
 
 
 def _search_query(name: str) -> str:
@@ -68,8 +70,8 @@ def fetch_label_sections(name: str) -> list[dict] | None:
     handle. Sections absent from the label are simply omitted.
     """
 
-    query = name.strip()
-    if not query:
+    query = shareable_drug_name(name)
+    if query is None:
         return None
 
     url = f"{OPENFDA_LABEL_URL}?search={_search_query(query)}&limit=1"
@@ -82,8 +84,8 @@ def fetch_label_sections(name: str) -> list[dict] | None:
         response.raise_for_status()
         results = response.json().get("results") or []
     except Exception as e:
-        # name-only request → no PHI in the error
-        log.warning("openfda lookup failed", error=str(e))
+        # httpx error text embeds the request URL, query included
+        log.warning("openfda lookup failed", error_type=type(e).__name__)
         return None
 
     if not results:

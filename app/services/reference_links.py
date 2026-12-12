@@ -18,6 +18,8 @@ from urllib.parse import quote_plus
 
 from pydantic import BaseModel
 
+from app.services.drug_name import shareable_drug_name
+
 from app.models.patient_medication import MedicationKind
 
 
@@ -56,6 +58,14 @@ PROVIDER_RESOURCE_DIRECTORY: list[ResourceLink] = [
 ]
 
 
+_NATMED_INTERACTION_CHECKER = ResourceLink(
+    label="NatMed: interaction checker",
+    url="https://naturalmedicines.therapeuticresearch.com/tools/interaction-checker.aspx",
+    source="TRC Healthcare",
+    requires_subscription=True,
+)
+
+
 def _natmed_links(name: str) -> list[ResourceLink]:
     q = quote_plus(name)
     return [
@@ -65,12 +75,7 @@ def _natmed_links(name: str) -> list[ResourceLink]:
             source="TRC Healthcare",
             requires_subscription=True,
         ),
-        ResourceLink(
-            label="NatMed: interaction checker",
-            url="https://naturalmedicines.therapeuticresearch.com/tools/interaction-checker.aspx",
-            source="TRC Healthcare",
-            requires_subscription=True,
-        ),
+        _NATMED_INTERACTION_CHECKER,
     ]
 
 
@@ -110,8 +115,13 @@ def resource_links_for(
 ) -> list[ResourceLink]:
     "reference deep links for one medication/supplement, name-only, no PHI"
 
+    query = shareable_drug_name(name)
+    if query is None:
+        # not a plain drug name, so it must not end up in a third-party URL
+        return [_NATMED_INTERACTION_CHECKER] if has_natmed_subscription else []
+
     links: list[ResourceLink] = []
     if has_natmed_subscription:
-        links.extend(_natmed_links(name))
-    links.extend(_public_links(name, kind))
+        links.extend(_natmed_links(query))
+    links.extend(_public_links(query, kind))
     return links
