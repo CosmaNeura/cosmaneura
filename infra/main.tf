@@ -694,6 +694,15 @@ resource "azurerm_container_app" "app" {
       }
 
       dynamic "env" {
+        for_each = var.python_api_only_public_vars
+
+        content {
+          name  = env.key
+          value = data.external.secrets.result[env.key]
+        }
+      }
+
+      dynamic "env" {
         for_each = setunion(
           var.python_secret_vars,
           var.python_api_only_secret_vars,

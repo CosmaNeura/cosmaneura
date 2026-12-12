@@ -7,7 +7,8 @@ exists, Core leaves billing untouched and records operator evidence instead.
 
 This is intentional: auto-cancel remains a founder decision, and canceling
 from the delete path would expand the billing surface beyond the self-delete
-feature latch (`ACCOUNT_SELF_DELETE_ENABLED`, production default OFF).
+feature latch (`ACCOUNT_SELF_DELETE_ENABLED`; source-controlled production
+value `true` on the API app after CTO-7; live until founder Plan+Apply).
 
 ## Deploy order (migration before code)
 
@@ -88,6 +89,7 @@ Agents never run this against production or any real patient database.
 
 - Does not call Stripe cancel/update APIs
 - Does not change entitlement for practices whose owners never self-delete
-- Does nothing while `ACCOUNT_SELF_DELETE_ENABLED` is OFF (production default)
+- Does nothing while `ACCOUNT_SELF_DELETE_ENABLED` is OFF (code default; unset
+  environments stay OFF until env/config turns it on)
 - Does not revoke an unbound practice's still-open local trial or an active
   pilot grant for remaining clinicians when late Checkout is refused

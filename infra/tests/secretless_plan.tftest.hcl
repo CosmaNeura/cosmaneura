@@ -153,6 +153,7 @@ override_data {
       ENTRA_TENANT_ID                            = "00000000-0000-0000-0000-000000000000"
       SCRIBE_NATIVE_VISIT_ACTIONS_V2_ENABLED     = "false"
       HELD_MEDICATION_WRITES_ENABLED             = "false"
+      ACCOUNT_SELF_DELETE_ENABLED                = "true"
       INTAKE_CHAT_DOMAIN                         = "example.invalid"
       LOG_LEVEL                                  = "info"
       PORT                                       = "80"
@@ -708,6 +709,7 @@ run "core_cab_api_only_configured_projection" {
         ENCRYPTION_KEY                             = "not-a-secret"
         ENTRA_TENANT_ID                            = "00000000-0000-0000-0000-000000000000"
         HELD_MEDICATION_WRITES_ENABLED             = "false"
+        ACCOUNT_SELF_DELETE_ENABLED                = "true"
         INTAKE_CHAT_DOMAIN                         = "example.invalid"
         LOG_LEVEL                                  = "info"
         PORT                                       = "80"
@@ -1214,6 +1216,7 @@ run "production_live_settings_pin_projects_full_env" {
           "MOUNT_CONTEXT_SESSION_MAX_AGE_SECONDS",
           "HELD_MEDICATION_WRITES_ENABLED",
           "PUBLIC_ONBOARDING_ENABLED",
+          "ACCOUNT_SELF_DELETE_ENABLED",
         ])
       )
     )
@@ -1272,6 +1275,7 @@ run "production_live_settings_pin_projects_full_env" {
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "CORE_CAB_AUTHORIZE_ENABLED"]) == local.core_cab_public_defaults.CORE_CAB_AUTHORIZE_ENABLED,
       # Secret-fed public flags stay mock-backed (Container App secrets from 1Password).
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "HELD_MEDICATION_WRITES_ENABLED"]) == data.external.secrets.result.HELD_MEDICATION_WRITES_ENABLED,
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "ACCOUNT_SELF_DELETE_ENABLED"]) == data.external.secrets.result.ACCOUNT_SELF_DELETE_ENABLED,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_HANDOFF_ENABLED"]) == data.external.secrets.result.SCRIBE_HANDOFF_ENABLED,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "DURABLE_WEBHOOK_INBOX_ENABLED"]) == data.external.secrets.result.DURABLE_WEBHOOK_INBOX_ENABLED,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "ZOOM_WATCHDOG_ENABLED"]) == data.external.secrets.result.ZOOM_WATCHDOG_ENABLED,

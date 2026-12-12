@@ -33,12 +33,14 @@ def test_env_files_flag_values_unchanged():
         )
         for name in names
     )
-    expected = "e301050a13d3408a3da6db8a4a3cced6aa3d6b121ba74d5d3f345ce26a3c4079"
+    # CTO-7: ACCOUNT_SELF_DELETE_ENABLED=true in production (API latch flip).
+    expected = "d497cd8277e0b5f600754214a0664c973fbdf0e5a923e631aa566c70b2a464ff"
     assert hashlib.sha256(evidence.encode()).hexdigest() == expected
     production = (ROOT / ".env.production.backend").read_text()
     assert "export STRIPE_INTEGRATION_ENABLED=true" in production
     assert "export STRIPE_BILLING_ENABLED=true" in production
     assert "export PUBLIC_ONBOARDING_ENABLED=true" in production
+    assert "export ACCOUNT_SELF_DELETE_ENABLED=true" in production
     staging = (ROOT / ".env.staging.backend").read_text()
     assert "export STRIPE_BILLING_ENABLED=false" in staging
     assert "PUBLIC_ONBOARDING_ENABLED" not in staging
