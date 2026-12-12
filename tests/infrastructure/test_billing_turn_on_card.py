@@ -149,19 +149,30 @@ def test_flag_mechanism_matches_production_env_and_workflows():
         assert fact["text"] in lines[fact["line"] - 1], fact
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
     assert "export STRIPE_INTEGRATION_ENABLED=true" in env
-    assert "export STRIPE_BILLING_ENABLED=false" in env
+    assert "export STRIPE_BILLING_ENABLED=true" in env
+    assert "export PUBLIC_ONBOARDING_ENABLED=true" in env
     assert "export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy" in env
     by_name = {item["name"]: item for item in source["settings"]}
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["before_turn_on"] is True
-    assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is False
+    assert by_name["STRIPE_BILLING_ENABLED"]["before_turn_on"] is True
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["before_turn_on"] is True
     assert by_name["STRIPE_INTEGRATION_ENABLED"]["changed_in_stage"] == "A"
     assert by_name["STRIPE_BILLING_ENABLED"]["changed_in_stage"] == "B"
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["changed_in_stage"] == "B"
+    assert by_name["PUBLIC_ONBOARDING_ENABLED"]["prod_line"] == (
+        ".env.production.backend:110"
+    )
+    stage_b = next(stage for stage in source["stages"] if stage["id"] == "B")
+    pr_change = " ".join(str(stage_b["pr_change"]).split())
+    assert "STRIPE_BILLING_ENABLED false -> true" in pr_change
+    assert "PUBLIC_ONBOARDING_ENABLED false -> true" in pr_change
     variables = (ROOT / "infra/variables.tf").read_text(encoding="utf-8")
     assert '"just", "direnv_export", ".env.production.backend"' in variables
     billing_vars = variables[variables.index('variable "python_billing_public_vars"') :]
     billing_vars = billing_vars[: billing_vars.index("}\n}")]
     assert '"STRIPE_INTEGRATION_ENABLED"' in billing_vars
     assert '"STRIPE_BILLING_ENABLED"' in billing_vars
+    assert '"PUBLIC_ONBOARDING_ENABLED"' in billing_vars
     plan = (ROOT / mechanism["plan_workflow"]).read_text(encoding="utf-8")
     apply = (ROOT / mechanism["apply_workflow"]).read_text(encoding="utf-8")
     assert "workflow_dispatch" in plan and "workflow_dispatch" in apply
@@ -170,11 +181,13 @@ def test_flag_mechanism_matches_production_env_and_workflows():
     card = CARD.read_text(encoding="utf-8")
     assert "vault/setting" not in card
     assert ".env.production.backend:109" in card
-    # PUBLIC_ONBOARDING_ENABLED gap stays true only while prod does not set it.
+    assert ".env.production.backend:110" in card
+    # Gap remains only while production config omits the flag.
     gaps = {gap["id"] for gap in source["gaps"]}
     assert ("PUBLIC_ONBOARDING_ENABLED" not in PROD_ENV.read_text()) == (
         "public_onboarding_not_wired_in_prod" in gaps
     )
+    assert "public_onboarding_not_wired_in_prod" not in gaps
 
 
 def test_setting_names_on_card_exist_in_code_or_are_pending():
@@ -260,6 +273,7 @@ def _synthetic_practice(**overrides: Any) -> Practice:
         "subscription_status": None,
         "trial_ends_at": None,
         "acquisition_source": "managed",
+        "checkout_required_at": None,
         "stripe_subscription_id": None,
         "stripe_customer_id": None,
         "stripe_state_version": 0,
@@ -303,20 +317,40 @@ def _synthetic_practice(**overrides: Any) -> Practice:
             },
         ),
         ("legacy", {"trial_ends_at": NOW + timedelta(days=14)}),
+        (
+            "managed_invoice",
+            {
+                "billing_exempt": True,
+                "acquisition_source": "managed",
+                "checkout_required_at": None,
+            },
+        ),
     ],
 )
-def test_existing_practice_kinds_keep_access_when_billing_configured(kind, overrides):
-    """Flags alone do not revoke entitlement for current practice shapes."""
+def test_existing_practice_kinds_keep_access_when_billing_configured(
+    kind, overrides, monkeypatch
+):
+    """Stage B flags do not revoke entitlement or stamp existing practices."""
+    from app.configuration import public_onboarding as public_onboarding_config
     from app.configuration import stripe as stripe_config
 
+    monkeypatch.setattr(stripe_config, "STRIPE_INTEGRATION_ENABLED", True)
+    monkeypatch.setattr(stripe_config, "STRIPE_BILLING_ENABLED", True)
+    monkeypatch.setattr(public_onboarding_config, "PUBLIC_ONBOARDING_ENABLED", True)
+    assert stripe_config.STRIPE_BILLING_ENABLED is True
+    assert public_onboarding_config.PUBLIC_ONBOARDING_ENABLED is True
+
     practice = _synthetic_practice(**overrides)
+    assert practice.checkout_required_at is None
     assert practice.entitled(at=NOW) is True
     before = practice.entitled(at=NOW)
     # Prove against real helpers: acquisition readiness is additive, not revoking.
     assert hasattr(stripe_config, "STRIPE_BILLING_ENABLED")
     assert hasattr(stripe_config, "STRIPE_INTEGRATION_ENABLED")
+    assert hasattr(public_onboarding_config, "PUBLIC_ONBOARDING_ENABLED")
     assert before is True and practice.entitled(at=NOW) is True
-    assert kind in {"exempt", "active", "trialing", "legacy"}
+    assert practice.checkout_required_at is None
+    assert kind in {"exempt", "active", "trialing", "legacy", "managed_invoice"}
 
 
 def test_invoice_and_exempt_paths_block_card_checkout_creation(monkeypatch):
@@ -388,7 +422,8 @@ def test_pay_now_hidden_for_entitled_unmarked_practices_once_1079_lands():
         assert "practice.checkout_required || !practice.entitled" in panel
     gaps = {gap["id"] for gap in _source()["gaps"]}
     assert "entitled_trial_checkout_affordance" not in gaps
-    assert "drain_preflight_needs_shell" in gaps
+    # Closed: Production Plan runs stage_b_preflight dry-run fail-closed on Stage B.
+    assert "drain_preflight_needs_shell" not in gaps
 
 
 def test_bill_by_invoice_command_and_helper_are_named_on_card():
@@ -403,11 +438,53 @@ def test_preflight_script_and_activation_doc_are_linked():
     source = _source()
     related = source["meta"]["related_docs"]
     assert "scripts/stripe_checkout_activation_preflight.py" in related
+    assert "ops/production-checks/stage_b_preflight.py" in related
     assert "docs/stripe-billing-activation.md" in related
     card = CARD.read_text(encoding="utf-8")
     assert "stripe_checkout_activation_preflight.py" in card
+    assert "stage_b_preflight.py" in card
     activation = (ROOT / "docs/stripe-billing-activation.md").read_text()
     assert "docs/billing-turn-on/CARD.md" in activation
+
+
+def test_stage_b_when_and_drain_gap_closed_against_plan_gate():
+    """Gap closed: Plan runs dry-run Stage B preflight; card When matches source."""
+    source = _source()
+    stage_b = next(stage for stage in source["stages"] if stage["id"] == "B")
+    when = " ".join(str(stage_b["after"]).split())
+    assert "Production Plan's drain/activation preflight reports ready" in when
+    assert "ready_for_acquisition true" in when
+    assert "24h5m wait is skipped" in when
+    assert "if the preflight does not report ready, the 24h5m wait is kept" in when
+    gaps = {gap["id"] for gap in source["gaps"]}
+    assert "drain_preflight_needs_shell" not in gaps
+    card = CARD.read_text(encoding="utf-8")
+    assert when in card
+    assert "drain_preflight_needs_shell" not in card
+    plan_workflow = (
+        ROOT / ".github/workflows/infra_production_plan_local.yml"
+    ).read_text(encoding="utf-8")
+    assert "Stage B Stripe checkout drain preflight" in plan_workflow
+    assert "ops/production-checks/stage_b_preflight.py" in plan_workflow
+    assert (
+        "--apply"
+        not in plan_workflow.split("Stage B Stripe checkout drain preflight")[1].split(
+            "\n      - name:"
+        )[0]
+    )
+    wrapper = (ROOT / "ops/production-checks/stage_b_preflight.py").read_text(
+        encoding="utf-8"
+    )
+    assert "ready_for_acquisition" in wrapper
+    assert "build_dry_run_command" in wrapper
+    assert 'if "--apply" in command:' in wrapper
+    preflight = (ROOT / "scripts/stripe_checkout_activation_preflight.py").read_text(
+        encoding="utf-8"
+    )
+    # Dry-run path returns before any expire POST; apply is the only writer.
+    assert "if not apply:\n        return initial_evidence" in preflight
+    assert "_expire_session" in preflight
+    assert 'f"/checkout/sessions/{session_id}/expire"' in preflight
 
 
 def test_preconditions_are_a_john_checklist_agents_never_read():
@@ -424,8 +501,8 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
     assert "- [ ] **portal_id_checked** (Team (CoS)):" in card
     assert "T3" not in card
     env = PROD_ENV.read_text(encoding="utf-8").splitlines()
-    # Stage A pins the portal id as plain config; 1Password must not override it.
-    assert env[115] == (
+    # Stage A pins the portal id as plain config; PUBLIC_ONBOARDING shifts the line.
+    assert env[116] == (
         "export STRIPE_PORTAL_CONFIGURATION_ID=bpc_1UkYxgIP9zoRZ9Y9TEU8uY8a"
     )
     assert not any(
@@ -433,7 +510,7 @@ def test_preconditions_are_a_john_checklist_agents_never_read():
         for line in env
         if line.startswith("export STRIPE_PORTAL_CONFIGURATION_ID=")
     )
-    assert ".env.production.backend:108" in card and ":116" in card
+    assert ".env.production.backend:108" in card and ":117" in card
     main_tf = (ROOT / "infra/main.tf").read_text(encoding="utf-8")
     assert "STRIPE_PORTAL_CONFIGURATION_ID" in main_tf
     assert 'startswith(local.stripe_portal_configuration_id_value, "bpc_")' in main_tf

@@ -11,6 +11,7 @@ meta:
     - docs/stripe-billing-activation.md
     - docs/stripe-billing-existing-user-trace.md
     - scripts/stripe_checkout_activation_preflight.py
+    - ops/production-checks/stage_b_preflight.py
     - .github/workflows/infra_production_plan_local.yml
     - .github/workflows/infra_apply_local.yml
 
@@ -55,9 +56,12 @@ mechanism:
       text: export STRIPE_INTEGRATION_ENABLED=true
     - file: .env.production.backend
       line: 109
-      text: export STRIPE_BILLING_ENABLED=false
+      text: export STRIPE_BILLING_ENABLED=true
     - file: .env.production.backend
       line: 110
+      text: export PUBLIC_ONBOARDING_ENABLED=true
+    - file: .env.production.backend
+      line: 111
       text: export STRIPE_BILLING_ITEM_ID=bhwmie2die72oewt57waje4kmy
     - file: app/configuration/stripe.py
       line: 6
@@ -65,6 +69,9 @@ mechanism:
     - file: app/configuration/stripe.py
       line: 9
       text: STRIPE_BILLING_ENABLED = config("STRIPE_BILLING_ENABLED", default=False, cast=bool)
+    - file: app/configuration/public_onboarding.py
+      line: 8
+      text: PUBLIC_ONBOARDING_ENABLED = config(
     - file: infra/main.tf
       line: 59
       text: stripe_billing_enabled_text
@@ -122,12 +129,12 @@ settings:
     code: app/configuration/stripe.py
     prod_line: .env.production.backend:109
     role: acquisition kill switch; required for stripe_billing_configured() and new Checkout
-    before_turn_on: false
+    before_turn_on: true
     changed_in_stage: B
   - name: STRIPE_BILLING_ITEM_ID
     status: present
     code: .env.production.backend
-    prod_line: .env.production.backend:110
+    prod_line: .env.production.backend:111
     role: >-
       id of the production Stripe 1Password item; required when the integration
       is on. It is an item id, not a secret value
@@ -136,13 +143,15 @@ settings:
   - name: PUBLIC_ONBOARDING_ENABLED
     status: present
     code: app/configuration/public_onboarding.py
+    prod_line: .env.production.backend:110
     role: public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured()
-    before_turn_on: false
+    before_turn_on: true
+    changed_in_stage: B
     note: >-
-      Not set in .env.production.backend and not passed by infra, so it stays
-      false in production after both stages. While it is false, create_practice
-      never stamps checkout_required_at and the /public-onboarding/v1 router
-      stays off.
+      Wired through infra like STRIPE_BILLING_ENABLED and flipped true with it
+      in Stage B. While it is false, create_practice never stamps
+      checkout_required_at and the /public-onboarding/v1 router stays off.
+      Existing managed and invoice practices stay unstamped forever.
   - name: STRIPE_PRICE_ID
     status: present
     code: app/configuration/stripe.py
@@ -256,9 +265,9 @@ stages:
     title: Stage A - integration on, billing still off
     pr_change: >-
       .env.production.backend:108 STRIPE_INTEGRATION_ENABLED false -> true,
-      :110 STRIPE_BILLING_ITEM_ID empty -> the production item id, and :116
+      :111 STRIPE_BILLING_ITEM_ID empty -> the production item id, and :117
       STRIPE_PORTAL_CONFIGURATION_ID empty -> the bpc_ id from step 0b (plain,
-      non-secret), with the portal-configuration-id op:// line (:131) removed
+      non-secret), with the portal-configuration-id op:// line (:132) removed
       so 1Password cannot override it
     live_users: >-
       Existing practices keep access and stay on invoice; no card is asked for.
@@ -270,17 +279,23 @@ stages:
   - id: B
     title: Stage B - billing on
     after: >-
-      At least 24 hours 5 minutes after Stage A is live, and only once the
-      drain preflight reports ready_for_acquisition true
-    pr_change: .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true
+      After Stage A is live AND the Production Plan's drain/activation
+      preflight reports ready (ready_for_acquisition true), the 24h5m wait
+      is skipped; if the preflight does not report ready, the 24h5m wait is
+      kept.
+    pr_change: >-
+      .env.production.backend:109 STRIPE_BILLING_ENABLED false -> true and
+      :110 PUBLIC_ONBOARDING_ENABLED false -> true
     live_users: >-
       Existing practices keep access and stay on invoice. Entitled existing
       practices see no Pay now button and the API refuses their Checkout.
-      Invoice-lane and exempt practices are refused card Checkout. Lapsed
-      practices may use Checkout to return.
+      Invoice-lane and exempt practices are refused card Checkout. Only new
+      public sign-ups are stamped for Checkout. Lapsed practices may use
+      Checkout to return.
     undo: >-
-      Merge a revert of the Stage B PR (billing back to false), then run Plan
-      and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
+      Merge a revert of the Stage B PR (billing and public onboarding back to
+      false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED
+      true.
 
 john_steps_per_stage:
   - Merge the flip PR the CTO sends (Merge, then Confirm) - 2 clicks
@@ -290,6 +305,8 @@ john_steps_per_stage:
 post_checks:
   - id: billing_flag_true
     check: STRIPE_BILLING_ENABLED is true (Stage B)
+  - id: public_onboarding_flag_true
+    check: PUBLIC_ONBOARDING_ENABLED is true (Stage B)
   - id: integration_still_true
     check: STRIPE_INTEGRATION_ENABLED remains true
   - id: acquisition_ready
@@ -300,17 +317,18 @@ post_checks:
     check: Entitled existing practices (checkout_required_at NULL) see no Pay now button and Checkout returns 409
   - id: invoice_refuses_card_checkout
     check: Open invoice-lane practices raise StripeManagedBilling on create_checkout_session
+  - id: only_new_public_signups_stamped
+    check: >-
+      create_practice stamps checkout_required_at only while
+      public_onboarding_configured() is true; existing managed/invoice rows
+      stay NULL
 
 gaps:
-  - id: drain_preflight_needs_shell
-    severity: blocking_for_stage_b
-    detail: >-
-      Stage B needs scripts/stripe_checkout_activation_preflight.py to report
-      ready_for_acquisition true. Today no workflow runs it. The production
-      Plan step already reaches the Stripe 1Password item through its existing
-      1Password service account once Stage A is live, so a scoped ticket
-      (Stage B preflight inside the Plan, fail closed, no extra click) can run
-      it without new secret wiring. Until that ships, do not start Stage B.
+  # drain_preflight_needs_shell: closed. Production Plan runs
+  # ops/production-checks/stage_b_preflight.py after tofu plan (dry-run only,
+  # same OP_PRODUCTION_SERVICE_ACCOUNT_TOKEN), fail closed unless
+  # ready_for_acquisition is true, and only when the plan flips API
+  # STRIPE_BILLING_ENABLED from not-true to true.
   - id: apply_needs_two_copies
     severity: informational
     detail: >-
@@ -328,10 +346,3 @@ gaps:
       (app/services/stripe_billing.py:3185-3272, :3279), which refuses the
       session. Neither the Plan nor the readiness flags check the settings, so
       step 0b is the settings check before Stage A.
-  - id: public_onboarding_not_wired_in_prod
-    severity: informational
-    detail: >-
-      PUBLIC_ONBOARDING_ENABLED is absent from production config, so new
-      practices are not stamped checkout_required_at and the public onboarding
-      router stays off after Stage B. Opening the public lane is a separate
-      ticket.
