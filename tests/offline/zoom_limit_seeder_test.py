@@ -23,6 +23,7 @@ SCRIPT = runpy.run_path(str(ROOT / "scripts/seed_staging_zoom_test_appointments.
 STAGING_HOST = "cosmaneura-staging-postgres.postgres.database.azure.com"
 PROD_HOST = "cosmaneura-prod-postgres.postgres.database.azure.com"
 NOW = datetime(2026, 12, 7, 9, 30, 15, 123)
+VERIFIED_QUERY = "sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt"
 
 
 def valid_env(**changes):
@@ -30,7 +31,9 @@ def valid_env(**changes):
         "PYTHON_ENV": "staging",
         "STAGING_SEED_SYNTHETIC_ONLY": "yes",
         "AUTO_MIGRATE_ON_STARTUP": "false",
-        "DATABASE_URL": f"postgresql://operator:secret@{STAGING_HOST}:5432/staging",
+        "DATABASE_URL": (
+            f"postgresql://operator:secret@{STAGING_HOST}:5432/staging?{VERIFIED_QUERY}"
+        ),
     }
     env.update(changes)
     return {key: value for key, value in env.items() if value is not None}
@@ -62,14 +65,17 @@ def synthetic_env(**changes):
 
 
 def check_synthetic(env, host=SYNTHETIC_HOST, database=SYNTHETIC_DATABASE):
-    SCRIPT["validate_target"](env, host, database)
+    return SCRIPT["validate_target"](env, host, database)
 
 
 def test_staging_target_is_accepted():
     check(valid_env())
     check(
         valid_env(
-            DATABASE_URL=f"postgresql+psycopg://u:p@{STAGING_HOST.upper()}/staging"
+            DATABASE_URL=(
+                f"postgresql+psycopg://u:p@{STAGING_HOST.upper()}/staging"
+                f"?{VERIFIED_QUERY}"
+            )
         )
     )
 
@@ -77,38 +83,45 @@ def test_staging_target_is_accepted():
 SYNTHETIC_SSLROOTCERT = "/etc/ssl/certs/synthetic-ca-bundle.pem"
 
 
-@pytest.mark.parametrize("sslmode", ["require", "verify-full"])
-def test_single_allowed_sslmode_query_is_accepted(sslmode):
-    check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?sslmode={sslmode}"))
+def test_verify_full_with_sslrootcert_is_accepted_in_either_order():
+    for query in (
+        f"sslmode=verify-full&sslrootcert={SYNTHETIC_SSLROOTCERT}",
+        f"sslrootcert={SYNTHETIC_SSLROOTCERT}&sslmode=verify-full",
+    ):
+        check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?{query}"))
 
 
-@pytest.mark.parametrize("sslmode", ["require", "verify-full"])
-def test_allowed_sslmode_with_sslrootcert_is_accepted(sslmode):
-    check_synthetic(
+def test_accepted_target_is_bound_as_discrete_verified_parameters():
+    bound = check_synthetic(
         synthetic_env(
             DATABASE_URL=(
-                f"{SYNTHETIC_BASE}?sslmode={sslmode}"
+                f"postgresql://{SYNTHETIC_USER}:fake%40password@{SYNTHETIC_HOST}:5432"
+                f"/{SYNTHETIC_DATABASE}?sslmode=verify-full"
                 f"&sslrootcert={SYNTHETIC_SSLROOTCERT}"
             )
         )
     )
-    check_synthetic(
-        synthetic_env(
-            DATABASE_URL=(
-                f"{SYNTHETIC_BASE}?sslrootcert={SYNTHETIC_SSLROOTCERT}"
-                f"&sslmode={sslmode}"
-            )
-        )
-    )
-
-
-def test_empty_query_is_still_accepted():
-    check_synthetic(synthetic_env(DATABASE_URL=SYNTHETIC_BASE))
+    assert bound.drivername == "postgresql+psycopg"
+    assert bound.username == SYNTHETIC_USER
+    assert bound.password == "fake@password"
+    assert bound.host == SYNTHETIC_HOST
+    assert bound.port == 5432
+    assert bound.database == SYNTHETIC_DATABASE
+    assert dict(bound.query) == {
+        "sslmode": "verify-full",
+        "sslrootcert": SYNTHETIC_SSLROOTCERT,
+    }
 
 
 @pytest.mark.parametrize(
     "query",
     [
+        "",
+        "sslmode=require",
+        "sslmode=verify-full",
+        "sslmode=require&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
+        "sslmode=verify-full&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem&application_name=seed",
+        "sslmode=verify-full&sslmode=verify-full&sslrootcert=/etc/ssl/certs/synthetic-ca-bundle.pem",
         "host=other.example.invalid",
         "sslmode=require&application_name=seed",
         "sslmode=require&sslmode=require",
@@ -126,7 +139,7 @@ def test_empty_query_is_still_accepted():
 def test_disallowed_query_is_refused_with_named_part(query):
     with pytest.raises(
         SCRIPT["SeedRefused"],
-        match=r"^query: only sslmode=require or sslmode=verify-full allowed$",
+        match=r"^query: only sslmode=verify-full with an explicit sslrootcert allowed$",
     ):
         check_synthetic(synthetic_env(DATABASE_URL=f"{SYNTHETIC_BASE}?{query}"))
 
@@ -156,7 +169,7 @@ def test_bad_sslrootcert_path_shape_is_refused(sslrootcert_query):
         check_synthetic(
             synthetic_env(
                 DATABASE_URL=(
-                    f"{SYNTHETIC_BASE}?sslmode=require&sslrootcert={sslrootcert_query}"
+                    f"{SYNTHETIC_BASE}?sslmode=verify-full&sslrootcert={sslrootcert_query}"
                 )
             )
         )
@@ -186,7 +199,7 @@ def test_sslrootcert_refusal_never_leaks_value_or_url():
     url = (
         f"postgresql://{SYNTHETIC_USER}:{SYNTHETIC_PASSWORD}"
         f"@{SYNTHETIC_HOST}:5432/{SYNTHETIC_DATABASE}"
-        f"?sslmode=require&sslrootcert={leak_path}/../evil.pem"
+        f"?sslmode=verify-full&sslrootcert={leak_path}/../evil.pem"
     )
     with pytest.raises(SCRIPT["SeedRefused"]) as raised:
         check_synthetic(synthetic_env(DATABASE_URL=url))
@@ -253,7 +266,7 @@ def test_unknown_or_wrong_environment_is_refused(env_change):
 def test_production_looking_or_unpinned_database_is_refused_even_if_url_matches(
     host, database
 ):
-    env = valid_env(DATABASE_URL=f"postgresql://u:p@{host}/{database}")
+    env = valid_env(DATABASE_URL=f"postgresql://u:p@{host}/{database}?{VERIFIED_QUERY}")
     with pytest.raises(SCRIPT["SeedRefused"]):
         check(env, host, database)
 
@@ -280,7 +293,12 @@ def test_dry_run_is_the_default_and_never_imports_the_app(monkeypatch, capsys):
     [
         {"PYTHON_ENV": "production"},
         {"PYTHON_ENV": None},
-        {"DATABASE_URL": f"postgresql://operator:secret@{PROD_HOST}:5432/production"},
+        {
+            "DATABASE_URL": (
+                f"postgresql://operator:secret@{PROD_HOST}:5432/production"
+                f"?{VERIFIED_QUERY}"
+            )
+        },
     ],
 )
 def test_production_refuses_before_app_import_and_leaks_nothing(
@@ -497,7 +515,7 @@ def fake_runtime(monkeypatch, sessions):
     """Stand in for the app and activemodel so main --apply runs offline."""
     state = SimpleNamespace(host=STAGING_HOST.lower(), path="/staging")
 
-    def load_models():
+    def load_models(_bound_url):
         return SimpleNamespace(
             Doctor=SeedDoctor,
             Patient=SeedPatient,
