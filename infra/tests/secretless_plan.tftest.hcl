@@ -1220,7 +1220,7 @@ run "production_live_settings_pin_projects_full_env" {
         ])
       )
     )
-    error_message = "app env names must equal the live fixture plus the reviewed 18 dark adds and F1 price references"
+    error_message = "app env names must equal the live fixture plus the reviewed 19 adds (18 dark + ACCOUNT_SELF_DELETE_ENABLED, which is not dark) and F1 price references"
   }
 
   assert {

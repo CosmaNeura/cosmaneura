@@ -8,7 +8,7 @@ exists, Core leaves billing untouched and records operator evidence instead.
 This is intentional: auto-cancel remains a founder decision, and canceling
 from the delete path would expand the billing surface beyond the self-delete
 feature latch (`ACCOUNT_SELF_DELETE_ENABLED`; source-controlled production
-value `true` on the API app after CTO-7; live until founder Plan+Apply).
+value `true` on the API app after CTO-7; not live until founder Plan+Apply).
 
 ## Deploy order (migration before code)
 
