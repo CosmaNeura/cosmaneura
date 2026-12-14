@@ -53,14 +53,14 @@ export function buildFirstNoteChecklistItems(
       description:
         "Add a short biography so Cosmas can personalize your notes.",
       done: hasBiography,
-      href: "/settings#biography",
+      href: "/settings#settings-biography",
     },
     {
       id: "example_note",
       title: "Upload an example note",
       description: "Share a high-quality note so Cosmas can learn your style.",
       done: hasExampleNote,
-      href: "/settings#note-types",
+      href: "/settings#settings-note-types",
     },
     {
       id: "zoom",
@@ -68,7 +68,7 @@ export function buildFirstNoteChecklistItems(
       description:
         "Let Cosmas join meetings and draft notes after each session.",
       done: source.zoomConnected,
-      href: "/settings#zoom",
+      href: "/settings#settings-zoom",
     },
     {
       id: "onboarding",

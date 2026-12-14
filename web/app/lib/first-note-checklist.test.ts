@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -5,6 +8,11 @@ import {
   buildFirstNoteChecklistItems,
   shouldShowFirstNoteChecklist,
 } from "./first-note-checklist"
+
+const settingsSourcePath = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../routes/settings.tsx",
+)
 
 function source(
   overrides: Partial<FirstNoteChecklistSource> = {},
@@ -40,17 +48,40 @@ describe("buildFirstNoteChecklistItems", () => {
       ["first_note", true],
     ])
     expect(items.find((item) => item.id === "biography")?.href).toBe(
-      "/settings#biography",
+      "/settings#settings-biography",
     )
     expect(items.find((item) => item.id === "example_note")?.href).toBe(
-      "/settings#note-types",
+      "/settings#settings-note-types",
     )
     expect(items.find((item) => item.id === "zoom")?.href).toBe(
-      "/settings#zoom",
+      "/settings#settings-zoom",
     )
     expect(items.find((item) => item.id === "first_note")?.description).toMatch(
       /Upload a visit recording/,
     )
+  })
+
+  it("settings href anchors match real Settings section ids", () => {
+    // Settings renders section ids via `anchorId(id)` => `settings-${id}`
+    // with logical ids biography / note-types / zoom (see settings.tsx).
+    const settingsSource = readFileSync(settingsSourcePath, "utf8")
+    expect(settingsSource).toContain("return `settings-${id}`")
+    expect(settingsSource).toContain('id: "biography"')
+    expect(settingsSource).toContain('id: "note-types"')
+    expect(settingsSource).toContain('id: "zoom"')
+
+    const items = buildFirstNoteChecklistItems(source())
+    const expectedAnchors: Record<string, string> = {
+      biography: "settings-biography",
+      example_note: "settings-note-types",
+      zoom: "settings-zoom",
+    }
+    for (const [itemId, sectionId] of Object.entries(expectedAnchors)) {
+      const href = items.find((item) => item.id === itemId)?.href
+      expect(href).toBe(`/settings#${sectionId}`)
+      const logicalId = sectionId.replace(/^settings-/, "")
+      expect(settingsSource).toContain(`id: "${logicalId}"`)
+    }
   })
 
   it("treats blank biography and zero example counts as not done", () => {

@@ -51,7 +51,7 @@ describe("FirstNoteChecklist", () => {
     ).toHaveAttribute("data-done", "false")
     expect(
       screen.getByRole("link", { name: /Upload an example note/i }),
-    ).toHaveAttribute("href", "/settings#note-types")
+    ).toHaveAttribute("href", "/settings#settings-note-types")
     expect(
       screen.getByRole("button", { name: "Upload a visit recording" }),
     ).toBeInTheDocument()
