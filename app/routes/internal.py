@@ -24,6 +24,7 @@ import app.jobs.extract
 import app.jobs.extract_labs as extract_labs_job
 import app.jobs.extract_medications as extract_medications_job
 import app.jobs.fetch_drug_reference as fetch_drug_reference_job
+import app.jobs.onboarding_emails as onboarding_emails_job
 import app.jobs.practice_invitation_email as practice_invitation_email
 import app.jobs.start_zoom_capture as start_zoom_capture_job
 import app.jobs.sync_zoom_meetings as sync_zoom_meetings
@@ -1976,9 +1977,24 @@ def create_practice(request: Request, data: CreatePracticeBody) -> PracticeStatu
         session.commit()
         session.refresh(practice)
         session.refresh(member)
+    _queue_onboarding_signup_emails(practice)
     payload = _practice_payload(practice, member)
     assert payload
     return payload
+
+
+def _queue_onboarding_signup_emails(practice: Practice) -> None:
+    """Welcome + 24h nudge for new self-serve practices when the flag is on."""
+
+    try:
+        onboarding_emails_job.queue_signup_emails(str(practice.id))
+    except Exception:
+        # Practice creation must succeed even if the broker is down.
+        log.warning(
+            "onboarding signup emails could not be queued",
+            event_code="onboarding_signup_email_queue_failed",
+            exc_info=True,
+        )
 
 
 class BaaDocument(BaseModel, extra="forbid"):

@@ -226,6 +226,7 @@ def _finalize_generated_note(
     snapshot that is no longer current.
     """
 
+    committed = False
     with get_session() as session:
         if authorize_finalization is not None:
             # Capture callers acquire their normal authority locks before the
@@ -360,7 +361,53 @@ def _finalize_generated_note(
         appointment.appointment_name = appointment_name
         session.add(appointment)
         session.commit()
-        return True
+        committed = True
+    if committed:
+        _maybe_queue_first_note_onboarding_email(trigger.doctor_id)
+    return committed
+
+
+def _maybe_queue_first_note_onboarding_email(doctor_id: TypeIDType) -> None:
+    """Queue the first-note email only when this is the practice's first note."""
+
+    try:
+        from app.configuration.onboarding_emails import emails_enabled
+        from app.jobs import onboarding_emails as onboarding_emails_job
+        from app.services.onboarding_emails import practice_is_eligible
+
+        from app.models.practice import Practice, PracticeMember
+        from sqlmodel import col
+
+        if not emails_enabled():
+            return
+        with get_session() as session:
+            member = session.exec(
+                select(PracticeMember).where(PracticeMember.doctor_id == doctor_id)
+            ).one_or_none()
+            if member is None:
+                return
+            practice = session.get(Practice, member.practice_id)
+            if practice is None or not practice_is_eligible(practice):
+                return
+            member_doctor_ids = select(col(PracticeMember.doctor_id)).where(
+                PracticeMember.practice_id == member.practice_id
+            )
+            note_ids = list(
+                session.exec(
+                    select(col(AIVisitNote.id))
+                    .where(col(AIVisitNote.doctor_id).in_(member_doctor_ids))
+                    .limit(2)
+                ).all()
+            )
+            if len(note_ids) != 1:
+                return
+            onboarding_emails_job.queue_first_note_email(str(member.practice_id))
+    except Exception:
+        log.warning(
+            "onboarding first-note email could not be queued",
+            event_code="onboarding_first_note_email_queue_failed",
+            exc_info=True,
+        )
 
 
 def _finalization_scope_is_consistent(
