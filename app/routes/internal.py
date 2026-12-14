@@ -30,6 +30,7 @@ import app.jobs.sync_zoom_meetings as sync_zoom_meetings
 import app.services.authority as authority_service
 import app.services.ehr_sandbox_record_mapping as ehr_sandbox_record_mapping
 import app.services.example_note_upload as example_note_upload
+import app.services.first_note_checklist as first_note_checklist
 import app.services.manual_visit_records as manual_visit_records
 import app.services.reference_labs_gate as reference_labs_gate
 import app.services.session_prep_discovery as session_prep_discovery
@@ -1196,6 +1197,10 @@ class SettingsData(BaseModel, extra="forbid"):
             can_review_sources=False,
         )
     )
+    # Derived from practice.acquisition_source + created_at cutoff. Optional on
+    # the wire for mixed clients; the server always supplies it. Existing and
+    # managed practices stay false forever (no backfill).
+    first_note_checklist_eligible: bool = False
 
 
 def _platform_admin_capability_active(request: Request) -> bool:
@@ -1279,6 +1284,11 @@ def settings_data(request: Request) -> SettingsData:
         _customization_data(s.id, by_schema.get(s.id)) for s in notes_schema
     ]
 
+    membership = _membership_for(doctor)
+    practice_for_checklist = (
+        Practice.get(id=membership.practice_id) if membership is not None else None
+    )
+
     return SettingsData(
         notes_schema=notes_schema,
         doctor_id=str(doctor.id),
@@ -1317,6 +1327,11 @@ def settings_data(request: Request) -> SettingsData:
         session_prep=SessionPrepSettingsData(
             eligible=session_prep_decision.eligible,
             can_review_sources=session_prep_decision.can_review_sources,
+        ),
+        first_note_checklist_eligible=(
+            first_note_checklist.practice_eligible_for_first_note_checklist(
+                practice_for_checklist
+            )
         ),
     )
 

@@ -8118,6 +8118,11 @@
           },
           "session_prep": {
             "$ref": "#/components/schemas/SessionPrepSettingsData"
+          },
+          "first_note_checklist_eligible": {
+            "type": "boolean",
+            "title": "First Note Checklist Eligible",
+            "default": false
           }
         },
         "additionalProperties": false,
