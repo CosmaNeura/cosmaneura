@@ -11,10 +11,7 @@ from typing import Literal
 
 from app import log
 from app.configuration.emailer import mail
-from app.configuration.onboarding_emails import (
-    ONBOARDING_EMAILS_ELIGIBLE_AFTER,
-    emails_enabled,
-)
+from app.configuration.onboarding_emails import eligible_after, emails_enabled
 from app.routes.middleware import allowed_hosts
 
 from activemodel.types import TypeIDType
@@ -65,14 +62,18 @@ def practice_created_at(practice: Practice) -> datetime | None:
 
 
 def practice_is_eligible(practice: Practice, *, now: datetime | None = None) -> bool:
-    """Self-serve practices created after the cutoff, with the flag on.
+    """Self-serve practices created at/after the configured cutoff, flag on.
 
-    Uses a fixed created_at cutoff instead of a new per-row stamp so existing
-    practices stay untouched and never become eligible by backfill.
+    Cutoff comes from ONBOARDING_EMAILS_ELIGIBLE_AFTER. Missing, empty, or
+    unparseable values fail closed (nobody eligible). No backfill of existing
+    rows.
     """
 
     del now  # reserved for clock injection in callers that already gate on time
     if not emails_enabled():
+        return False
+    cutoff = eligible_after()
+    if cutoff is None:
         return False
     if (
         practice.acquisition_source
@@ -82,7 +83,7 @@ def practice_is_eligible(practice: Practice, *, now: datetime | None = None) -> 
     if practice_is_managed(practice):
         return False
     created = practice_created_at(practice)
-    if created is None or created < ONBOARDING_EMAILS_ELIGIBLE_AFTER:
+    if created is None or created < cutoff:
         return False
     return True
 

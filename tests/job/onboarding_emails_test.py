@@ -11,7 +11,7 @@ import app.configuration.onboarding_emails as onboarding_config
 import app.jobs.onboarding_emails as job
 import app.services.onboarding_emails as service
 from app.configuration.emailer import render_email
-from app.configuration.onboarding_emails import ONBOARDING_EMAILS_ELIGIBLE_AFTER
+from app.configuration.onboarding_emails import parse_eligible_after
 
 from activemodel.session_manager import get_session
 from app.models.doctor import Doctor
@@ -25,6 +25,9 @@ from app.models.practice import (
 from app.models.visit_audio_file import VisitAudioFile
 
 from tests.factories import save_practice_member
+
+# Synthetic cutoff used when the flag is on in tests. Not a production default.
+_TEST_CUTOFF = datetime(2026, 12, 14, 17, 0, 0, tzinfo=timezone.utc)
 
 
 def _practice(
@@ -74,8 +77,12 @@ def _practice(
 @pytest.fixture
 def enable_emails(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ENABLED", True)
+    monkeypatch.setattr(
+        onboarding_config, "ONBOARDING_EMAILS_ELIGIBLE_AFTER", _TEST_CUTOFF
+    )
     monkeypatch.setattr(job, "emails_enabled", lambda: True)
     monkeypatch.setattr(service, "emails_enabled", lambda: True)
+    monkeypatch.setattr(service, "eligible_after", lambda: _TEST_CUTOFF)
 
 
 @pytest.fixture
@@ -89,9 +96,8 @@ def test_flag_off_sends_nothing(sent: list[dict], monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ENABLED", False)
     monkeypatch.setattr(job, "emails_enabled", lambda: False)
     monkeypatch.setattr(service, "emails_enabled", lambda: False)
-    practice, _doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    monkeypatch.setattr(service, "eligible_after", lambda: _TEST_CUTOFF)
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
 
     job.perform(str(practice.id), "welcome")
     job.perform(str(practice.id), "nudge")
@@ -104,9 +110,7 @@ def test_flag_off_sends_nothing(sent: list[dict], monkeypatch: pytest.MonkeyPatc
 def test_flag_on_sends_each_email_once_to_eligible_practice(
     enable_emails, sent: list[dict]
 ):
-    practice, doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
 
     job.perform(str(practice.id), "welcome")
     job.perform(str(practice.id), "nudge")
@@ -141,12 +145,68 @@ def test_code_default_keeps_flag_off():
     assert onboarding_config.ONBOARDING_EMAILS_ENABLED is False
 
 
+def test_missing_cutoff_makes_nobody_eligible(
+    monkeypatch: pytest.MonkeyPatch, sent: list[dict]
+):
+    monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ENABLED", True)
+    monkeypatch.setattr(job, "emails_enabled", lambda: True)
+    monkeypatch.setattr(service, "emails_enabled", lambda: True)
+    monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ELIGIBLE_AFTER", None)
+    monkeypatch.setattr(service, "eligible_after", lambda: None)
+    assert parse_eligible_after("") is None
+    assert parse_eligible_after(None) is None
+
+    practice, _doctor = _practice(created_at=datetime.now(timezone.utc))
+    job.perform(str(practice.id), "welcome")
+    assert sent == []
+    assert service.practice_is_eligible(practice) is False
+
+
+def test_unparseable_cutoff_makes_nobody_eligible(
+    monkeypatch: pytest.MonkeyPatch, sent: list[dict]
+):
+    monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ENABLED", True)
+    monkeypatch.setattr(job, "emails_enabled", lambda: True)
+    monkeypatch.setattr(service, "emails_enabled", lambda: True)
+    monkeypatch.setattr(service, "eligible_after", lambda: None)
+    assert parse_eligible_after("not-a-timestamp") is None
+    assert parse_eligible_after("2026-12-14T17:00:00") is None  # naive → reject
+
+    practice, _doctor = _practice(created_at=datetime.now(timezone.utc))
+    job.perform(str(practice.id), "welcome")
+    assert sent == []
+
+
+def test_valid_cutoff_before_ineligible_at_or_after_eligible(
+    monkeypatch: pytest.MonkeyPatch, sent: list[dict]
+):
+    cutoff = parse_eligible_after("2026-12-14T17:00:00Z")
+    assert cutoff == _TEST_CUTOFF
+    monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ENABLED", True)
+    monkeypatch.setattr(onboarding_config, "ONBOARDING_EMAILS_ELIGIBLE_AFTER", cutoff)
+    monkeypatch.setattr(job, "emails_enabled", lambda: True)
+    monkeypatch.setattr(service, "emails_enabled", lambda: True)
+    monkeypatch.setattr(service, "eligible_after", lambda: cutoff)
+
+    before, _ = _practice(created_at=cutoff - timedelta(seconds=1))
+    at, _ = _practice(created_at=cutoff)
+    after, _ = _practice(created_at=cutoff + timedelta(seconds=1))
+
+    assert service.practice_is_eligible(before) is False
+    assert service.practice_is_eligible(at) is True
+    assert service.practice_is_eligible(after) is True
+
+    job.perform(str(before.id), "welcome")
+    assert sent == []
+    job.perform(str(at.id), "welcome")
+    job.perform(str(after.id), "welcome")
+    assert len(sent) == 2
+
+
 def test_managed_shell_skipped_at_send_time(enable_emails, sent: list[dict]):
     """Skip managed shells even when acquisition_source looks self-serve."""
 
-    practice, _doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
     practice.negotiated_baa_required = True
     practice.save()
 
@@ -158,7 +218,7 @@ def test_managed_shell_skipped_at_send_time(enable_emails, sent: list[dict]):
 def test_managed_practice_gets_nothing(enable_emails, sent: list[dict]):
     practice, _doctor = _practice(
         managed=True,
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1),
+        created_at=_TEST_CUTOFF + timedelta(hours=1),
     )
 
     job.perform(str(practice.id), "welcome")
@@ -169,9 +229,7 @@ def test_managed_practice_gets_nothing(enable_emails, sent: list[dict]):
 
 
 def test_pre_cutoff_practice_gets_nothing(enable_emails, sent: list[dict]):
-    practice, _doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER - timedelta(days=1)
-    )
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF - timedelta(days=1))
 
     job.perform(str(practice.id), "welcome")
     job.perform(str(practice.id), "nudge")
@@ -184,9 +242,7 @@ def test_nudge_skipped_when_upload_exists(enable_emails, sent: list[dict]):
     from app.models.appointment import Appointment
     from app.models.patient import Patient
 
-    practice, doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
     patient = Patient(
         doctor_id=doctor.id,
         name="Synthetic Patient",
@@ -213,9 +269,7 @@ def test_nudge_skipped_when_upload_exists(enable_emails, sent: list[dict]):
 def test_nudge_never_sends_twice(enable_emails, sent: list[dict]):
     from sqlmodel import select
 
-    practice, _doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
 
     job.perform(str(practice.id), "nudge")
     job.perform(str(practice.id), "nudge")
@@ -247,9 +301,7 @@ def test_queue_signup_schedules_welcome_and_delayed_nudge(
     monkeypatch.setattr(job.perform_celery, "delay", _delay)
     monkeypatch.setattr(job.perform_celery, "apply_async", _apply_async)
 
-    practice, _doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
     job.queue_signup_emails(str(practice.id))
 
     assert ("delay", (str(practice.id), "welcome"), {}) in queued
@@ -263,9 +315,7 @@ def test_queue_signup_schedules_welcome_and_delayed_nudge(
 def test_email_bodies_contain_no_note_or_patient_content(
     enable_emails, sent: list[dict]
 ):
-    practice, _doctor = _practice(
-        created_at=ONBOARDING_EMAILS_ELIGIBLE_AFTER + timedelta(hours=1)
-    )
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
     # Poison the practice legal name with words that must never appear if we
     # accidentally interpolated clinical fields (we don't use legal_name).
     practice.legal_name = "Patient Jane Doe SOAP Assessment 2020-01-01"

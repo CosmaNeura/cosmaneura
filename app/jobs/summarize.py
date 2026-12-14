@@ -370,16 +370,16 @@ def _finalize_generated_note(
 def _maybe_queue_first_note_onboarding_email(doctor_id: TypeIDType) -> None:
     """Queue the first-note email only when this is the practice's first note."""
 
-    from app.configuration.onboarding_emails import emails_enabled
-    from app.jobs import onboarding_emails as onboarding_emails_job
-    from app.services.onboarding_emails import practice_is_eligible
-
-    from app.models.practice import Practice, PracticeMember
-    from sqlmodel import col
-
-    if not emails_enabled():
-        return
     try:
+        from app.configuration.onboarding_emails import emails_enabled
+        from app.jobs import onboarding_emails as onboarding_emails_job
+        from app.services.onboarding_emails import practice_is_eligible
+
+        from app.models.practice import Practice, PracticeMember
+        from sqlmodel import col
+
+        if not emails_enabled():
+            return
         with get_session() as session:
             member = session.exec(
                 select(PracticeMember).where(PracticeMember.doctor_id == doctor_id)

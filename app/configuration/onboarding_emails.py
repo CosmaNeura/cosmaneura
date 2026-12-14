@@ -10,15 +10,43 @@ from datetime import datetime, timezone
 
 from decouple import config
 
-# Practices created at or after this instant may receive onboarding emails.
-# Existing rows stay ineligible forever without a backfill or row rewrite.
-ONBOARDING_EMAILS_ELIGIBLE_AFTER = datetime(2026, 12, 14, 17, 0, 0, tzinfo=timezone.utc)
-
 ONBOARDING_EMAILS_ENABLED = config(
     "ONBOARDING_EMAILS_ENABLED", default=False, cast=bool
 )
 
 NUDGE_DELAY_SECONDS = 24 * 60 * 60
+
+
+def parse_eligible_after(raw: object) -> datetime | None:
+    """Parse an ISO-8601 UTC timestamp. Missing/empty/invalid → nobody eligible."""
+
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def load_eligible_after() -> datetime | None:
+    """Read ONBOARDING_EMAILS_ELIGIBLE_AFTER with no baked-in timestamp default."""
+
+    # Empty default only so a missing env var fails closed (nobody eligible),
+    # never so a ship-time instant is assumed.
+    return parse_eligible_after(config("ONBOARDING_EMAILS_ELIGIBLE_AFTER", default=""))
+
+
+ONBOARDING_EMAILS_ELIGIBLE_AFTER = load_eligible_after()
+
+
+def eligible_after() -> datetime | None:
+    return ONBOARDING_EMAILS_ELIGIBLE_AFTER
 
 
 def emails_enabled() -> bool:
