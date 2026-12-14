@@ -16,7 +16,7 @@ MIGRATION_PATH = (
 )
 FOLLOW_UP_REVISION = "5708b4399768"
 PARENT_REVISION = "5f3c9a1e7b24"
-CURRENT_HEAD = "1428fc150406"
+CURRENT_HEAD = "ccb83d9e0dbd"
 FOLLOW_UP_INDEX = "uq_practice_access_audit_stripe_checkout_follow_up"
 REFUND_INDEX = "uq_practice_access_audit_stripe_refund_needed"
 
