@@ -129,11 +129,6 @@ exclude = [
 
     # git worktrees are separate branches, not part of this branch's analysis
     ".worktrees",
-
-    # Cursor Cloud agent runtime home (mise/uv caches, nested CPython trees).
-    # Not present on CI runners; excluding keeps local `just py_lint` scoped to
-    # the same first-party surface CI typechecks.
-    ".cursor",
 ]
 
 [tool.djlint]
