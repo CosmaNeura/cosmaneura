@@ -188,6 +188,7 @@ def test_valid_cutoff_before_ineligible_at_or_after_eligible(
     monkeypatch.setattr(service, "emails_enabled", lambda: True)
     monkeypatch.setattr(service, "eligible_after", lambda: cutoff)
 
+    assert cutoff is not None
     before, _ = _practice(created_at=cutoff - timedelta(seconds=1))
     at, _ = _practice(created_at=cutoff)
     after, _ = _practice(created_at=cutoff + timedelta(seconds=1))
