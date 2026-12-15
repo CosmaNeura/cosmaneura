@@ -1,9 +1,37 @@
 """Separate, default-off authority gate for first-party capture integration."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from decouple import config
+from typeid import TypeID
+from typeid.errors import TypeIDException
+
+
+def _parse_doctor_cohort(value: str) -> frozenset[str]:
+    """Canonical doctor TypeIDs for the staging Lab A/B prose cohort."""
+    if not value.strip():
+        return frozenset()
+    parsed: set[str] = set()
+    for raw_item in value.split(","):
+        item = raw_item.strip()
+        if not item:
+            raise ValueError("prose notes doctor cohort contains an empty entry")
+        type_id = TypeID.from_string(item)
+        if type_id.prefix != "doctor" or str(type_id) != item:
+            raise ValueError("expected a canonical doctor TypeID")
+        parsed.add(item)
+    return frozenset(parsed)
+
+
+def _load_prose_doctor_ids() -> frozenset[str]:
+    try:
+        return _parse_doctor_cohort(
+            config("SCRIBE_PROSE_NOTES_DOCTOR_IDS", default="", cast=str)
+        )
+    except (TypeIDException, ValueError):
+        # Fail closed: a malformed cohort never enables prose notes.
+        return frozenset()
 
 
 @dataclass(frozen=True)
@@ -23,6 +51,9 @@ class ScribeCaptureSettings:
     long_visits_enabled: bool = False
     # Receiver-first; enable only after the prepared admission endpoint is qualified.
     combined_session_preparation_enabled: bool = False
+    # Default off; production stays off. Staging Lab A/B uses the doctor allow-list.
+    prose_notes_enabled: bool = False
+    prose_notes_doctor_ids: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         for origin in self.upload_origins:
@@ -40,6 +71,15 @@ class ScribeCaptureSettings:
                 or "\\" in origin
             ):
                 raise ValueError("Capture uploads require exact HTTPS origins")
+
+    def prose_notes_for(self, doctor_id: object) -> bool:
+        """Server-enforced prose + source-ref path; independent of notes_enabled."""
+        if not self.prose_notes_enabled:
+            return False
+        doctor = str(doctor_id)
+        if not self.prose_notes_doctor_ids:
+            return True
+        return doctor in self.prose_notes_doctor_ids
 
 
 SCRIBE_CAPTURE_SETTINGS = ScribeCaptureSettings(
@@ -61,6 +101,8 @@ SCRIBE_CAPTURE_SETTINGS = ScribeCaptureSettings(
     source_envelopes_enabled=config(
         "SCRIBE_CAPTURE_SOURCE_ENABLED", default=False, cast=bool
     ),
+    prose_notes_enabled=config("SCRIBE_PROSE_NOTES_ENABLED", default=False, cast=bool),
+    prose_notes_doctor_ids=_load_prose_doctor_ids(),
     upload_origins=tuple(
         filter(
             None,

@@ -18,6 +18,7 @@ from uuid import UUID, uuid5
 import orjson
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from typeid import TypeID
+from typeid.errors import TypeIDException
 
 from app.commands import scribe_transcript as ingest
 from app.configuration.openai import DEFAULT_MULTI_MODAL_MODEL, openai
@@ -25,6 +26,7 @@ from app.jobs import summarize
 from app.services import scribe_capture_gap_source as gaps
 from app.services import scribe_capture_history_grounding as history
 from app.services import scribe_capture_plan_grounding as plans
+from app.services import scribe_capture_prose_source_refs as prose_refs
 from app.services import scribe_capture_reviewed_source as reviewed_sources
 from app.services.scribe_capture_admission import (
     AdmissionConflict,
@@ -65,6 +67,7 @@ from app.models.note_type_customization import NoteTypeCustomization
 from app.models.scribe_capture_admission import ScribeCaptureAdmission
 from app.models.scribe_capture_binding import ScribeCaptureBinding
 from app.models.scribe_capture_note_context import ScribeCaptureNoteContext
+from app.models.scribe_capture_note_source_refs import ScribeCaptureNoteSourceRefs
 from app.models.scribe_capture_source_version import ScribeCaptureSourceVersion
 from app.models.scribe_transcript_delivery import (
     LOGICAL_SCRIBE_PRODUCER,
@@ -292,6 +295,32 @@ def capture_response_schema(
     return closed(properties)
 
 
+def capture_prose_response_schema(
+    field_names: tuple[str, ...],
+    prose: prose_refs.ProseNotesGrounding,
+) -> dict[str, Any]:
+    """Closed schema for prose Plan/Objective/History; other fields stay narrative."""
+
+    def closed(properties: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        }
+
+    grounded = set(prose.grounded_fields)
+    fields = closed(
+        {
+            name: {"type": "string", "enum": [""]}
+            if name in grounded
+            else {"type": "string"}
+            for name in field_names
+        }
+    )
+    return closed({"fields": fields, prose_refs.KEY: prose.schema_fragment()})
+
+
 def _has_ros_field(field_names: tuple[str, ...]) -> bool:
     return any(
         re.search(
@@ -472,6 +501,78 @@ def _save_notebook_context(session, scope, note, scratch_notes):
         )
     )
     session.flush()
+
+
+def _save_prose_source_refs(
+    session, scope, note, document: prose_refs.ProseSourceRefsDocument
+):
+    if not document.sections:
+        return
+    admission = session.get(ScribeCaptureAdmission, scope.operation_ref)
+    binding = session.get(ScribeCaptureBinding, admission.binding_id)
+    payload = prose_refs.attach_note_id(document, str(note.id)).response()
+    session.add(
+        ScribeCaptureNoteSourceRefs(
+            binding_id=binding.id,
+            note_id=note.id,
+            payload=payload,
+        )
+    )
+    session.flush()
+
+
+def read_capture_note_source_refs(
+    *,
+    caller: CaptureCaller,
+    binding_ref: str,
+    workspace_id: UUID,
+    expected_session_id: UUID,
+    note_id: str,
+) -> dict[str, Any]:
+    """Return stored prose source refs, or raise when the feature/path is dark."""
+    _enabled(caller)
+    if not caller.capture_settings.prose_notes_enabled:
+        raise CaptureNoteDisabled
+    caller = replace(caller, selected_session_id=expected_session_id)
+    scope = _authorize_note_scope(caller, binding_ref, workspace_id)
+    if scope.session_id != expected_session_id:
+        raise CaptureNoteConflict
+    try:
+        note_ref = TypeID.from_string(note_id)
+    except (TypeError, ValueError, TypeIDException):
+        raise CaptureNoteConflict from None
+    if note_ref.prefix != "visit_note" or str(note_ref) != note_id:
+        raise CaptureNoteConflict
+    with _database() as session:
+        admission = session.get(ScribeCaptureAdmission, scope.operation_ref)
+        if admission is None:
+            raise CaptureNoteConflict
+        binding = session.get(ScribeCaptureBinding, admission.binding_id)
+        if binding is None or binding.workspace_id != workspace_id:
+            raise CaptureNoteConflict
+        note = session.get(AIVisitNote, note_ref)
+        if note is None or str(note.doctor_id) != str(
+            scope.session_request.practitioner_id
+        ):
+            raise CaptureNoteConflict
+        if not caller.capture_settings.prose_notes_for(note.doctor_id):
+            raise CaptureNoteDisabled
+        row = session.exec(
+            select(ScribeCaptureNoteSourceRefs).where(
+                ScribeCaptureNoteSourceRefs.note_id == note.id,
+                ScribeCaptureNoteSourceRefs.binding_id == binding.id,
+            )
+        ).one_or_none()
+        if row is None:
+            raise CaptureNoteDisabled
+        payload = row.payload
+        if (
+            not isinstance(payload, dict)
+            or payload.get("version") != 1
+            or payload.get("note_id") != str(note.id)
+        ):
+            raise CaptureNoteConflict
+        return payload
 
 
 def _source(
@@ -1412,6 +1513,15 @@ async def capture_note(
         plan_grounding.sources,
         patient_only=inputs.customization.subjective_source == "patient_only",
     )
+    prose_grounding = None
+    if caller.capture_settings.prose_notes_for(inputs.doctor.id):
+        candidate = prose_refs.ProseNotesGrounding.for_capture(
+            tuple(inputs.schema.fields),
+            plan_grounding.sources,
+            schema_fields=inputs.schema.fields,
+        )
+        if candidate.grounded_fields:
+            prose_grounding = candidate
     prompt = summarize.build_structured_prompt(
         inputs.transcript,
         None,
@@ -1419,10 +1529,16 @@ async def capture_note(
         inputs.customization,
         action_items="",
         doctor=inputs.doctor,
-        source_indexes=bool(plan_grounding.fields or history_grounding.fields),
+        source_indexes=bool(
+            prose_grounding is not None
+            or plan_grounding.fields
+            or history_grounding.fields
+        ),
     )
     scratch_prompt = scratch_notes.grounding() if scratch_notes else ""
-    if scratch_notes and (plan_grounding.fields or history_grounding.fields):
+    if scratch_notes and (
+        prose_grounding is not None or plan_grounding.fields or history_grounding.fields
+    ):
         scratch_prompt = f"[source {len(plan_grounding.sources)}] " + scratch_prompt
     model_prompt = (
         scratch_prompt
@@ -1437,44 +1553,67 @@ async def capture_note(
             field_names=tuple(inputs.schema.fields),
         )
     )
-    shape = capture_response_schema(
-        tuple(inputs.schema.fields), plan_grounding.fields, history_grounding
-    )
-    if model is not None:
-        generator = model
-        model_prompt += plan_grounding.prompt() + history_grounding.prompt(
-            has_plans=bool(plan_grounding.fields)
+    prose_document: prose_refs.ProseSourceRefsDocument | None = None
+    if prose_grounding is not None:
+        shape = capture_prose_response_schema(
+            tuple(inputs.schema.fields), prose_grounding
         )
-    elif plan_grounding.fields or history_grounding.fields:
-        from app.services.scribe_capture_note_stages import CaptureNoteStages
-
-        generator = CaptureNoteStages(
-            response_schema=shape,
-            plan=plan_grounding,
-            history=history_grounding,
-            model_factory=ConfiguredNoteModel,
-            max_bytes=MAX_MODEL_BYTES,
-            checkpoint=checkpoint,
-        )
+        if model is not None:
+            generator = model
+            model_prompt += prose_grounding.prompt()
+        else:
+            generator = ConfiguredNoteModel(response_schema=shape)
+            model_prompt += prose_grounding.prompt()
     else:
-        generator = ConfiguredNoteModel(response_schema=shape)
+        shape = capture_response_schema(
+            tuple(inputs.schema.fields), plan_grounding.fields, history_grounding
+        )
+        if model is not None:
+            generator = model
+            model_prompt += plan_grounding.prompt() + history_grounding.prompt(
+                has_plans=bool(plan_grounding.fields)
+            )
+        elif plan_grounding.fields or history_grounding.fields:
+            from app.services.scribe_capture_note_stages import CaptureNoteStages
+
+            generator = CaptureNoteStages(
+                response_schema=shape,
+                plan=plan_grounding,
+                history=history_grounding,
+                model_factory=ConfiguredNoteModel,
+                max_bytes=MAX_MODEL_BYTES,
+                checkpoint=checkpoint,
+            )
+        else:
+            generator = ConfiguredNoteModel(response_schema=shape)
     raw = await _model_call(
         generator,
         model_prompt,
         json_output=True,
     )
     try:
-        raw, grounded_history = history_grounding.resolve(
-            raw, max_bytes=MAX_MODEL_BYTES
-        )
-        raw_fields, grounded_plans = plan_grounding.resolve(
-            raw, max_bytes=MAX_MODEL_BYTES
-        )
-    except (plans.PlanGroundingInvalid, history.HistoryGroundingInvalid):
+        if prose_grounding is not None:
+            note, prose_document = prose_grounding.resolve(
+                raw,
+                field_names=tuple(inputs.schema.fields),
+                max_bytes=MAX_MODEL_BYTES,
+            )
+        else:
+            raw, grounded_history = history_grounding.resolve(
+                raw, max_bytes=MAX_MODEL_BYTES
+            )
+            raw_fields, grounded_plans = plan_grounding.resolve(
+                raw, max_bytes=MAX_MODEL_BYTES
+            )
+            note = _validated_note(raw_fields, inputs.schema.fields)
+            note.update(grounded_plans)
+            note.update(grounded_history)
+    except (
+        plans.PlanGroundingInvalid,
+        history.HistoryGroundingInvalid,
+        prose_refs.ProseSourceRefsInvalid,
+    ):
         raise CaptureNoteUnconfirmed from None
-    note = _validated_note(raw_fields, inputs.schema.fields)
-    note.update(grounded_plans)
-    note.update(grounded_history)
     note = history.with_medication_verification_limit(
         note, plan_fields=plan_grounding.fields
     )
@@ -1482,6 +1621,12 @@ async def capture_note(
     # Apply the same complete-note bounds before any storage/finalization.
     note = _validated_note(orjson.dumps(note).decode(), inputs.schema.fields)
     await checkpoint()
+
+    def persist_provenance(session: Session, saved: AIVisitNote) -> None:
+        _save_notebook_context(session, scope, saved, scratch_notes)
+        if prose_document is not None:
+            _save_prose_source_refs(session, scope, saved, prose_document)
+
     summarize._finalize_generated_note(
         trigger=inputs.transcript,
         schema=inputs.schema,
@@ -1492,11 +1637,9 @@ async def capture_note(
         **(
             {
                 "replace_note_ref": inputs.base_note_ref,
-                "persist_provenance": lambda session, saved: _save_notebook_context(
-                    session, scope, saved, scratch_notes
-                ),
+                "persist_provenance": persist_provenance,
             }
-            if scratch_notes
+            if scratch_notes is not None or prose_document is not None
             else {}
         ),
     )
