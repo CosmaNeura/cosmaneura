@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { MemoryRouter } from "react-router"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { PracticeStatus } from "~/lib/practice-api"
+import { getPractice } from "~/lib/practice-api"
 
 import { AllSetStep, BiographyStep } from "./onboarding"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const client = vi.hoisted(() => ({
   updateSettingsData: vi.fn(),
@@ -16,6 +18,11 @@ vi.mock("~/configuration/client", async (importOriginal) => ({
 
 const toast = vi.hoisted(() => vi.fn())
 vi.mock("~/hooks/use-toast", () => ({ toast }))
+
+vi.mock("~/lib/practice-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/lib/practice-api")>()),
+  getPractice: vi.fn(),
+}))
 
 const joinPanel = vi.hoisted(() => ({
   lastProps: null as null | {
@@ -37,7 +44,7 @@ vi.mock("~/components/shared/PracticeJoinPanel", () => ({
     return (
       <div data-testid="practice-join-panel">
         <button type="button" data-testid="onboarding-checkout-cta">
-          Reactivate Cosmas
+          Start your 14-day trial
         </button>
         <span data-testid="onboarding-checkout-return">
           {props.billingReturnTo ?? ""}
@@ -81,12 +88,25 @@ function practice(overrides: Partial<PracticeStatus> = {}): PracticeStatus {
   }
 }
 
+function renderAllSet(status: PracticeStatus, entry = "/onboarding") {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <AllSetStep practice={status} />
+    </MemoryRouter>,
+  )
+}
+
 beforeEach(() => {
   window.history.replaceState({}, "", "/onboarding")
   client.updateSettingsData.mockReset()
   client.completeOnboarding.mockReset()
   toast.mockReset()
   joinPanel.lastProps = null
+  vi.mocked(getPractice).mockReset()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 function fillBiography(text: string) {
@@ -155,14 +175,12 @@ describe("onboarding final step", () => {
       data: null,
       error: undefined,
     })
-    render(
-      <AllSetStep
-        practice={practice({
-          entitled: false,
-          billing_exempt: false,
-          billing_exempt_active: false,
-        })}
-      />,
+    renderAllSet(
+      practice({
+        entitled: false,
+        billing_exempt: false,
+        billing_exempt_active: false,
+      }),
     )
     expect(
       screen.getByRole("heading", { name: "Your practice setup is saved" }),
@@ -200,7 +218,7 @@ describe("onboarding final step", () => {
       trial_ends_at: null,
       subscription_status: null,
     })
-    render(<AllSetStep practice={status} />)
+    renderAllSet(status)
 
     expect(screen.getByTestId("onboarding-checkout-cta")).toBeInTheDocument()
     expect(screen.getByTestId("onboarding-checkout-return")).toHaveTextContent(
@@ -215,9 +233,77 @@ describe("onboarding final step", () => {
     expect(
       screen.queryByRole("button", { name: "Review billing" }),
     ).not.toBeInTheDocument()
-    expect(screen.getByText(/start your 14-day trial/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/start your 14-day trial before clinical tools/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /start your 14-day trial/i }),
+    ).toBeInTheDocument()
     expect(screen.queryByText(/isn't open yet/i)).not.toBeInTheDocument()
     expect(client.completeOnboarding).not.toHaveBeenCalled()
+  })
+
+  it("shows confirming state on billing=success instead of Checkout, then Go to Cosmas once entitled", async () => {
+    vi.useFakeTimers()
+    const pending = practice({
+      entitled: false,
+      billing_exempt: false,
+      billing_exempt_active: false,
+      billing_enabled: true,
+      checkout_required: true,
+      billing_checkout_available_at: null,
+      billing_checkout_resumable: false,
+      trial_ends_at: null,
+      subscription_status: null,
+    })
+    const confirmed = practice({
+      ...pending,
+      entitled: true,
+      subscription_status: "trialing",
+      billing_subscription_manageable: true,
+      trial_ends_at: "2099-01-01T00:00:00Z",
+    })
+    vi.mocked(getPractice).mockResolvedValue(confirmed)
+    client.completeOnboarding.mockResolvedValue({
+      data: null,
+      error: undefined,
+    })
+
+    renderAllSet(pending, "/onboarding?billing=success")
+
+    expect(
+      screen.getByText(/confirming your subscription/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId("onboarding-checkout-cta"),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Go to Cosmas" }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/start your 14-day trial/i),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500)
+    })
+
+    expect(getPractice).toHaveBeenCalled()
+    expect(
+      screen.getByRole("heading", { name: "You're all set!" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Go to Cosmas" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId("onboarding-checkout-cta"),
+    ).not.toBeInTheDocument()
+
+    vi.useRealTimers()
+    fireEvent.click(screen.getByRole("button", { name: "Go to Cosmas" }))
+    await waitFor(() =>
+      expect(client.completeOnboarding).toHaveBeenCalledOnce(),
+    )
   })
 
   it("keeps billing-disabled checkout_required practices on today's recovery path", async () => {
@@ -225,16 +311,14 @@ describe("onboarding final step", () => {
       data: null,
       error: undefined,
     })
-    render(
-      <AllSetStep
-        practice={practice({
-          entitled: false,
-          billing_exempt: false,
-          billing_exempt_active: false,
-          billing_enabled: false,
-          checkout_required: true,
-        })}
-      />,
+    renderAllSet(
+      practice({
+        entitled: false,
+        billing_exempt: false,
+        billing_exempt_active: false,
+        billing_enabled: false,
+        checkout_required: true,
+      }),
     )
     expect(joinPanel.lastProps?.showBillingActions).toBeFalsy()
     expect(
@@ -243,6 +327,10 @@ describe("onboarding final step", () => {
     expect(
       screen.getByRole("button", { name: "Review billing" }),
     ).toBeInTheDocument()
+    expect(screen.getByText(/isn't open yet/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/start your 14-day trial/i),
+    ).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Review billing" }))
     await waitFor(() =>
       expect(client.completeOnboarding).toHaveBeenCalledOnce(),
@@ -250,16 +338,14 @@ describe("onboarding final step", () => {
   })
 
   it("keeps lapsed-payment onboarding copy when a trial already ended", async () => {
-    render(
-      <AllSetStep
-        practice={practice({
-          entitled: false,
-          billing_exempt: false,
-          billing_exempt_active: false,
-          billing_enabled: true,
-          trial_ends_at: "2026-01-01T00:00:00Z",
-        })}
-      />,
+    renderAllSet(
+      practice({
+        entitled: false,
+        billing_exempt: false,
+        billing_exempt_active: false,
+        billing_enabled: true,
+        trial_ends_at: "2026-01-01T00:00:00Z",
+      }),
     )
     expect(screen.getByText(/billing needs attention/i)).toBeInTheDocument()
     expect(screen.queryByText(/isn't open yet/i)).not.toBeInTheDocument()
@@ -269,11 +355,7 @@ describe("onboarding final step", () => {
   })
 
   it("directs an unentitled workforce member without failed-payment wording", async () => {
-    render(
-      <AllSetStep
-        practice={practice({ entitled: false, role: "workforce" })}
-      />,
-    )
+    renderAllSet(practice({ entitled: false, role: "workforce" }))
     expect(
       screen.getByText(/we'll be in touch to finish setup/i),
     ).toBeInTheDocument()
@@ -290,15 +372,13 @@ describe("onboarding final step", () => {
   })
 
   it("directs a lapsed-trial workforce member to their practice owner", async () => {
-    render(
-      <AllSetStep
-        practice={practice({
-          entitled: false,
-          role: "workforce",
-          billing_enabled: true,
-          trial_ends_at: "2026-01-01T00:00:00Z",
-        })}
-      />,
+    renderAllSet(
+      practice({
+        entitled: false,
+        role: "workforce",
+        billing_enabled: true,
+        trial_ends_at: "2026-01-01T00:00:00Z",
+      }),
     )
     expect(
       screen.getByText(/practice owner needs to restore billing/),
@@ -306,13 +386,11 @@ describe("onboarding final step", () => {
   })
 
   it("keeps server-confirmed pilot access ready without a practice subscription", async () => {
-    render(
-      <AllSetStep
-        practice={practice({
-          entitled: false,
-          pilot_access_grant_active: true,
-        })}
-      />,
+    renderAllSet(
+      practice({
+        entitled: false,
+        pilot_access_grant_active: true,
+      }),
     )
     expect(
       screen.getByRole("heading", { name: "You're all set!" }),
@@ -328,7 +406,7 @@ describe("onboarding final step", () => {
       data: null,
       error: undefined,
     })
-    render(<AllSetStep practice={practice()} />)
+    renderAllSet(practice())
 
     fireEvent.click(screen.getByRole("button", { name: "Go to Cosmas" }))
 
@@ -343,7 +421,7 @@ describe("onboarding final step", () => {
           "Name or join a practice and accept the BAA before using Cosmas.",
       },
     })
-    render(<AllSetStep practice={practice()} />)
+    renderAllSet(practice())
 
     fireEvent.click(screen.getByRole("button", { name: "Go to Cosmas" }))
 
@@ -363,7 +441,7 @@ describe("onboarding final step", () => {
       error: { detail: "x" },
     })
     const start = window.location.href
-    render(<AllSetStep practice={practice()} />)
+    renderAllSet(practice())
 
     fireEvent.click(screen.getByRole("button", { name: "Go to Cosmas" }))
 

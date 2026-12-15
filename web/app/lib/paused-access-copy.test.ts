@@ -107,6 +107,26 @@ describe("PausedAccessCopy", () => {
     ).toMatch(/isn't open yet/i)
   })
 
+  it("keeps old onboarding copy when checkout_required but billing is off", () => {
+    const billingOff = practice({
+      billing_enabled: false,
+      checkout_required: true,
+      trial_ends_at: null,
+    })
+    expect(PausedAccessCopy.onboardingMessage(billingOff)).toMatch(
+      /isn't open yet.*finish setup/i,
+    )
+    expect(PausedAccessCopy.onboardingMessage(billingOff)).not.toMatch(
+      /start your 14-day trial/i,
+    )
+    expect(
+      PausedAccessCopy.onboardingMessage({
+        ...billingOff,
+        role: "workforce",
+      }),
+    ).toMatch(/we'll be in touch to finish setup/i)
+  })
+
   it("keeps lapsed-payment onboarding copy when a trial or subscription existed", () => {
     const lapsed = practice({
       billing_enabled: true,
@@ -156,7 +176,26 @@ describe("PausedAccessCopy", () => {
     expect(PausedAccessCopy.panelBody(checkoutRequired)).not.toMatch(
       /isn't open yet/i,
     )
+    expect(PausedAccessCopy.panelBody(checkoutRequired)).not.toMatch(
+      /existing records remain stored/i,
+    )
     expect(PausedAccessCopy.panelBody(practice())).toMatch(/isn't open yet/i)
+  })
+
+  it("keeps old panel copy when checkout_required but billing is off", () => {
+    const billingOff = practice({
+      billing_enabled: false,
+      checkout_required: true,
+    })
+    expect(PausedAccessCopy.panelBody(billingOff)).toMatch(
+      /isn't open yet.*finish setup/i,
+    )
+    expect(PausedAccessCopy.panelBody(billingOff)).toMatch(
+      /existing records remain stored/i,
+    )
+    expect(PausedAccessCopy.panelBody(billingOff)).not.toMatch(
+      /start your 14-day trial/i,
+    )
   })
 
   it("keeps paused-access panel copy for a real lapsed trial or payment", () => {

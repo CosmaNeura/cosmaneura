@@ -64,6 +64,13 @@ describe("billingCheckoutPaths", () => {
     })
   })
 
+  it("returns Checkout straight to onboarding so billing=success is not dropped", () => {
+    expect(billingCheckoutPaths("/onboarding")).toEqual({
+      successPath: "/onboarding?billing=success",
+      cancelPath: "/onboarding?billing=cancelled",
+    })
+  })
+
   it("falls back to notes for an off-site return destination", () => {
     expect(billingCheckoutPaths("https://evil.example")).toEqual({
       successPath: "/settings?billing=success&returnTo=%2Fnotes",

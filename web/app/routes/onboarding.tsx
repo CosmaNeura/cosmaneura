@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
-import { href, redirect } from "react-router"
+import { href, redirect, useSearchParams } from "react-router"
 import { z } from "zod"
 
 import { ArrowRight, Building2, UserRound } from "lucide-react"
@@ -12,6 +12,7 @@ import { ViewAsRouteGuard } from "~/components/ViewAsRouteGuard"
 import { BrandLogo } from "~/components/brand/BrandLogo"
 import { Icons } from "~/components/icons"
 import { AnimatedCheckmark } from "~/components/shared/AnimatedCheckmark"
+import { BillingReturnNotice } from "~/components/shared/BillingReturnNotice"
 import { ImageDropzone } from "~/components/shared/ImageDropzone"
 import { PracticeJoinPanel } from "~/components/shared/PracticeJoinPanel"
 import { PracticeAccessEndingNotice } from "~/components/shared/PracticeMemberAccess"
@@ -1073,7 +1074,13 @@ function OptionalSetup({
   zoomEnabled: boolean
   practice: PracticeStatus
 }) {
-  const [step, setStep] = useState<OptionalStep>("choice")
+  const [searchParams] = useSearchParams()
+  const billingReturn = searchParams.get("billing")
+  const [step, setStep] = useState<OptionalStep>(() =>
+    billingReturn === "success" || billingReturn === "cancelled"
+      ? "allset"
+      : "choice",
+  )
 
   if (step === "choice") {
     return (
@@ -1421,15 +1428,26 @@ function ZoomStep({
   )
 }
 
-export function AllSetStep({ practice }: { practice: PracticeStatus }) {
+export function AllSetStep({
+  practice: initialPractice,
+}: {
+  practice: PracticeStatus
+}) {
+  const [searchParams] = useSearchParams()
+  const billingResult = searchParams.get("billing")
+  const [practice, setPractice] = useState(initialPractice)
   const [loading, setLoading] = useState(false)
   const accessReady = practice.entitled || practice.pilot_access_grant_active
+  const awaitingBillingConfirmation =
+    billingResult === "success" && !accessReady
   // New public self-serve practices: Checkout is the path forward. Do not
   // call complete-onboarding first (402) or bounce through Settings recovery.
   // Gate on checkout_required + billing_enabled only — do not require
-  // billing_checkout_available_at (production leaves it null).
+  // billing_checkout_available_at (production leaves it null). Hide Checkout
+  // while Stripe confirmation is in flight after return.
   const needsCheckout =
     !accessReady &&
+    !awaitingBillingConfirmation &&
     practice.role === "owner" &&
     practice.checkout_required &&
     practice.billing_enabled
@@ -1437,7 +1455,7 @@ export function AllSetStep({ practice }: { practice: PracticeStatus }) {
   async function handleGoToCosmas() {
     // Checkout-required owners use PracticeJoinPanel; never complete-onboarding
     // before Checkout succeeds.
-    if (needsCheckout) return
+    if (needsCheckout || awaitingBillingConfirmation) return
 
     setLoading(true)
     const { error } = await completeOnboarding()
@@ -1471,20 +1489,33 @@ export function AllSetStep({ practice }: { practice: PracticeStatus }) {
         transition={{ delay: 0.7, duration: 0.4 }}
         className="flex w-full flex-col items-center gap-3"
       >
-        <h2 className="text-3xl font-bold">
-          {accessReady ? "You're all set!" : "Your practice setup is saved"}
-        </h2>
-        <p className="text-muted-foreground max-w-md text-base">
-          {accessReady
-            ? "Your practice is on the Cosmaneura Inc BAA. Cosmas is ready."
-            : PausedAccessCopy.onboardingMessage(practice)}
-        </p>
-        <PracticeJoinPanel
-          practice={practice}
-          showBillingActions={needsCheckout}
-          billingReturnTo={needsCheckout ? "/onboarding" : undefined}
-        />
-        {needsCheckout ? null : (
+        {billingResult === "success" || billingResult === "cancelled" ? (
+          <div className="w-full text-left">
+            <BillingReturnNotice
+              practice={practice}
+              onPracticeChange={setPractice}
+              suppressContinue
+            />
+          </div>
+        ) : null}
+        {awaitingBillingConfirmation ? null : (
+          <>
+            <h2 className="text-3xl font-bold">
+              {accessReady ? "You're all set!" : "Your practice setup is saved"}
+            </h2>
+            <p className="text-muted-foreground max-w-md text-base">
+              {accessReady
+                ? "Your practice is on the Cosmaneura Inc BAA. Cosmas is ready."
+                : PausedAccessCopy.onboardingMessage(practice)}
+            </p>
+            <PracticeJoinPanel
+              practice={practice}
+              showBillingActions={needsCheckout}
+              billingReturnTo={needsCheckout ? "/onboarding" : undefined}
+            />
+          </>
+        )}
+        {needsCheckout || awaitingBillingConfirmation ? null : (
           <Button
             size="lg"
             onClick={handleGoToCosmas}

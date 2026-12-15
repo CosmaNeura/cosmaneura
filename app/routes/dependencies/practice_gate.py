@@ -119,7 +119,7 @@ class EntitlementDenialCopy:
             subscription_status=subscription_status,
             trial_ends_at=trial_ends_at,
         ):
-            if checkout_required:
+            if checkout_required and billing_enabled:
                 return EntitlementDenialCopy.CHECKOUT_REQUIRED
             return EntitlementDenialCopy.SETUP_PENDING
         return EntitlementDenialCopy.LAPSED
@@ -128,14 +128,15 @@ class EntitlementDenialCopy:
     def for_doctor(doctor: Doctor) -> str:
         """Gate copy from practice trial/subscription state only.
 
-        Acquisition readiness (`stripe_billing_configured`) stays off this
-        call path so isolated source-extraction harnesses and the Stripe
-        readiness trace inventory are unchanged. Web copy still uses
-        ``billing_enabled`` from the practice payload.
-
         Checkout-required practices that have never opened a trial get
-        trial-start wording; managed and existing practices keep SETUP_PENDING
-        or LAPSED exactly as before.
+        trial-start wording only when acquisition billing is actually on
+        (same gate as the web ``billing_enabled`` payload). Managed,
+        billing-disabled, and existing practices keep SETUP_PENDING or
+        LAPSED exactly as before.
+
+        ``stripe_billing_configured`` is imported lazily inside this branch
+        so isolated source-extraction harnesses that load only
+        ``require_practice_in_force`` stay unchanged.
         """
 
         member = PracticeMember.get(doctor_id=doctor.id)
@@ -144,7 +145,12 @@ class EntitlementDenialCopy:
             return EntitlementDenialCopy.SETUP_PENDING
         if practice.subscription_status is None and practice.trial_ends_at is None:
             if practice.checkout_required_at is not None:
-                return EntitlementDenialCopy.CHECKOUT_REQUIRED
+                # Lazy import: keep acquisition readiness off the module import
+                # graph used by isolated practice-gate harnesses.
+                from app.configuration.stripe import stripe_billing_configured
+
+                if stripe_billing_configured():
+                    return EntitlementDenialCopy.CHECKOUT_REQUIRED
             return EntitlementDenialCopy.SETUP_PENDING
         return EntitlementDenialCopy.LAPSED
 

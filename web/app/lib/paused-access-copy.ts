@@ -24,7 +24,7 @@ export class PausedAccessCopy {
   static onboardingMessage(practice: BillingCopyFields): string {
     const owner = practice.role === "owner"
     if (PausedAccessCopy.isSetupPending(practice)) {
-      if (practice.checkout_required) {
+      if (practice.checkout_required && practice.billing_enabled) {
         return owner
           ? "Your practice is on the Cosmaneura Inc BAA. Start your 14-day trial before clinical tools can open."
           : "Your practice setup is saved. Your practice owner needs to start the 14-day trial before clinical tools can open."
@@ -44,13 +44,22 @@ export class PausedAccessCopy {
       : "Practice access is paused"
   }
 
+  /** Never-started self-serve Checkout — not a lapsed or existing practice. */
+  static isNeverStartedCheckout(practice: BillingCopyFields): boolean {
+    return (
+      practice.checkout_required &&
+      practice.billing_enabled &&
+      PausedAccessCopy.isSetupPending(practice)
+    )
+  }
+
   static panelBody(practice: BillingCopyFields): string {
     const owner = practice.role === "owner"
     if (PausedAccessCopy.isSetupPending(practice)) {
-      if (practice.checkout_required) {
+      if (PausedAccessCopy.isNeverStartedCheckout(practice)) {
         return owner
-          ? "Start your 14-day trial to finish setup. Your existing records remain stored and unchanged."
-          : "Your practice owner needs to start the 14-day trial. Your existing records remain stored and unchanged."
+          ? "Start your 14-day trial to finish setup."
+          : "Your practice owner needs to start the 14-day trial."
       }
       return owner
         ? "Billing isn't open yet. We'll be in touch to finish setup. Your existing records remain stored and unchanged."

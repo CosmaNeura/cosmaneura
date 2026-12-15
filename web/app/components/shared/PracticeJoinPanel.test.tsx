@@ -422,6 +422,7 @@ describe("PracticeJoinPanel checkout_required marker", () => {
 
   it("shows Checkout for the production new-practice shape without billing_checkout_available_at", () => {
     // Production test account: billing on, checkout required, available_at null.
+    // Exact prod field values (billing_checkout_renewable maps to resumable false).
     const status = practice({
       billing_enabled: true,
       checkout_required: true,
@@ -443,8 +444,40 @@ describe("PracticeJoinPanel checkout_required marker", () => {
       />,
     )
     expect(
-      screen.getByRole("button", { name: /reactivate cosmas/i }),
+      screen.getByRole("button", { name: /start your 14-day trial/i }),
     ).toBeEnabled()
+    expect(
+      screen.queryByRole("button", { name: /reactivate cosmas/i }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/start your 14-day trial to finish setup/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/existing records remain stored/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it("keeps Reactivate wording for a lapsed checkout-required practice", () => {
+    const status = practice({
+      billing_enabled: true,
+      checkout_required: true,
+      entitled: false,
+      trial_ends_at: "2026-08-01T00:00:00Z",
+      subscription_status: null,
+      billing_exempt: false,
+      billing_exempt_active: false,
+    })
+    expect(billingActionKind(status, NOW)).toBe("checkout")
+    render(<PracticeJoinPanel practice={status} showBillingActions />)
+    expect(
+      screen.getByRole("button", { name: /reactivate cosmas/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: /start your 14-day trial/i }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/existing records remain stored/i),
+    ).toBeInTheDocument()
   })
 
   it("still offers Checkout to a lapsed unmarked practice", () => {
@@ -458,6 +491,9 @@ describe("PracticeJoinPanel checkout_required marker", () => {
     render(<PracticeJoinPanel practice={status} showBillingActions />)
     expect(
       screen.getByRole("button", { name: /reactivate cosmas/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/existing records remain stored/i),
     ).toBeInTheDocument()
   })
 

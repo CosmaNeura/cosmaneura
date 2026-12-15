@@ -82,6 +82,12 @@ class TestEntitlementDenialCopy:
             trial_ends_at=None,
             checkout_required=True,
         )
+        checkout_billing_off = EntitlementDenialCopy.detail(
+            billing_enabled=False,
+            subscription_status=None,
+            trial_ends_at=None,
+            checkout_required=True,
+        )
         lapsed = EntitlementDenialCopy.detail(
             billing_enabled=True,
             subscription_status=None,
@@ -94,6 +100,9 @@ class TestEntitlementDenialCopy:
         assert checkout == EntitlementDenialCopy.CHECKOUT_REQUIRED
         assert "start your 14-day trial" in checkout.lower()
         assert "isn't open yet" not in checkout
+        assert checkout_billing_off == EntitlementDenialCopy.SETUP_PENDING
+        assert "isn't open yet" in checkout_billing_off
+        assert "start your 14-day trial" not in checkout_billing_off.lower()
         assert lapsed == EntitlementDenialCopy.LAPSED
         assert "free trial has ended" in lapsed
         assert setup != lapsed
@@ -126,6 +135,10 @@ class TestEntitlementDenialCopy:
             "get",
             lambda **_kwargs: SimpleNamespace(practice_id="practice_synthetic"),
         )
+        monkeypatch.setattr(
+            "app.configuration.stripe.stripe_billing_configured",
+            lambda: True,
+        )
 
         monkeypatch.setattr(
             practice_gate.Practice,
@@ -137,6 +150,19 @@ class TestEntitlementDenialCopy:
             == EntitlementDenialCopy.CHECKOUT_REQUIRED
         )
 
+        monkeypatch.setattr(
+            "app.configuration.stripe.stripe_billing_configured",
+            lambda: False,
+        )
+        assert (
+            EntitlementDenialCopy.for_doctor(doctor)
+            == EntitlementDenialCopy.SETUP_PENDING
+        )
+
+        monkeypatch.setattr(
+            "app.configuration.stripe.stripe_billing_configured",
+            lambda: True,
+        )
         monkeypatch.setattr(
             practice_gate.Practice,
             "get",

@@ -268,7 +268,7 @@ export function getBaaAcceptances() {
 // Both billing endpoints return a Stripe-hosted URL to send the browser to.
 // They stay reachable after the trial lapses (the 402 gate exempts them).
 export function billingCheckoutPaths(returnTo?: string | null) {
-  const buildPaths = (safeReturnTo: string) => {
+  const buildSettingsPaths = (safeReturnTo: string) => {
     const successParams = new URLSearchParams({
       billing: "success",
       returnTo: safeReturnTo,
@@ -283,14 +283,26 @@ export function billingCheckoutPaths(returnTo?: string | null) {
     }
   }
 
-  const paths = buildPaths(safeBillingReturnTo(returnTo))
+  const safeReturnTo = safeBillingReturnTo(returnTo)
+  // Onboarding sits outside the authenticated layout. Returning through
+  // /settings while onboarding is incomplete redirects to bare /onboarding
+  // and drops billing=success, so confirming never runs. Send Checkout
+  // straight back to onboarding instead.
+  if (safeReturnTo === "/onboarding") {
+    return {
+      successPath: "/onboarding?billing=success",
+      cancelPath: "/onboarding?billing=cancelled",
+    }
+  }
+
+  const paths = buildSettingsPaths(safeReturnTo)
   // The backend intentionally caps Stripe redirect paths at 200 characters.
   // Preserve normal deep links, but never turn an unusually long current URL
   // into a failed Checkout request.
   if (paths.successPath.length <= 200 && paths.cancelPath.length <= 200) {
     return paths
   }
-  return buildPaths("/notes")
+  return buildSettingsPaths("/notes")
 }
 
 export function createBillingCheckout(returnTo?: string | null) {
