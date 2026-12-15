@@ -183,6 +183,7 @@ async def test_setting_off_keeps_draft_receipt_closed_and_source_refs_404(
     assert sorted(payload) == expected["closed_keys"]
     assert "sections" not in payload and "turns" not in payload
     assert prose.KEY not in payload
+    assert draft.note_ref is not None
 
     with pytest.raises(notes.CaptureNoteDisabled):
         notes.read_capture_note_source_refs(
@@ -303,6 +304,7 @@ async def test_prose_path_stores_refs_and_never_blanks_sections(
     draft = await notes.capture_note(**kwargs)
     assert draft.status == "draft"
     assert draft.fields is not None
+    assert draft.note_ref is not None
     # Unsupported model prose falls back to exact quotes, never blanks.
     assert "I deny fever and chills." in draft.fields["History"]
     assert "I take metformin 500 mg twice daily." in draft.fields["Objective"]
@@ -401,6 +403,8 @@ async def test_prose_supported_sentence_kept(admission_case, monkeypatch):
 
     kwargs["model"].complete = complete
     draft = await notes.capture_note(**kwargs)
+    assert draft.fields is not None
+    assert draft.note_ref is not None
     assert "The patient denies fever and chills." in draft.fields["History"]
     assert draft.fields["Plan"] == "The clinician plans physical therapy in 2 weeks."
     assert draft.fields["History"].strip() and draft.fields["Plan"].strip()
