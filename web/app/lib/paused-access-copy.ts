@@ -2,12 +2,18 @@ import type { PracticeStatus } from "~/lib/practice-api"
 
 type BillingCopyFields = Pick<
   PracticeStatus,
-  "billing_enabled" | "subscription_status" | "trial_ends_at" | "role"
+  | "billing_enabled"
+  | "subscription_status"
+  | "trial_ends_at"
+  | "role"
+  | "checkout_required"
 >
 
 /**
  * Honest pause/setup copy for unentitled practices.
  * Distinguishes billing that never opened from a real lapsed trial or payment.
+ * Checkout-required self-serve practices get trial-start wording instead of
+ * "billing isn't open yet"; managed and existing practices keep today's copy.
  */
 export class PausedAccessCopy {
   static isSetupPending(practice: BillingCopyFields): boolean {
@@ -18,6 +24,11 @@ export class PausedAccessCopy {
   static onboardingMessage(practice: BillingCopyFields): string {
     const owner = practice.role === "owner"
     if (PausedAccessCopy.isSetupPending(practice)) {
+      if (practice.checkout_required) {
+        return owner
+          ? "Your practice is on the Cosmaneura Inc BAA. Start your 14-day trial before clinical tools can open."
+          : "Your practice setup is saved. Your practice owner needs to start the 14-day trial before clinical tools can open."
+      }
       return owner
         ? "Your practice is on the Cosmaneura Inc BAA. Billing isn't open yet — we'll be in touch to finish setup before clinical tools can open."
         : "Your practice setup is saved. We'll be in touch to finish setup before clinical tools can open."
@@ -36,6 +47,11 @@ export class PausedAccessCopy {
   static panelBody(practice: BillingCopyFields): string {
     const owner = practice.role === "owner"
     if (PausedAccessCopy.isSetupPending(practice)) {
+      if (practice.checkout_required) {
+        return owner
+          ? "Start your 14-day trial to finish setup. Your existing records remain stored and unchanged."
+          : "Your practice owner needs to start the 14-day trial. Your existing records remain stored and unchanged."
+      }
       return owner
         ? "Billing isn't open yet. We'll be in touch to finish setup. Your existing records remain stored and unchanged."
         : "We'll be in touch to finish setup. Your practice owner will hear from us; your existing records remain stored and unchanged."

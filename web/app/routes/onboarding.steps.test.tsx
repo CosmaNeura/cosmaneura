@@ -16,8 +16,35 @@ vi.mock("~/configuration/client", async (importOriginal) => ({
 
 const toast = vi.hoisted(() => vi.fn())
 vi.mock("~/hooks/use-toast", () => ({ toast }))
+
+const joinPanel = vi.hoisted(() => ({
+  lastProps: null as null | {
+    practice: PracticeStatus
+    showBillingActions?: boolean
+    billingReturnTo?: string
+  },
+}))
 vi.mock("~/components/shared/PracticeJoinPanel", () => ({
-  PracticeJoinPanel: () => null,
+  PracticeJoinPanel: (props: {
+    practice: PracticeStatus
+    showBillingActions?: boolean
+    billingReturnTo?: string
+  }) => {
+    joinPanel.lastProps = props
+    if (!props.showBillingActions) {
+      return <div data-testid="practice-join-panel" />
+    }
+    return (
+      <div data-testid="practice-join-panel">
+        <button type="button" data-testid="onboarding-checkout-cta">
+          Reactivate Cosmas
+        </button>
+        <span data-testid="onboarding-checkout-return">
+          {props.billingReturnTo ?? ""}
+        </span>
+      </div>
+    )
+  },
 }))
 
 function practice(overrides: Partial<PracticeStatus> = {}): PracticeStatus {
@@ -59,6 +86,7 @@ beforeEach(() => {
   client.updateSettingsData.mockReset()
   client.completeOnboarding.mockReset()
   toast.mockReset()
+  joinPanel.lastProps = null
 })
 
 function fillBiography(text: string) {
@@ -146,6 +174,7 @@ describe("onboarding final step", () => {
     expect(
       screen.queryByText(/billing needs attention/i),
     ).not.toBeInTheDocument()
+    expect(joinPanel.lastProps?.showBillingActions).toBeFalsy()
     fireEvent.click(screen.getByRole("button", { name: "Review billing" }))
     await waitFor(() => expect(window.location.pathname).toBe("/settings"))
     expect(new URLSearchParams(window.location.search).get("billing")).toBe(
@@ -155,6 +184,69 @@ describe("onboarding final step", () => {
       "/notes",
     )
     expect(client.completeOnboarding).toHaveBeenCalledOnce()
+  })
+
+  it("offers Checkout on the final step for checkout_required + billing without complete-onboarding", () => {
+    // Exact production test-account shape: Stripe is configured; only UI path
+    // was broken. billing_checkout_available_at stays null on purpose.
+    const status = practice({
+      entitled: false,
+      billing_exempt: false,
+      billing_exempt_active: false,
+      billing_enabled: true,
+      checkout_required: true,
+      billing_checkout_available_at: null,
+      billing_checkout_resumable: false,
+      trial_ends_at: null,
+      subscription_status: null,
+    })
+    render(<AllSetStep practice={status} />)
+
+    expect(screen.getByTestId("onboarding-checkout-cta")).toBeInTheDocument()
+    expect(screen.getByTestId("onboarding-checkout-return")).toHaveTextContent(
+      "/onboarding",
+    )
+    expect(joinPanel.lastProps).toEqual(
+      expect.objectContaining({
+        showBillingActions: true,
+        billingReturnTo: "/onboarding",
+      }),
+    )
+    expect(
+      screen.queryByRole("button", { name: "Review billing" }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByText(/start your 14-day trial/i)).toBeInTheDocument()
+    expect(screen.queryByText(/isn't open yet/i)).not.toBeInTheDocument()
+    expect(client.completeOnboarding).not.toHaveBeenCalled()
+  })
+
+  it("keeps billing-disabled checkout_required practices on today's recovery path", async () => {
+    client.completeOnboarding.mockResolvedValue({
+      data: null,
+      error: undefined,
+    })
+    render(
+      <AllSetStep
+        practice={practice({
+          entitled: false,
+          billing_exempt: false,
+          billing_exempt_active: false,
+          billing_enabled: false,
+          checkout_required: true,
+        })}
+      />,
+    )
+    expect(joinPanel.lastProps?.showBillingActions).toBeFalsy()
+    expect(
+      screen.queryByTestId("onboarding-checkout-cta"),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Review billing" }),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Review billing" }))
+    await waitFor(() =>
+      expect(client.completeOnboarding).toHaveBeenCalledOnce(),
+    )
   })
 
   it("keeps lapsed-payment onboarding copy when a trial already ended", async () => {
@@ -171,6 +263,9 @@ describe("onboarding final step", () => {
     )
     expect(screen.getByText(/billing needs attention/i)).toBeInTheDocument()
     expect(screen.queryByText(/isn't open yet/i)).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/start your 14-day trial/i),
+    ).not.toBeInTheDocument()
   })
 
   it("directs an unentitled workforce member without failed-payment wording", async () => {
@@ -191,6 +286,7 @@ describe("onboarding final step", () => {
     expect(
       screen.queryByRole("button", { name: "Review billing" }),
     ).not.toBeInTheDocument()
+    expect(joinPanel.lastProps?.showBillingActions).toBeFalsy()
   })
 
   it("directs a lapsed-trial workforce member to their practice owner", async () => {
@@ -224,6 +320,7 @@ describe("onboarding final step", () => {
     expect(
       screen.getByRole("button", { name: "Go to Cosmas" }),
     ).toBeInTheDocument()
+    expect(joinPanel.lastProps?.showBillingActions).toBeFalsy()
   })
 
   it("goes to notes once setup is complete", async () => {

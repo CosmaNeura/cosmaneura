@@ -8,13 +8,18 @@ function practice(
   overrides: Partial<PracticeStatus> = {},
 ): Pick<
   PracticeStatus,
-  "billing_enabled" | "subscription_status" | "trial_ends_at" | "role"
+  | "billing_enabled"
+  | "subscription_status"
+  | "trial_ends_at"
+  | "role"
+  | "checkout_required"
 > {
   return {
     billing_enabled: false,
     subscription_status: null,
     trial_ends_at: null,
     role: "owner",
+    checkout_required: false,
     ...overrides,
   }
 }
@@ -77,6 +82,31 @@ describe("PausedAccessCopy", () => {
     ).not.toMatch(/restore billing/i)
   })
 
+  it("uses trial-start onboarding copy only for checkout_required setup-pending", () => {
+    const checkoutRequired = practice({
+      billing_enabled: true,
+      checkout_required: true,
+      trial_ends_at: null,
+    })
+    expect(PausedAccessCopy.onboardingMessage(checkoutRequired)).toMatch(
+      /start your 14-day trial/i,
+    )
+    expect(PausedAccessCopy.onboardingMessage(checkoutRequired)).not.toMatch(
+      /isn't open yet/i,
+    )
+    expect(
+      PausedAccessCopy.onboardingMessage({
+        ...checkoutRequired,
+        role: "workforce",
+      }),
+    ).toMatch(/start the 14-day trial/i)
+    expect(
+      PausedAccessCopy.onboardingMessage(
+        practice({ billing_enabled: true, checkout_required: false }),
+      ),
+    ).toMatch(/isn't open yet/i)
+  })
+
   it("keeps lapsed-payment onboarding copy when a trial or subscription existed", () => {
     const lapsed = practice({
       billing_enabled: true,
@@ -88,6 +118,18 @@ describe("PausedAccessCopy", () => {
     expect(
       PausedAccessCopy.onboardingMessage({ ...lapsed, role: "workforce" }),
     ).toMatch(/restore billing/i)
+    expect(
+      PausedAccessCopy.onboardingMessage({
+        ...lapsed,
+        checkout_required: true,
+      }),
+    ).toMatch(/billing needs attention/i)
+    expect(
+      PausedAccessCopy.onboardingMessage({
+        ...lapsed,
+        checkout_required: true,
+      }),
+    ).not.toMatch(/start your 14-day trial/i)
   })
 
   it("uses setup-pending panel copy when billing never opened", () => {
@@ -101,6 +143,20 @@ describe("PausedAccessCopy", () => {
     expect(PausedAccessCopy.panelBody(pending)).not.toMatch(
       /billing needs attention/i,
     )
+  })
+
+  it("uses trial-start panel copy only for checkout_required setup-pending", () => {
+    const checkoutRequired = practice({
+      billing_enabled: true,
+      checkout_required: true,
+    })
+    expect(PausedAccessCopy.panelBody(checkoutRequired)).toMatch(
+      /start your 14-day trial/i,
+    )
+    expect(PausedAccessCopy.panelBody(checkoutRequired)).not.toMatch(
+      /isn't open yet/i,
+    )
+    expect(PausedAccessCopy.panelBody(practice())).toMatch(/isn't open yet/i)
   })
 
   it("keeps paused-access panel copy for a real lapsed trial or payment", () => {

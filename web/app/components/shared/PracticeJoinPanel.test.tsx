@@ -420,6 +420,33 @@ describe("PracticeJoinPanel checkout_required marker", () => {
     ).toBeInTheDocument()
   })
 
+  it("shows Checkout for the production new-practice shape without billing_checkout_available_at", () => {
+    // Production test account: billing on, checkout required, available_at null.
+    const status = practice({
+      billing_enabled: true,
+      checkout_required: true,
+      billing_checkout_available_at: null,
+      billing_checkout_resumable: false,
+      entitled: false,
+      trial_ends_at: null,
+      subscription_status: null,
+      billing_exempt: false,
+      billing_exempt_active: false,
+    })
+    expect(billingActionKind(status, NOW)).toBe("checkout")
+    expect(billingActionKind(status, NOW)).not.toBe("deferred")
+    render(
+      <PracticeJoinPanel
+        practice={status}
+        showBillingActions
+        billingReturnTo="/onboarding"
+      />,
+    )
+    expect(
+      screen.getByRole("button", { name: /reactivate cosmas/i }),
+    ).toBeEnabled()
+  })
+
   it("still offers Checkout to a lapsed unmarked practice", () => {
     const status = practice({
       billing_enabled: true,

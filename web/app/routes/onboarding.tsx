@@ -1424,8 +1424,21 @@ function ZoomStep({
 export function AllSetStep({ practice }: { practice: PracticeStatus }) {
   const [loading, setLoading] = useState(false)
   const accessReady = practice.entitled || practice.pilot_access_grant_active
+  // New public self-serve practices: Checkout is the path forward. Do not
+  // call complete-onboarding first (402) or bounce through Settings recovery.
+  // Gate on checkout_required + billing_enabled only — do not require
+  // billing_checkout_available_at (production leaves it null).
+  const needsCheckout =
+    !accessReady &&
+    practice.role === "owner" &&
+    practice.checkout_required &&
+    practice.billing_enabled
 
   async function handleGoToCosmas() {
+    // Checkout-required owners use PracticeJoinPanel; never complete-onboarding
+    // before Checkout succeeds.
+    if (needsCheckout) return
+
     setLoading(true)
     const { error } = await completeOnboarding()
     if (error) {
@@ -1466,26 +1479,32 @@ export function AllSetStep({ practice }: { practice: PracticeStatus }) {
             ? "Your practice is on the Cosmaneura Inc BAA. Cosmas is ready."
             : PausedAccessCopy.onboardingMessage(practice)}
         </p>
-        <PracticeJoinPanel practice={practice} />
-        <Button
-          size="lg"
-          onClick={handleGoToCosmas}
-          disabled={loading}
-          className="mt-2"
-        >
-          {loading ? (
-            <>
-              <Icons.spinner className="mr-2 h-4 w-4 animate-spin" />
-              Loading...
-            </>
-          ) : accessReady ? (
-            "Go to Cosmas"
-          ) : practice.role === "owner" ? (
-            "Review billing"
-          ) : (
-            "Review practice access"
-          )}
-        </Button>
+        <PracticeJoinPanel
+          practice={practice}
+          showBillingActions={needsCheckout}
+          billingReturnTo={needsCheckout ? "/onboarding" : undefined}
+        />
+        {needsCheckout ? null : (
+          <Button
+            size="lg"
+            onClick={handleGoToCosmas}
+            disabled={loading}
+            className="mt-2"
+          >
+            {loading ? (
+              <>
+                <Icons.spinner className="mr-2 h-4 w-4 animate-spin" />
+                Loading...
+              </>
+            ) : accessReady ? (
+              "Go to Cosmas"
+            ) : practice.role === "owner" ? (
+              "Review billing"
+            ) : (
+              "Review practice access"
+            )}
+          </Button>
+        )}
       </motion.div>
     </div>
   )
