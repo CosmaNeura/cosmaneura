@@ -184,9 +184,7 @@ def test_lab_doctors_not_eligible_when_cohort_empty(
             lambda **kw: generated.append(kw) or {"Plan": "Synthetic action."},
         )
         monkeypatch.setattr(summarize, "_finalize_generated_note", lambda **_: True)
-        summarize.perform(
-            str(transcript.id), str(schema.id), note_policy=policy.POLICY
-        )
+        summarize.perform(str(transcript.id), str(schema.id), note_policy=policy.POLICY)
         assert len(generated) == 1
         assert "bot_fidelity" not in generated[0]
 
