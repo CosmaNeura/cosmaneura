@@ -106,6 +106,16 @@ variable "python_api_only_secret_vars" {
   ]
 }
 
+# Non-secret HTTP-API-only flags. Mirrors staging's ACCOUNT_SELF_DELETE
+# API-only public wiring; keep these off worker, scheduler, and migrations.
+variable "python_api_only_public_vars" {
+  description = "Non-secret ENV vars exposed only to the API Container App"
+  type        = set(string)
+  default = [
+    "ACCOUNT_SELF_DELETE_ENABLED",
+  ]
+}
+
 # Stripe's maintenance key is needed by the API and worker, while the webhook
 # signing secret is API-only. Neither capability belongs in migrations,
 # scheduler.

@@ -7,6 +7,7 @@ locals {
     var.python_billing_public_vars,
     var.python_secret_vars,
     var.python_api_only_secret_vars,
+    var.python_api_only_public_vars,
     var.python_billing_secret_vars,
     var.python_billing_api_only_secret_vars,
   )

@@ -793,6 +793,16 @@ resource "azurerm_container_app" "app" {
         value = tostring(local.effective_scribe_service_timeout_seconds)
       }
 
+      # Last env entry on the API container so Plan shows only this addition.
+      dynamic "env" {
+        for_each = var.python_api_only_public_vars
+
+        content {
+          name  = env.key
+          value = data.external.secrets.result[env.key]
+        }
+      }
+
       # yes, memory is defined as a string and CPU is defined as a float
       cpu    = 0.5
       memory = "1Gi"

@@ -76,7 +76,7 @@ mechanism:
       line: 59
       text: stripe_billing_enabled_text
     - file: infra/variables.tf
-      line: 511
+      line: 521
       text: program     = ["just", "direnv_export", ".env.production.backend"]
   plan_workflow: .github/workflows/infra_production_plan_local.yml
   apply_workflow: .github/workflows/infra_apply_local.yml

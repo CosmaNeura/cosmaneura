@@ -155,6 +155,8 @@ def _projected_names(container: str) -> set[str]:
         projected |= _default_string_list("python_public_vars")
     if "var.python_billing_public_vars" in body:
         projected |= _default_string_list("python_billing_public_vars")
+    if "var.python_api_only_public_vars" in body:
+        projected |= _default_string_list("python_api_only_public_vars")
     if "var.python_secret_vars" in body:
         projected |= _default_string_list("python_secret_vars")
     if "var.python_api_only_secret_vars" in body:
