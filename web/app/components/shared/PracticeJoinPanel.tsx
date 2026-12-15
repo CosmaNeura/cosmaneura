@@ -207,7 +207,9 @@ function BillingActions({
             ? "Resume checkout"
             : practice.entitled
               ? "Add payment now"
-              : "Reactivate Cosmas"}
+              : PausedAccessCopy.isNeverStartedCheckout(practice)
+                ? "Start your 14-day trial"
+                : "Reactivate Cosmas"}
         </Button>
       )}
       {action === "deferred" ? (

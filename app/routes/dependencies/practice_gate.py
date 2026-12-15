@@ -90,6 +90,7 @@ class EntitlementDenialCopy:
     SETUP_PENDING = (
         "Billing isn't open yet for this practice. We'll be in touch to finish setup."
     )
+    CHECKOUT_REQUIRED = "Start your 14-day trial for this practice to finish setup."
     LAPSED = (
         "This practice's free trial has ended. Add billing to continue using Cosmas."
     )
@@ -111,12 +112,15 @@ class EntitlementDenialCopy:
         billing_enabled: bool,
         subscription_status: str | None,
         trial_ends_at: datetime | None,
+        checkout_required: bool = False,
     ) -> str:
         if EntitlementDenialCopy.is_setup_pending(
             billing_enabled=billing_enabled,
             subscription_status=subscription_status,
             trial_ends_at=trial_ends_at,
         ):
+            if checkout_required and billing_enabled:
+                return EntitlementDenialCopy.CHECKOUT_REQUIRED
             return EntitlementDenialCopy.SETUP_PENDING
         return EntitlementDenialCopy.LAPSED
 
@@ -124,10 +128,15 @@ class EntitlementDenialCopy:
     def for_doctor(doctor: Doctor) -> str:
         """Gate copy from practice trial/subscription state only.
 
-        Acquisition readiness (`stripe_billing_configured`) stays off this
-        call path so isolated source-extraction harnesses and the Stripe
-        readiness trace inventory are unchanged. Web copy still uses
-        ``billing_enabled`` from the practice payload.
+        Checkout-required practices that have never opened a trial get
+        trial-start wording only when acquisition billing is actually on
+        (same gate as the web ``billing_enabled`` payload). Managed,
+        billing-disabled, and existing practices keep SETUP_PENDING or
+        LAPSED exactly as before.
+
+        ``stripe_billing_configured`` is imported lazily inside this branch
+        so isolated source-extraction harnesses that load only
+        ``require_practice_in_force`` stay unchanged.
         """
 
         member = PracticeMember.get(doctor_id=doctor.id)
@@ -135,6 +144,13 @@ class EntitlementDenialCopy:
         if practice is None:
             return EntitlementDenialCopy.SETUP_PENDING
         if practice.subscription_status is None and practice.trial_ends_at is None:
+            if practice.checkout_required_at is not None:
+                # Lazy import: keep acquisition readiness off the module import
+                # graph used by isolated practice-gate harnesses.
+                from app.configuration.stripe import stripe_billing_configured
+
+                if stripe_billing_configured():
+                    return EntitlementDenialCopy.CHECKOUT_REQUIRED
             return EntitlementDenialCopy.SETUP_PENDING
         return EntitlementDenialCopy.LAPSED
 

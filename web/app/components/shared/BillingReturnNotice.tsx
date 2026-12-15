@@ -44,9 +44,12 @@ function initialState(
 export function BillingReturnNotice({
   practice,
   onPracticeChange,
+  suppressContinue = false,
 }: {
   practice: PracticeStatus | null
   onPracticeChange: (practice: PracticeStatus) => void
+  /** Onboarding owns "Go to Cosmas" (complete-onboarding); hide settings continue. */
+  suppressContinue?: boolean
 }) {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -140,7 +143,7 @@ export function BillingReturnNotice({
               ? "Stripe confirmed your subscription. Your practice access is ready."
               : "Stripe confirmed your subscription. Review the remaining practice access requirements below."}
           </p>
-          {accessReady && (
+          {accessReady && !suppressContinue && (
             <Button
               className="mt-3"
               size="sm"
