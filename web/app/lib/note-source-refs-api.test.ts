@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   type CaptureNoteSourceRefs,
+  captureNoteSourceRefsPath,
   captureNoteSourceRefsUrl,
   getCaptureNoteSourceRefs,
   parseCaptureNoteSourceRefs,
@@ -67,79 +68,61 @@ describe("sourceRefSectionForTitle", () => {
   })
 })
 
-describe("captureNoteSourceRefsUrl", () => {
-  it("builds the PR2 contract path with an encoded note id", () => {
+describe("captureNoteSourceRefsPath", () => {
+  it("builds the PR2 Clerk/internal path with an encoded note id", () => {
+    expect(captureNoteSourceRefsPath("visit_note/a b")).toBe(
+      "/internal/v1/scribe/capture-notes/visit_note%2Fa%20b/source-refs",
+    )
     expect(
-      captureNoteSourceRefsUrl("visit_note/a b", "https://api.example.test/"),
+      captureNoteSourceRefsUrl(
+        "visit_note_synthetic",
+        "https://api.example.test/",
+      ),
     ).toBe(
-      "https://api.example.test/api/v1/scribe/capture-notes/visit_note%2Fa%20b/source-refs",
+      "https://api.example.test/internal/v1/scribe/capture-notes/visit_note_synthetic/source-refs",
     )
   })
 })
 
 describe("getCaptureNoteSourceRefs", () => {
   it("returns null on 404 so the viewer keeps Markdown", async () => {
-    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 404 }))
+    const request = vi.fn().mockResolvedValue({
+      data: undefined,
+      response: { status: 404 },
+    })
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", {
-        fetch,
-        baseUrl: "https://api.example.test",
-        getToken: async () => "synthetic-token",
-      }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
     ).resolves.toBeNull()
-    expect(fetch).toHaveBeenCalledWith(
-      "https://api.example.test/api/v1/scribe/capture-notes/visit_note_synthetic/source-refs",
-      expect.objectContaining({ method: "GET" }),
-    )
+    expect(request).toHaveBeenCalledWith({
+      url: "/internal/v1/scribe/capture-notes/visit_note_synthetic/source-refs",
+      signal: undefined,
+    })
   })
 
   it("returns parsed data on 200", async () => {
-    const fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(sample), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    )
+    const request = vi.fn().mockResolvedValue({
+      data: sample,
+      response: { status: 200 },
+    })
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", {
-        fetch,
-        baseUrl: "https://api.example.test",
-        getToken: async () => "synthetic-token",
-      }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
     ).resolves.toEqual(sample)
   })
 
   it("returns null when the 200 body fails the contract", async () => {
-    const fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ version: 1 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    )
+    const request = vi.fn().mockResolvedValue({
+      data: { version: 1 },
+      response: { status: 200 },
+    })
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", {
-        fetch,
-        baseUrl: "https://api.example.test",
-        getToken: async () => "synthetic-token",
-      }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
     ).resolves.toBeNull()
   })
 
-  it("returns null when auth or transport fails", async () => {
+  it("returns null when transport fails", async () => {
+    const request = vi.fn().mockRejectedValue(new Error("offline"))
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", {
-        getToken: async () => null,
-        baseUrl: "https://api.example.test",
-      }),
-    ).resolves.toBeNull()
-
-    const fetch = vi.fn().mockRejectedValue(new Error("offline"))
-    await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", {
-        fetch,
-        baseUrl: "https://api.example.test",
-        getToken: async () => "synthetic-token",
-      }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
     ).resolves.toBeNull()
   })
 })

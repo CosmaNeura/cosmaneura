@@ -1,11 +1,8 @@
 /**
- * Typed client for capture-note source refs (PR2 endpoint).
+ * Typed client for capture-note source refs (PR2 Clerk web route).
  * Built against the contract; OpenAPI codegen is not required for this slice.
  */
 import { z } from "zod"
-
-import { internalApiFetch } from "~/lib/billing-recovery"
-import { requireEnv } from "~/utils/environment"
 
 const sourceRefStatus = z.enum([
   "supported",
@@ -43,16 +40,22 @@ export type SourceRefSection = z.infer<typeof sourceRefSection>
 export type SourceRefTurn = z.infer<typeof sourceRefTurn>
 export type CaptureNoteSourceRefs = z.infer<typeof captureNoteSourceRefsSchema>
 
+/** Clerk/internal path from Core PR2 #1154 (same JSON as the agent reader). */
 export const CAPTURE_NOTE_SOURCE_REFS_PATH =
-  "/api/v1/scribe/capture-notes/{note_id}/source-refs"
+  "/internal/v1/scribe/capture-notes/{note_id}/source-refs"
 
-export function captureNoteSourceRefsUrl(noteId: string, baseUrl?: string) {
-  const origin = (baseUrl ?? requireEnv("VITE_PYTHON_URL")).replace(/\/$/, "")
-  const path = CAPTURE_NOTE_SOURCE_REFS_PATH.replace(
+export function captureNoteSourceRefsPath(noteId: string) {
+  return CAPTURE_NOTE_SOURCE_REFS_PATH.replace(
     "{note_id}",
     encodeURIComponent(noteId),
   )
-  return `${origin}${path}`
+}
+
+/** @deprecated Prefer captureNoteSourceRefsPath; kept for absolute-URL test seams. */
+export function captureNoteSourceRefsUrl(noteId: string, baseUrl?: string) {
+  const path = captureNoteSourceRefsPath(noteId)
+  if (!baseUrl) return path
+  return `${baseUrl.replace(/\/$/, "")}${path}`
 }
 
 /** Validate a 200 payload; invalid shapes are treated as unavailable. */
@@ -85,53 +88,50 @@ export function turnsById(
   return new Map(refs.turns.map((turn) => [turn.turn_id, turn]))
 }
 
+type SourceRefsRequestResult = {
+  data?: unknown
+  response: { status: number }
+}
+
 /**
- * Fetch source refs for a note. Returns data only on HTTP 200 with a valid
- * contract body. 404, network errors, and malformed payloads all return null
- * so callers keep today's Markdown rendering (feature off in production).
+ * Fetch source refs for a note via the configured Clerk client.
+ * Returns data only on HTTP 200 with a valid contract body. 404, network
+ * errors, and malformed payloads all return null so callers keep today's
+ * Markdown rendering (feature off in production).
  */
 export async function getCaptureNoteSourceRefs(
   noteId: string,
   options: {
     signal?: AbortSignal
-    fetch?: typeof fetch
-    baseUrl?: string
-    getToken?: () => Promise<string | null>
+    /** Test seam matching hey-api client.get result shape. */
+    request?: (args: {
+      url: string
+      signal?: AbortSignal
+    }) => Promise<SourceRefsRequestResult>
   } = {},
 ): Promise<CaptureNoteSourceRefs | null> {
   if (!noteId) return null
 
+  const url = captureNoteSourceRefsPath(noteId)
+
   try {
-    const getToken =
-      options.getToken ??
-      (async () => {
-        // Lazy + optional: never redirect to sign-in for this gated probe.
-        const { getOptionalClient } = await import("~/configuration/clerk")
-        const clerk = await getOptionalClient()
-        return clerk?.session?.getToken() ?? null
+    const request =
+      options.request ??
+      (async (args) => {
+        // Lazy: same configured Clerk + internalApiFetch client as noteDetail.
+        const { client } = await import("~/configuration/client")
+        return client.get({
+          security: [{ scheme: "bearer", type: "http" }],
+          url: args.url,
+          signal: args.signal,
+          throwOnError: false,
+          cache: "no-store",
+        } as Parameters<typeof client.get>[0])
       })
-    const token = await getToken()
-    if (!token) return null
 
-    const fetchImpl = options.fetch ?? internalApiFetch
-    const response = await fetchImpl(
-      captureNoteSourceRefsUrl(noteId, options.baseUrl),
-      {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-        },
-        signal: options.signal,
-        credentials: "include",
-        cache: "no-store",
-      },
-    )
-
-    if (response.status !== 200) return null
-
-    const body: unknown = await response.json()
-    return parseCaptureNoteSourceRefs(body)
+    const result = await request({ url, signal: options.signal })
+    if (result.response.status !== 200) return null
+    return parseCaptureNoteSourceRefs(result.data)
   } catch {
     return null
   }
