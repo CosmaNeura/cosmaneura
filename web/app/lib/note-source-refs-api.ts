@@ -115,18 +115,22 @@ export async function getCaptureNoteSourceRefs(
   const url = captureNoteSourceRefsPath(noteId)
 
   try {
-    const request =
+    const request: (args: {
+      url: string
+      signal?: AbortSignal
+    }) => Promise<SourceRefsRequestResult> =
       options.request ??
       (async (args) => {
         // Lazy: same configured Clerk + internalApiFetch client as noteDetail.
         const { client } = await import("~/configuration/client")
-        return client.get({
+        const result = (await client.get({
           security: [{ scheme: "bearer", type: "http" }],
           url: args.url,
           signal: args.signal,
           throwOnError: false,
           cache: "no-store",
-        } as Parameters<typeof client.get>[0])
+        } as Parameters<typeof client.get>[0])) as SourceRefsRequestResult
+        return result
       })
 
     const result = await request({ url, signal: options.signal })
