@@ -11,6 +11,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
+import { NoteSourceProse } from "~/components/NoteSourceProse"
 import VisitTranscriptViewer from "~/components/VisitTranscriptViewer"
 import { CopyButton } from "~/components/shared/CopyButton"
 import type {
@@ -20,6 +21,11 @@ import type {
   SessionPrepNoteReview,
 } from "~/configuration/client"
 import { usableBillingSource } from "~/lib/cab-billing-header"
+import {
+  type CaptureNoteSourceRefs,
+  getCaptureNoteSourceRefs,
+  sourceRefSectionForTitle,
+} from "~/lib/note-source-refs-api"
 
 import { SessionPrepNoteReviewButton } from "./SessionPrepNoteReviewButton"
 import { SessionPrepSourceNoteEditor } from "./SessionPrepSourceNoteEditor"
@@ -56,6 +62,10 @@ export default function VisitNoteViewer({
 }) {
   const [isOpen, setOpen] = useState(defaultOpen)
   const [sourceEditing, setSourceEditing] = useState(false)
+  // null = unavailable / loading / 404 — keep today's Markdown rendering.
+  const [sourceRefs, setSourceRefs] = useState<CaptureNoteSourceRefs | null>(
+    null,
+  )
   const sectionRefs = useRef(new Map<string, HTMLDivElement | null>())
   const noteRef = useRef<HTMLDivElement>(null)
   const retainedBillingSource = useRef<BillingHeaderSource | null>(null)
@@ -69,6 +79,17 @@ export default function VisitNoteViewer({
   useEffect(() => {
     if (focusOnMount) noteRef.current?.scrollIntoView({ block: "start" })
   }, [focusOnMount, note.id])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setSourceRefs(null)
+    void getCaptureNoteSourceRefs(note.id, { signal: controller.signal }).then(
+      (refs) => {
+        if (!controller.signal.aborted) setSourceRefs(refs)
+      },
+    )
+    return () => controller.abort()
+  }, [note.id])
 
   return (
     <Collapsible
@@ -146,7 +167,22 @@ export default function VisitNoteViewer({
                   sectionRefs.current.set(sectionTitle, element)
                 }}
               >
-                <Markdown>{noteContent as string}</Markdown>
+                {(() => {
+                  const sourced =
+                    sourceRefs &&
+                    sourceRefSectionForTitle(sourceRefs, sectionTitle)
+                  if (sourced && sourceRefs) {
+                    return (
+                      <NoteSourceProse
+                        sectionTitle={sectionTitle}
+                        sentences={sourced.sentences}
+                        refs={sourceRefs}
+                      />
+                    )
+                  }
+                  // 404 / failure / empty section: identical Markdown as today.
+                  return <Markdown>{noteContent as string}</Markdown>
+                })()}
               </div>
             </div>
           ))}
