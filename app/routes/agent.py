@@ -61,7 +61,7 @@ from .dependencies.entra_service import (
     authenticate_agent_api_request,
     authenticate_sovereign_tool_request,
 )
-from .scribe_capture import capture_api_app
+from .scribe_capture import capture_api_app, capture_read_api_app
 
 agent_api_app = APIRouter(
     prefix="/service/v1/agent",
@@ -69,6 +69,7 @@ agent_api_app = APIRouter(
     dependencies=[Depends(aglobal_session)],
 )
 agent_api_app.include_router(capture_api_app)
+agent_api_app.include_router(capture_read_api_app)
 
 
 async def _run_agent_database[T](

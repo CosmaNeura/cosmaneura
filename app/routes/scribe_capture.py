@@ -54,6 +54,9 @@ from app.services.scribe_workflow import (
 from sqlalchemy.exc import SQLAlchemyError
 
 capture_api_app = APIRouter(route_class=CaptureDeadlineRoute)
+# Read-only capture routes stay off CaptureDeadlineRoute so the POST inventory
+# (and outer CaptureBoundary) remains an exact closed set of mutating paths.
+capture_read_api_app = APIRouter()
 MAX_BODY_BYTES = 2048
 NOTE_REQUEST_TIMEOUT_SECONDS = 90
 
@@ -560,7 +563,9 @@ def _source_refs_interaction(request: Request) -> InteractionHeaders:
     )
 
 
-@capture_api_app.get("/scribe/capture-notes/{note_id}/source-refs", response_model=None)
+@capture_read_api_app.get(
+    "/scribe/capture-notes/{note_id}/source-refs", response_model=None
+)
 async def read_capture_note_source_refs(
     note_id: str,
     request: Request,

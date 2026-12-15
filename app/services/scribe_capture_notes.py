@@ -22,6 +22,7 @@ from typeid.errors import TypeIDException
 
 from app.commands import scribe_transcript as ingest
 from app.configuration.openai import DEFAULT_MULTI_MODAL_MODEL, openai
+from app.configuration.scribe_capture import ScribeCaptureSettings
 from app.jobs import summarize
 from app.services import scribe_capture_gap_source as gaps
 from app.services import scribe_capture_history_grounding as history
@@ -521,6 +522,27 @@ def _save_prose_source_refs(
     session.flush()
 
 
+def _validated_source_refs_payload(row, note_id: str) -> dict[str, Any]:
+    payload = row.payload
+    if (
+        not isinstance(payload, dict)
+        or payload.get("version") != 1
+        or payload.get("note_id") != note_id
+    ):
+        raise CaptureNoteConflict
+    return payload
+
+
+def _parse_visit_note_id(note_id: str) -> TypeID:
+    try:
+        note_ref = TypeID.from_string(note_id)
+    except (TypeError, ValueError, TypeIDException):
+        raise CaptureNoteConflict from None
+    if note_ref.prefix != "visit_note" or str(note_ref) != note_id:
+        raise CaptureNoteConflict
+    return note_ref
+
+
 def read_capture_note_source_refs(
     *,
     caller: CaptureCaller,
@@ -537,12 +559,7 @@ def read_capture_note_source_refs(
     scope = _authorize_note_scope(caller, binding_ref, workspace_id)
     if scope.session_id != expected_session_id:
         raise CaptureNoteConflict
-    try:
-        note_ref = TypeID.from_string(note_id)
-    except (TypeError, ValueError, TypeIDException):
-        raise CaptureNoteConflict from None
-    if note_ref.prefix != "visit_note" or str(note_ref) != note_id:
-        raise CaptureNoteConflict
+    note_ref = _parse_visit_note_id(note_id)
     with _database() as session:
         admission = session.get(ScribeCaptureAdmission, scope.operation_ref)
         if admission is None:
@@ -565,14 +582,33 @@ def read_capture_note_source_refs(
         ).one_or_none()
         if row is None:
             raise CaptureNoteDisabled
-        payload = row.payload
-        if (
-            not isinstance(payload, dict)
-            or payload.get("version") != 1
-            or payload.get("note_id") != str(note.id)
-        ):
+        return _validated_source_refs_payload(row, str(note.id))
+
+
+def read_capture_note_source_refs_for_doctor(
+    *,
+    doctor_id: object,
+    note_id: str,
+    capture_settings: ScribeCaptureSettings,
+) -> dict[str, Any]:
+    """Clerk/web reader: same payload shape; ownership is the owning doctor."""
+    if not capture_settings.prose_notes_enabled:
+        raise CaptureNoteDisabled
+    note_ref = _parse_visit_note_id(note_id)
+    with _database() as session:
+        note = session.get(AIVisitNote, note_ref)
+        if note is None or str(note.doctor_id) != str(doctor_id):
             raise CaptureNoteConflict
-        return payload
+        if not capture_settings.prose_notes_for(note.doctor_id):
+            raise CaptureNoteDisabled
+        row = session.exec(
+            select(ScribeCaptureNoteSourceRefs).where(
+                ScribeCaptureNoteSourceRefs.note_id == note.id,
+            )
+        ).one_or_none()
+        if row is None:
+            raise CaptureNoteDisabled
+        return _validated_source_refs_payload(row, str(note.id))
 
 
 def _source(
