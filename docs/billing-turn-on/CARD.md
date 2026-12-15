@@ -20,7 +20,7 @@ Production flags are plain lines in .env.production.backend. A Terraform Product
 - `app/configuration/stripe.py:9` — `STRIPE_BILLING_ENABLED = config("STRIPE_BILLING_ENABLED", default=False, cast=bool)`
 - `app/configuration/public_onboarding.py:8` — `PUBLIC_ONBOARDING_ENABLED = config(`
 - `infra/main.tf:59` — `stripe_billing_enabled_text`
-- `infra/variables.tf:511` — `program     = ["just", "direnv_export", ".env.production.backend"]`
+- `infra/variables.tf:521` — `program     = ["just", "direnv_export", ".env.production.backend"]`
 - Plan: `.github/workflows/infra_production_plan_local.yml`
 - Apply: `.github/workflows/infra_apply_local.yml` (inputs: `production_plan_run_id`, `production_plan_artifact_digest`)
 
