@@ -59,6 +59,18 @@ function formatDateOfBirth(isoString: string | null | undefined): string {
   })
 }
 
+/** When to surface CaptureAuthorization terminal warnings on schedule detail. */
+class CaptureStatusAlert {
+  /** Normal meeting end sets capture_status "ended"; that is not a dropout. */
+  static shouldShow(meeting: ZoomMeetingResponse): boolean {
+    if (!meeting.capture_status) return false
+    if (meeting.capture_status === "ended" && meeting.status === "ended") {
+      return false
+    }
+    return true
+  }
+}
+
 function CaptureAuthorization({
   appointments,
   meeting,
@@ -89,7 +101,7 @@ function CaptureAuthorization({
     if (!nextOpen) resetForm()
   }
 
-  if (meeting.capture_status) {
+  if (CaptureStatusAlert.shouldShow(meeting)) {
     return (
       <div
         role="status"
@@ -363,15 +375,16 @@ export function MeetingDetail({
         )}
       </div>
 
-      {captureEnabled && (isActive || meeting.capture_status) && (
-        <div className="mt-6">
-          <CaptureAuthorization
-            meeting={meeting}
-            appointments={appointments}
-            patients={patients}
-          />
-        </div>
-      )}
+      {captureEnabled &&
+        (isActive || CaptureStatusAlert.shouldShow(meeting)) && (
+          <div className="mt-6">
+            <CaptureAuthorization
+              meeting={meeting}
+              appointments={appointments}
+              patients={patients}
+            />
+          </div>
+        )}
 
       {isEnded && (
         <div className="mt-6 border-t pt-6">
