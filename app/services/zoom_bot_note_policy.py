@@ -1,4 +1,4 @@
-"""Source fidelity candidate for two existing staging Zoom test identities."""
+"""Source fidelity candidate policy; cohort intentionally empty (John, 15 Dec 2026)."""
 
 from typing import Any, cast
 
@@ -12,16 +12,7 @@ from app.models.zoom_meeting import ZoomMeeting
 from sqlmodel import select
 
 POLICY = "zoom_source_fidelity_v1"
-_COHORT = {
-    "doctor_01m5sf17b2f54bfj1ctsfhgwcb": (
-        "user_3LBZzKKVdxBBPQz0QX3NcCi15dh",
-        "scribe-lab-a+clerk_test@cosmaneura.com",
-    ),
-    "doctor_01m5sf1cwwfwv9mk5fnx07cwr9": (
-        "user_3LBZzp4Ez8cZjPGivU8XLlk4h45",
-        "scribe-lab-b+clerk_test@cosmaneura.com",
-    ),
-}
+_COHORT: dict[str, tuple[str, str]] = {}
 
 
 def eligible(transcript: AIVisitTranscript, doctor: Doctor | None = None) -> bool:
