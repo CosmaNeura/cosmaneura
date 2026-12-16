@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   type AiVisitNote,
@@ -6,7 +6,9 @@ import {
 } from "~/configuration/client"
 import {
   type CaptureNoteSourceRefs,
+  clearCaptureNoteSourceRefsCache,
   getCaptureNoteSourceRefs,
+  noteContentDigest,
 } from "~/lib/note-source-refs-api"
 
 import VisitNoteViewer from "./VisitNoteViewer"
@@ -91,6 +93,11 @@ const sourcePayload: CaptureNoteSourceRefs = {
     },
   ],
 }
+
+afterEach(() => {
+  clearCaptureNoteSourceRefsCache()
+  vi.mocked(getCaptureNoteSourceRefs).mockReset()
+})
 
 describe("VisitNoteViewer", () => {
   it("copies every visible note section as plain text", async () => {
@@ -209,13 +216,16 @@ describe("capture-note source taps", () => {
     await waitFor(() =>
       expect(getCaptureNoteSourceRefs).toHaveBeenCalledWith(
         "visit_note_test",
-        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        expect.objectContaining({
+          digest: noteContentDigest(soapNote().note),
+          signal: expect.any(AbortSignal),
+        }),
       ),
     )
 
     expect(screen.getByText("Continue supportive care.")).toBeVisible()
     expect(
-      screen.queryByRole("button", { name: /^Source for:/ }),
+      screen.queryByRole("button", { name: "Source" }),
     ).not.toBeInTheDocument()
     expect(screen.queryByText("Review required")).not.toBeInTheDocument()
     // Markdown bullet content remains; no prose Source taps.
@@ -226,11 +236,10 @@ describe("capture-note source taps", () => {
     vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue(sourcePayload)
     render(<VisitNoteViewer note={soapNote()} defaultOpen />)
 
-    expect(
-      await screen.findByRole("button", {
-        name: "Source for: Continue supportive care.",
-      }),
-    ).toBeVisible()
+    const sourceButtons = await screen.findAllByRole("button", {
+      name: "Source",
+    })
+    expect(sourceButtons.length).toBeGreaterThan(0)
 
     expect(document.querySelector("[data-note-source-prose]")).not.toBeNull()
     expect(screen.getByText("Continue supportive care.")).toBeVisible()
@@ -240,11 +249,7 @@ describe("capture-note source taps", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent("Review required")
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Source for: Continue supportive care.",
-      }),
-    )
+    fireEvent.click(sourceButtons[0]!)
     expect(screen.getByText("Clinician")).toBeVisible()
     expect(
       screen.getByText("We'll continue supportive care for now."),
@@ -252,6 +257,163 @@ describe("capture-note source taps", () => {
 
     // Sections without source prose stay on Markdown (never blank).
     expect(screen.getByText("Exam deferred.")).toBeVisible()
+  })
+
+  it("copies only plain sentence text in prose mode", async () => {
+    vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue(sourcePayload)
+    render(<VisitNoteViewer note={soapNote()} defaultOpen />)
+
+    const sourceButtons = await screen.findAllByRole("button", {
+      name: "Source",
+    })
+    fireEvent.click(sourceButtons[0]!)
+    expect(
+      screen.getByText("We'll continue supportive care for now."),
+    ).toBeVisible()
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Plan" }))
+    await screen.findByText("Copied to clipboard")
+
+    const [clipboardItem] = await navigator.clipboard.read()
+    const plainText = await (await clipboardItem.getType("text/plain")).text()
+    const html = await (await clipboardItem.getType("text/html")).text()
+
+    expect(plainText).toContain("Continue supportive care.")
+    expect(plainText).toContain("Follow up if symptoms worsen.")
+    expect(plainText).toContain("Consider labs if not improved.")
+    expect(plainText).not.toContain("Source")
+    expect(plainText).not.toContain("Review required")
+    expect(plainText).not.toContain("No source turns available.")
+    expect(plainText).not.toContain("We'll continue supportive care for now.")
+    expect(plainText).not.toContain("I'll follow up if this gets worse.")
+    expect(html).not.toContain("<button")
+    expect(html).not.toContain("Review required")
+    expect(html).not.toContain("We'll continue supportive care for now.")
+  })
+
+  it("uses a fixed Source aria-label and never puts sentence text in aria-label", async () => {
+    vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue(sourcePayload)
+    render(<VisitNoteViewer note={soapNote()} defaultOpen />)
+
+    const sourceButtons = await screen.findAllByRole("button", {
+      name: "Source",
+    })
+    expect(sourceButtons.length).toBe(3)
+
+    for (const button of sourceButtons) {
+      expect(button).toHaveAttribute("aria-label", "Source")
+      expect(button.getAttribute("aria-label")).not.toMatch(
+        /Continue|Follow|Consider|supportive|symptoms|labs/i,
+      )
+      const describedBy = button.getAttribute("aria-describedby")
+      expect(describedBy).toBeTruthy()
+      const sentence = document.getElementById(describedBy!)
+      expect(sentence?.textContent?.length).toBeGreaterThan(0)
+    }
+
+    const labeled = document.querySelectorAll("[aria-label]")
+    for (const element of labeled) {
+      const label = element.getAttribute("aria-label") ?? ""
+      expect(label).not.toContain("Continue supportive care.")
+      expect(label).not.toContain("Follow up if symptoms worsen.")
+      expect(label).not.toContain("Consider labs if not improved.")
+    }
+  })
+
+  it("drops stale prose when note content digest changes", async () => {
+    vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue(sourcePayload)
+    const note = soapNote()
+    const view = render(<VisitNoteViewer note={note} defaultOpen />)
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-note-source-prose]")).not.toBeNull(),
+    )
+    expect(
+      (await screen.findAllByRole("button", { name: "Source" })).length,
+    ).toBeGreaterThan(0)
+
+    vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue(null)
+    view.rerender(
+      <VisitNoteViewer
+        note={{
+          ...note,
+          note: {
+            Plan: "- Corrected plan text.",
+            Objective: "- Exam deferred.",
+          },
+        }}
+        defaultOpen
+      />,
+    )
+
+    await waitFor(() =>
+      expect(getCaptureNoteSourceRefs).toHaveBeenLastCalledWith(
+        "visit_note_test",
+        expect.objectContaining({
+          digest: noteContentDigest({
+            Plan: "- Corrected plan text.",
+            Objective: "- Exam deferred.",
+          }),
+        }),
+      ),
+    )
+    await waitFor(() =>
+      expect(document.querySelector("[data-note-source-prose]")).toBeNull(),
+    )
+    expect(screen.getByText("Corrected plan text.")).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: "Source" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("falls back to Markdown when a section has no valid prose sentences", async () => {
+    vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue({
+      ...sourcePayload,
+      sections: [{ section: "plan", sentences: [] }],
+    })
+    render(<VisitNoteViewer note={soapNote()} defaultOpen />)
+
+    await waitFor(() => expect(getCaptureNoteSourceRefs).toHaveBeenCalled())
+    expect(document.querySelector("[data-note-source-prose]")).toBeNull()
+    expect(screen.getByText("Continue supportive care.")).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: "Source" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("makes no source-refs requests for collapsed notes and one when opened", async () => {
+    vi.mocked(getCaptureNoteSourceRefs).mockResolvedValue(sourcePayload)
+    render(
+      <>
+        <VisitNoteViewer
+          note={soapNote({ id: "n1", note_type: "A" })}
+          defaultOpen={false}
+        />
+        <VisitNoteViewer
+          note={soapNote({ id: "n2", note_type: "B" })}
+          defaultOpen={false}
+        />
+        <VisitNoteViewer
+          note={soapNote({ id: "n3", note_type: "C" })}
+          defaultOpen={false}
+        />
+      </>,
+    )
+
+    expect(getCaptureNoteSourceRefs).toHaveBeenCalledTimes(0)
+
+    fireEvent.click(screen.getByRole("button", { name: /B/ }))
+
+    await waitFor(() =>
+      expect(getCaptureNoteSourceRefs).toHaveBeenCalledTimes(1),
+    )
+    expect(getCaptureNoteSourceRefs).toHaveBeenCalledWith(
+      "n2",
+      expect.objectContaining({
+        digest: noteContentDigest(soapNote().note),
+        signal: expect.any(AbortSignal),
+      }),
+    )
   })
 })
 
@@ -310,6 +472,7 @@ describe("per-note Session Prep review state", () => {
         name: "Mark reviewed for Session Prep",
       }),
     ).not.toBeInTheDocument()
+    expect(getCaptureNoteSourceRefs).not.toHaveBeenCalled()
   })
 
   it("updates the heading only after the existing exact-digest review succeeds", async () => {

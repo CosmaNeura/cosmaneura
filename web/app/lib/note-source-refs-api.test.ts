@@ -1,12 +1,15 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   type CaptureNoteSourceRefs,
   captureNoteSourceRefsPath,
   captureNoteSourceRefsUrl,
+  clearCaptureNoteSourceRefsCache,
   getCaptureNoteSourceRefs,
+  noteContentDigest,
   parseCaptureNoteSourceRefs,
   sourceRefSectionForTitle,
+  uniqueTurnIds,
 } from "./note-source-refs-api"
 
 const sample: CaptureNoteSourceRefs = {
@@ -49,6 +52,10 @@ const sample: CaptureNoteSourceRefs = {
   ],
 }
 
+afterEach(() => {
+  clearCaptureNoteSourceRefsCache()
+})
+
 describe("parseCaptureNoteSourceRefs", () => {
   it("accepts a valid contract payload", () => {
     expect(parseCaptureNoteSourceRefs(sample)).toEqual(sample)
@@ -58,6 +65,42 @@ describe("parseCaptureNoteSourceRefs", () => {
     expect(parseCaptureNoteSourceRefs({ ...sample, version: 2 })).toBeNull()
     expect(parseCaptureNoteSourceRefs({ note_id: "x" })).toBeNull()
   })
+
+  it("rejects a payload whose note_id does not equal the requested id", () => {
+    expect(parseCaptureNoteSourceRefs(sample, "visit_note_other")).toBeNull()
+    expect(parseCaptureNoteSourceRefs(sample, "visit_note_synthetic")).toEqual(
+      sample,
+    )
+  })
+
+  it("rejects empty or whitespace-only sentence text", () => {
+    expect(
+      parseCaptureNoteSourceRefs({
+        ...sample,
+        sections: [
+          {
+            section: "plan",
+            sentences: [
+              { text: "   ", turn_ids: ["turn_1"], status: "supported" },
+            ],
+          },
+        ],
+      }),
+    ).toBeNull()
+    expect(
+      parseCaptureNoteSourceRefs({
+        ...sample,
+        sections: [
+          {
+            section: "plan",
+            sentences: [
+              { text: "", turn_ids: ["turn_1"], status: "supported" },
+            ],
+          },
+        ],
+      }),
+    ).toBeNull()
+  })
 })
 
 describe("sourceRefSectionForTitle", () => {
@@ -65,6 +108,31 @@ describe("sourceRefSectionForTitle", () => {
     expect(sourceRefSectionForTitle(sample, "Plan")?.sentences).toHaveLength(3)
     expect(sourceRefSectionForTitle(sample, "OBJECTIVE")).toBeNull()
     expect(sourceRefSectionForTitle(sample, "history")).toBeNull()
+  })
+
+  it("treats a section with no valid sentence as invalid (Markdown fallback)", () => {
+    const emptySectionOnly: CaptureNoteSourceRefs = {
+      ...sample,
+      sections: [{ section: "plan", sentences: [] }],
+    }
+    expect(sourceRefSectionForTitle(emptySectionOnly, "Plan")).toBeNull()
+  })
+})
+
+describe("uniqueTurnIds", () => {
+  it("de-dupes turn ids while preserving order", () => {
+    expect(uniqueTurnIds(["a", "b", "a", "c", "b"])).toEqual(["a", "b", "c"])
+  })
+})
+
+describe("noteContentDigest", () => {
+  it("changes when note content changes and prefers content_sha256 when set", () => {
+    const first = noteContentDigest({ Plan: "A" })
+    const second = noteContentDigest({ Plan: "B" })
+    expect(first).not.toEqual(second)
+    expect(noteContentDigest({ Plan: "A" }, "f".repeat(64))).toBe(
+      "f".repeat(64),
+    )
   })
 })
 
@@ -91,7 +159,11 @@ describe("getCaptureNoteSourceRefs", () => {
       response: { status: 404 },
     })
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", {
+        digest: "d1",
+        request,
+        bypassCache: true,
+      }),
     ).resolves.toBeNull()
     expect(request).toHaveBeenCalledWith({
       url: "/internal/v1/scribe/capture-notes/visit_note_synthetic/source-refs",
@@ -105,7 +177,11 @@ describe("getCaptureNoteSourceRefs", () => {
       response: { status: 200 },
     })
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", {
+        digest: "d1",
+        request,
+        bypassCache: true,
+      }),
     ).resolves.toEqual(sample)
   })
 
@@ -115,14 +191,60 @@ describe("getCaptureNoteSourceRefs", () => {
       response: { status: 200 },
     })
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", {
+        digest: "d1",
+        request,
+        bypassCache: true,
+      }),
     ).resolves.toBeNull()
   })
 
   it("returns null when transport fails", async () => {
     const request = vi.fn().mockRejectedValue(new Error("offline"))
     await expect(
-      getCaptureNoteSourceRefs("visit_note_synthetic", { request }),
+      getCaptureNoteSourceRefs("visit_note_synthetic", {
+        digest: "d1",
+        request,
+        bypassCache: true,
+      }),
     ).resolves.toBeNull()
+  })
+
+  it("rejects a 200 payload whose note_id does not match the request", async () => {
+    const request = vi.fn().mockResolvedValue({
+      data: { ...sample, note_id: "visit_note_other" },
+      response: { status: 200 },
+    })
+    await expect(
+      getCaptureNoteSourceRefs("visit_note_synthetic", {
+        digest: "d1",
+        request,
+        bypassCache: true,
+      }),
+    ).resolves.toBeNull()
+  })
+
+  it("memoises per note id plus digest so a second open makes no request", async () => {
+    const request = vi.fn().mockResolvedValue({
+      data: sample,
+      response: { status: 200 },
+    })
+    const first = await getCaptureNoteSourceRefs("visit_note_synthetic", {
+      digest: "same",
+      request,
+    })
+    const second = await getCaptureNoteSourceRefs("visit_note_synthetic", {
+      digest: "same",
+      request,
+    })
+    expect(first).toEqual(sample)
+    expect(second).toEqual(sample)
+    expect(request).toHaveBeenCalledTimes(1)
+
+    await getCaptureNoteSourceRefs("visit_note_synthetic", {
+      digest: "changed",
+      request,
+    })
+    expect(request).toHaveBeenCalledTimes(2)
   })
 })

@@ -4,6 +4,8 @@
  */
 import { z } from "zod"
 
+import { sha256Hex } from "~/utils/email-allowlist"
+
 const sourceRefStatus = z.enum([
   "supported",
   "quote_fallback",
@@ -11,7 +13,7 @@ const sourceRefStatus = z.enum([
 ])
 
 const sourceRefSentence = z.object({
-  text: z.string(),
+  text: z.string().trim().min(1),
   turn_ids: z.array(z.string()),
   status: sourceRefStatus,
 })
@@ -58,17 +60,52 @@ export function captureNoteSourceRefsUrl(noteId: string, baseUrl?: string) {
   return `${baseUrl.replace(/\/$/, "")}${path}`
 }
 
+/**
+ * Stable content digest for a note's section map. A corrected note changes this
+ * key so stale prose cannot stick to the new content.
+ */
+export function noteContentDigest(
+  note: Record<string, string>,
+  contentSha256?: string | null,
+): string {
+  if (contentSha256) return contentSha256
+  const stable = Object.keys(note)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${JSON.stringify(note[key] ?? "")}`)
+    .join("|")
+  return sha256Hex(stable)
+}
+
+export function sourceRefsCacheKey(noteId: string, digest: string) {
+  return `${noteId}:${digest}`
+}
+
+const resolvedCache = new Map<string, CaptureNoteSourceRefs | null>()
+const inflightCache = new Map<string, Promise<CaptureNoteSourceRefs | null>>()
+
+/** Test seam: drop memoised source-refs responses. */
+export function clearCaptureNoteSourceRefsCache() {
+  resolvedCache.clear()
+  inflightCache.clear()
+}
+
 /** Validate a 200 payload; invalid shapes are treated as unavailable. */
 export function parseCaptureNoteSourceRefs(
   payload: unknown,
+  expectedNoteId?: string,
 ): CaptureNoteSourceRefs | null {
   const parsed = captureNoteSourceRefsSchema.safeParse(payload)
-  return parsed.success ? parsed.data : null
+  if (!parsed.success) return null
+  if (expectedNoteId !== undefined && parsed.data.note_id !== expectedNoteId) {
+    return null
+  }
+  return parsed.data
 }
 
 /**
  * Match a note section heading to source-ref section keys (case-insensitive).
- * Returns null when there is no usable prose for that heading.
+ * Returns null when there is no usable prose for that heading (empty / no
+ * valid sentences → fall back to Markdown).
  */
 export function sourceRefSectionForTitle(
   refs: CaptureNoteSourceRefs,
@@ -78,8 +115,24 @@ export function sourceRefSectionForTitle(
   const section = refs.sections.find(
     (entry) => entry.section.trim().toLowerCase() === key,
   )
-  if (!section || section.sentences.length === 0) return null
-  return section
+  if (!section) return null
+  const sentences = section.sentences.filter(
+    (sentence) => sentence.text.trim().length > 0,
+  )
+  if (sentences.length === 0) return null
+  return sentences === section.sentences ? section : { ...section, sentences }
+}
+
+/** Unique turn ids in order (avoids duplicate React keys / repeated quotes). */
+export function uniqueTurnIds(turnIds: string[]): string[] {
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const turnId of turnIds) {
+    if (seen.has(turnId)) continue
+    seen.add(turnId)
+    unique.push(turnId)
+  }
+  return unique
 }
 
 export function turnsById(
@@ -93,25 +146,23 @@ type SourceRefsRequestResult = {
   response: { status: number }
 }
 
-/**
- * Fetch source refs for a note via the configured Clerk client.
- * Returns data only on HTTP 200 with a valid contract body. 404, network
- * errors, and malformed payloads all return null so callers keep today's
- * Markdown rendering (feature off in production).
- */
-export async function getCaptureNoteSourceRefs(
-  noteId: string,
-  options: {
+type GetCaptureNoteSourceRefsOptions = {
+  /** Content digest; required so corrected notes cannot reuse stale prose. */
+  digest: string
+  signal?: AbortSignal
+  /** Test seam matching hey-api client.get result shape. */
+  request?: (args: {
+    url: string
     signal?: AbortSignal
-    /** Test seam matching hey-api client.get result shape. */
-    request?: (args: {
-      url: string
-      signal?: AbortSignal
-    }) => Promise<SourceRefsRequestResult>
-  } = {},
-): Promise<CaptureNoteSourceRefs | null> {
-  if (!noteId) return null
+  }) => Promise<SourceRefsRequestResult>
+  /** Skip memo (tests that assert per-call transport). */
+  bypassCache?: boolean
+}
 
+async function fetchCaptureNoteSourceRefs(
+  noteId: string,
+  options: GetCaptureNoteSourceRefsOptions,
+): Promise<CaptureNoteSourceRefs | null> {
   const url = captureNoteSourceRefsPath(noteId)
 
   try {
@@ -134,9 +185,42 @@ export async function getCaptureNoteSourceRefs(
       })
 
     const result = await request({ url, signal: options.signal })
+    if (options.signal?.aborted) return null
     if (result.response.status !== 200) return null
-    return parseCaptureNoteSourceRefs(result.data)
+    return parseCaptureNoteSourceRefs(result.data, noteId)
   } catch {
     return null
   }
+}
+
+/**
+ * Fetch source refs for a note via the configured Clerk client.
+ * Returns data only on HTTP 200 with a valid contract body whose note_id
+ * matches the request. 404, network errors, mismatched ids, and malformed
+ * payloads all return null so callers keep today's Markdown rendering
+ * (feature off in production). Memoised per note id + content digest.
+ */
+export async function getCaptureNoteSourceRefs(
+  noteId: string,
+  options: GetCaptureNoteSourceRefsOptions,
+): Promise<CaptureNoteSourceRefs | null> {
+  if (!noteId || !options.digest) return null
+
+  const key = sourceRefsCacheKey(noteId, options.digest)
+  if (!options.bypassCache) {
+    if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null
+    const inflight = inflightCache.get(key)
+    if (inflight) return inflight
+  }
+
+  const pending = fetchCaptureNoteSourceRefs(noteId, options).then((refs) => {
+    if (!options.signal?.aborted && !options.bypassCache) {
+      resolvedCache.set(key, refs)
+    }
+    inflightCache.delete(key)
+    return refs
+  })
+
+  if (!options.bypassCache) inflightCache.set(key, pending)
+  return pending
 }
