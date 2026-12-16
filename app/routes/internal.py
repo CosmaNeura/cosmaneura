@@ -4534,7 +4534,18 @@ def lab_evaluations(
             seen.add(result.biomarker)
 
             spec, override = _effective_range(doctor.id, result.biomarker)
-            classification = lab_ranges_service.classify(result.value, spec)
+            classification, display_range = lab_ranges_service.evaluate(
+                result.value,
+                spec,
+                result_unit=result.unit,
+                biomarker_key=result.biomarker,
+            )
+            # UI treats unknown labels as no_range for styling, but still shows
+            # standard/optimal bounds unless classification is exactly no_range.
+            # Map unit_mismatch → no_range so a mismatched unit never paints
+            # "optimal" or shows bounds in the wrong unit.
+            if classification == lab_ranges_service.UNIT_MISMATCH:
+                classification = lab_ranges_service.NO_RANGE
 
             entries.append(
                 LabEvaluationEntry(
@@ -4546,10 +4557,12 @@ def lab_evaluations(
                         panel.collected_on.isoformat() if panel.collected_on else None
                     ),
                     classification=classification,
-                    standard_low=spec.standard_low if spec else None,
-                    standard_high=spec.standard_high if spec else None,
-                    optimal_low=spec.optimal_low if spec else None,
-                    optimal_high=spec.optimal_high if spec else None,
+                    standard_low=display_range.standard_low if display_range else None,
+                    standard_high=display_range.standard_high
+                    if display_range
+                    else None,
+                    optimal_low=display_range.optimal_low if display_range else None,
+                    optimal_high=display_range.optimal_high if display_range else None,
                     source_url=override.source_url if override else None,
                 )
             )
