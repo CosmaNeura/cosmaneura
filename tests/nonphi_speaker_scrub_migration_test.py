@@ -83,7 +83,6 @@ def scrub_schema():
     try:
         yield module, engine, table, schema
     finally:
-        module._TEST_CORRUPT_DROP_KEY = False
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         engine.dispose()
@@ -100,8 +99,14 @@ def _speakers(conn, table: str) -> list[str]:
     rows = conn.execute(text(f"SELECT data FROM {table} ORDER BY id")).scalars().all()
     out: list[str] = []
     for data in rows:
-        if isinstance(data, list):
-            out.extend(e.get("speaker") for e in data if isinstance(e, dict))
+        if not isinstance(data, list):
+            continue
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            speaker = entry.get("speaker")
+            if isinstance(speaker, str):
+                out.append(speaker)
     return out
 
 
@@ -109,8 +114,14 @@ def _all_content(conn, table: str) -> list[str]:
     rows = conn.execute(text(f"SELECT data FROM {table} ORDER BY id")).scalars().all()
     out: list[str] = []
     for data in rows:
-        if isinstance(data, list):
-            out.extend(e.get("content") for e in data if isinstance(e, dict))
+        if not isinstance(data, list):
+            continue
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            content = entry.get("content")
+            if isinstance(content, str):
+                out.append(content)
     return out
 
 
@@ -191,9 +202,9 @@ def test_scrub_aborts_on_null_and_non_array_data(scrub_schema, capsys):
     _assert_integer_only(capsys.readouterr().out)
 
 
-def test_scrub_assert_mismatch_rolls_back(scrub_schema, capsys):
+def test_scrub_assert_mismatch_rolls_back(scrub_schema, capsys, monkeypatch):
     module, engine, table, _ = scrub_schema
-    module._TEST_CORRUPT_DROP_KEY = True
+    monkeypatch.setattr(module, "_TEST_CORRUPT_DROP_KEY", True)
     row_id = uuid6.uuid7()
     original = [_entry("Doctor", "keep-me"), _entry("Jane Testperson", "keep-too")]
     with engine.begin() as conn:
