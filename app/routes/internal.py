@@ -15,6 +15,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, computed_field, model_validator
 from redis.exceptions import RedisError
 
@@ -34,6 +35,7 @@ import app.services.example_note_upload as example_note_upload
 import app.services.first_note_checklist as first_note_checklist
 import app.services.manual_visit_records as manual_visit_records
 import app.services.reference_labs_gate as reference_labs_gate
+import app.services.scribe_capture_notes as scribe_capture_notes
 import app.services.session_prep_discovery as session_prep_discovery
 import app.services.session_prep_provider_access as session_prep_provider_access
 import app.services.stripe_billing as stripe_billing
@@ -49,6 +51,7 @@ from app.configuration.authority import AUTHORITY_KERNEL_SETTINGS
 from app.configuration.medication import held_medication_writes_enabled
 from app.configuration.public_onboarding import public_onboarding_configured
 from app.configuration.redis import get_redis
+from app.configuration.scribe_capture import SCRIBE_CAPTURE_SETTINGS
 from app.configuration.scribe_encounters import SCRIBE_ENCOUNTER_SETTINGS
 from app.configuration.stripe import (
     stripe_billing_configured,
@@ -684,6 +687,47 @@ def note_detail(
     )
 
     return note_detail
+
+
+@internal_api_app.get(
+    "/scribe/capture-notes/{note_id}/source-refs", response_model=None
+)
+def capture_note_source_refs(
+    request: Request,
+    response: Response,
+    note_id: Annotated[TypeIDType, Path()],
+) -> JSONResponse:
+    """Same prose source-ref shape as the agent reader; Clerk + note ownership."""
+    response.headers["Cache-Control"] = "no-store"
+    unavailable = HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Visit unavailable",
+        headers={"Cache-Control": "no-store"},
+    )
+    if not SCRIBE_CAPTURE_SETTINGS.prose_notes_enabled:
+        raise unavailable
+    doctor: Doctor = request.state.doctor
+    # Same ownership filter as note_detail: foreign/missing share one denial.
+    note = cast(
+        AIVisitNote | None,
+        AIVisitNote.where(
+            AIVisitNote.id == note_id, AIVisitNote.doctor_id == doctor.id
+        ).first(),
+    )
+    if note is None:
+        raise unavailable
+    try:
+        payload = scribe_capture_notes.read_capture_note_source_refs_for_doctor(
+            doctor_id=doctor.id,
+            note_id=str(note.id),
+            capture_settings=SCRIBE_CAPTURE_SETTINGS,
+        )
+    except (
+        scribe_capture_notes.CaptureNoteDisabled,
+        scribe_capture_notes.CaptureNoteConflict,
+    ):
+        raise unavailable from None
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 class OpenSandboxRecord(BaseModel, extra="forbid"):

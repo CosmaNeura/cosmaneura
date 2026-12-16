@@ -1,0 +1,17 @@
+{
+  "closed_keys": [
+    "created_at",
+    "field_order",
+    "fields",
+    "note_ref",
+    "note_sha256",
+    "note_type",
+    "review_required",
+    "schema_ref",
+    "scribe_source_id",
+    "session_id",
+    "source_sha256",
+    "status",
+    "transcript_ref"
+  ]
+}

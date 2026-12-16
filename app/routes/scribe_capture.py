@@ -54,6 +54,9 @@ from app.services.scribe_workflow import (
 from sqlalchemy.exc import SQLAlchemyError
 
 capture_api_app = APIRouter(route_class=CaptureDeadlineRoute)
+# Read-only capture routes stay off CaptureDeadlineRoute so the POST inventory
+# (and outer CaptureBoundary) remains an exact closed set of mutating paths.
+capture_read_api_app = APIRouter()
 MAX_BODY_BYTES = 2048
 NOTE_REQUEST_TIMEOUT_SECONDS = 90
 
@@ -534,6 +537,86 @@ async def prepare_or_read_note(
             "receipt": receipt.model_dump(mode="json"),
             "checked_at": datetime.now(UTC).isoformat(),
         },
+        headers={"Cache-Control": "no-store", "X-Cosmaneura-Capture-Version": "1"},
+    )
+
+
+def _source_refs_interaction(request: Request) -> InteractionHeaders:
+    headers = request.headers
+    names = (
+        "x-cosmaneura-mount-context",
+        "x-cosmaneura-interaction-ref",
+        "x-cosmaneura-client-turn-id",
+        "x-cosmaneura-capture-version",
+    )
+    if (
+        any(len(headers.getlist(name)) != 1 for name in names)
+        or headers["x-cosmaneura-capture-version"] != "1"
+        or headers.getlist("content-encoding")
+        or request.method != "GET"
+    ):
+        raise ValueError
+    return InteractionHeaders(
+        mount_context_token=headers["x-cosmaneura-mount-context"],
+        interaction_ref=headers["x-cosmaneura-interaction-ref"],
+        client_turn_id=UUID(headers["x-cosmaneura-client-turn-id"]),
+    )
+
+
+@capture_read_api_app.get(
+    "/scribe/capture-notes/{note_id}/source-refs", response_model=None
+)
+async def read_capture_note_source_refs(
+    note_id: str,
+    request: Request,
+    principal: Annotated[
+        EntraServicePrincipal, Depends(authenticate_scribe_capture_request)
+    ],
+    capture_settings: Annotated[ScribeCaptureSettings, Depends(get_capture_settings)],
+    authority_settings: Annotated[
+        AuthorityKernelSettings, Depends(get_capture_authority_settings)
+    ],
+) -> JSONResponse:
+    """Versioned prose source refs; missing refs never block draft open/save."""
+    if not capture_settings.enabled or not capture_settings.notes_enabled:
+        return JSONResponse(status_code=404, content={"detail": "not_found"})
+    if not capture_settings.prose_notes_enabled:
+        return JSONResponse(status_code=404, content={"detail": "not_found"})
+    try:
+        interaction = _source_refs_interaction(request)
+        scope = NoteScopeRequest.model_validate(
+            {
+                "binding_ref": request.query_params["binding_ref"],
+                "workspace_id": request.query_params["workspace_id"],
+                "request_nonce": request.query_params["request_nonce"],
+                "expected_session_id": request.query_params["expected_session_id"],
+            }
+        )
+    except (KeyError, TypeError, ValueError, UnicodeError, RecursionError):
+        return JSONResponse(status_code=404, content={"detail": "not_found"})
+    try:
+        payload = notes.read_capture_note_source_refs(
+            caller=admission.CaptureCaller(
+                workload_client_id=principal.client_id,
+                **interaction.model_dump(),
+                settings=authority_settings,
+                capture_settings=capture_settings,
+            ),
+            binding_ref=scope.binding_ref,
+            workspace_id=scope.workspace_id,
+            expected_session_id=scope.expected_session_id,
+            note_id=note_id,
+        )
+    except (
+        notes.CaptureNoteDisabled,
+        notes.CaptureNoteConflict,
+        authority.AuthorityKernelDisabledError,
+        authority.AuthorityKernelError,
+        SQLAlchemyError,
+    ):
+        return JSONResponse(status_code=404, content={"detail": "not_found"})
+    return JSONResponse(
+        payload,
         headers={"Cache-Control": "no-store", "X-Cosmaneura-Capture-Version": "1"},
     )
 

@@ -75,6 +75,7 @@ CANCELLATION_READ_ROUTE_NAMES = {
     "intake_detail",
     "note_list",
     "note_detail",
+    "capture_note_source_refs",
     "patient_list",
     "schedule_list",
     "medication_list",
