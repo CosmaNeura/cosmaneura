@@ -1,7 +1,7 @@
 """Read-only source_refs action on POST /service/v1/agent/scribe/capture-notes."""
 
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -190,7 +190,7 @@ def test_existing_prepare_action_unchanged(monkeypatch):
         return notes.DraftReceipt(
             source_sha256="a" * 64,
             note_sha256="b" * 64,
-            session_id=payload["expected_session_id"],
+            session_id=UUID(payload["expected_session_id"]),
             scribe_source_id=uuid4(),
             schema_ref=payload["schema_ref"],
             transcript_ref="synthetic-transcript",
