@@ -4534,7 +4534,7 @@ def lab_evaluations(
             seen.add(result.biomarker)
 
             spec, override = _effective_range(doctor.id, result.biomarker)
-            classification = lab_ranges_service.classify(
+            classification, display_range = lab_ranges_service.evaluate(
                 result.value,
                 spec,
                 result_unit=result.unit,
@@ -4557,10 +4557,10 @@ def lab_evaluations(
                         panel.collected_on.isoformat() if panel.collected_on else None
                     ),
                     classification=classification,
-                    standard_low=spec.standard_low if spec else None,
-                    standard_high=spec.standard_high if spec else None,
-                    optimal_low=spec.optimal_low if spec else None,
-                    optimal_high=spec.optimal_high if spec else None,
+                    standard_low=display_range.standard_low if display_range else None,
+                    standard_high=display_range.standard_high if display_range else None,
+                    optimal_low=display_range.optimal_low if display_range else None,
+                    optimal_high=display_range.optimal_high if display_range else None,
                     source_url=override.source_url if override else None,
                 )
             )

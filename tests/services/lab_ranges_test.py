@@ -9,6 +9,7 @@ from app.services.lab_ranges import (
     RangeSpec,
     classify,
     default_range,
+    evaluate,
     normalize_unit,
 )
 
@@ -137,10 +138,13 @@ def test_same_unit_classification_unchanged():
 def test_ldl_mmol_converts_against_mg_dl_range():
     # 3.0 mmol/L × 38.67 ≈ 116 mg/dL → within standard (<130), outside optimal (<100)
     spec = DEFAULT_RANGES["ldl_c"]
-    assert (
-        classify(3.0, spec, result_unit="mmol/L", biomarker_key="ldl_c")
-        == WITHIN_STANDARD
+    classification, bounds = evaluate(
+        3.0, spec, result_unit="mmol/L", biomarker_key="ldl_c"
     )
+    assert classification == WITHIN_STANDARD
+    assert bounds is not None
+    assert bounds.standard_high is not None and bounds.standard_high > 3.0
+    assert bounds.optimal_high is not None and bounds.optimal_high < 3.0
     # 2.0 mmol/L × 38.67 ≈ 77.3 mg/dL → optimal
     assert classify(2.0, spec, result_unit="mmol/L", biomarker_key="ldl_c") == OPTIMAL
     # Without conversion this would wrongly read as optimal (<100 numeric)
@@ -163,8 +167,9 @@ def test_vitamin_d_nmol_converts_against_ng_ml_range():
 
 def test_unknown_unit_pair_is_unit_mismatch():
     spec = DEFAULT_RANGES["ldl_c"]
-    assert (
-        classify(3.0, spec, result_unit="g/L", biomarker_key="ldl_c") == UNIT_MISMATCH
+    assert evaluate(3.0, spec, result_unit="g/L", biomarker_key="ldl_c") == (
+        UNIT_MISMATCH,
+        None,
     )
     # triglycerides has no reviewed mmol/L factor (cholesterol factor must not apply)
     tg = DEFAULT_RANGES["triglycerides"]
@@ -174,10 +179,24 @@ def test_unknown_unit_pair_is_unit_mismatch():
     )
 
 
-def test_missing_unit_on_one_side_is_unit_mismatch():
+def test_missing_result_unit_uses_biomarker_default():
     spec = DEFAULT_RANGES["ldl_c"]
-    assert classify(90, spec, result_unit=None, biomarker_key="ldl_c") == UNIT_MISMATCH
-    # both missing → keep prior classify behaviour
+    assert classify(90, spec, result_unit=None, biomarker_key="ldl_c") == OPTIMAL
+
+    override = RangeSpec("mmol/L", None, 3.5, None, 2.6)
+    assert classify(116, override, result_unit=" ", biomarker_key="ldl_c") == (
+        WITHIN_STANDARD
+    )
+
+
+def test_missing_unit_on_one_side_without_default_is_unit_mismatch():
+    spec = RangeSpec("mg/dL", None, 100, None, 80)
+    assert classify(70, spec, biomarker_key="unknown") == UNIT_MISMATCH
+    bare = RangeSpec("", None, 100, None, 80)
+    assert classify(70, bare, result_unit="mg/dL") == UNIT_MISMATCH
+
+
+def test_both_units_missing_keeps_prior_classification():
     bare = RangeSpec("", None, 100, None, 80)
     assert classify(70, bare, result_unit=None) == OPTIMAL
     assert classify(90, bare, result_unit=None) == WITHIN_STANDARD

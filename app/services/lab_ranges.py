@@ -19,6 +19,8 @@ optimal_low=None means "lower is better, target under 5.4").
 
 from dataclasses import dataclass
 
+from .biomarkers import default_unit
+
 
 @dataclass(frozen=True)
 class RangeSpec:
@@ -71,7 +73,7 @@ UNIT_MISMATCH = "unit_mismatch"
 
 # Explicit, reviewed SI ↔ conventional factors. Keyed by
 # (biomarker_key, from_unit, to_unit) after normalize_unit(). Multiply the
-# result value by the factor to express it in the range's unit. Do not invent
+# range bounds by the factor to express them in the result's unit. Do not invent
 # factors at call time — missing entries mean UNIT_MISMATCH.
 #
 # Cholesterol (LDL/HDL): mmol/L → mg/dL × 38.67
@@ -98,13 +100,8 @@ def normalize_unit(unit: str | None) -> str | None:
     return folded or None
 
 
-def _convert_value(
-    value: float, biomarker_key: str, from_unit: str, to_unit: str
-) -> float | None:
-    factor = _UNIT_CONVERSIONS.get((biomarker_key, from_unit, to_unit))
-    if factor is None:
-        return None
-    return value * factor
+def _scale_bound(bound: float | None, factor: float) -> float | None:
+    return bound * factor if bound is not None else None
 
 
 def _below(value: float, low: float | None) -> bool:
@@ -122,31 +119,47 @@ def classify(
     result_unit: str | None = None,
     biomarker_key: str | None = None,
 ) -> str:
+    classification, _ = evaluate(
+        value, spec, result_unit=result_unit, biomarker_key=biomarker_key
+    )
+    return classification
+
+
+def evaluate(
+    value: float,
+    spec: RangeSpec | None,
+    *,
+    result_unit: str | None = None,
+    biomarker_key: str | None = None,
+) -> tuple[str, RangeSpec | None]:
+    """Return the classification and the bounds in the result's unit."""
     if spec is None:
-        return NO_RANGE
+        return NO_RANGE, None
 
     result_u = normalize_unit(result_unit)
     range_u = normalize_unit(spec.unit)
+    if result_u is None and range_u is not None and biomarker_key:
+        result_u = normalize_unit(default_unit(biomarker_key))
 
-    if result_u is None and range_u is None:
-        comparable = value
-    elif result_u is None or range_u is None:
-        return UNIT_MISMATCH
-    elif result_u == range_u:
-        comparable = value
-    else:
-        if not biomarker_key:
-            return UNIT_MISMATCH
-        converted = _convert_value(value, biomarker_key, result_u, range_u)
-        if converted is None:
-            return UNIT_MISMATCH
-        comparable = converted
+    if result_u != range_u:
+        if result_u is None or range_u is None or not biomarker_key:
+            return UNIT_MISMATCH, None
+        factor = _UNIT_CONVERSIONS.get((biomarker_key, range_u, result_u))
+        if factor is None:
+            return UNIT_MISMATCH, None
+        spec = RangeSpec(
+            unit=result_u,
+            standard_low=_scale_bound(spec.standard_low, factor),
+            standard_high=_scale_bound(spec.standard_high, factor),
+            optimal_low=_scale_bound(spec.optimal_low, factor),
+            optimal_high=_scale_bound(spec.optimal_high, factor),
+        )
 
-    outside_standard = _below(comparable, spec.standard_low) or _above(
-        comparable, spec.standard_high
+    outside_standard = _below(value, spec.standard_low) or _above(
+        value, spec.standard_high
     )
-    outside_optimal = _below(comparable, spec.optimal_low) or _above(
-        comparable, spec.optimal_high
+    outside_optimal = _below(value, spec.optimal_low) or _above(
+        value, spec.optimal_high
     )
 
     # Standard and optimal are independent windows, and an optimal window may
@@ -155,9 +168,12 @@ def classify(
     # value that is above a standard ceiling but inside the optimal target says
     # exactly that instead of reading as plainly abnormal.
     if outside_standard:
-        return OUTSIDE_STANDARD if outside_optimal else OUTSIDE_STANDARD_WITHIN_OPTIMAL
+        return (
+            OUTSIDE_STANDARD if outside_optimal else OUTSIDE_STANDARD_WITHIN_OPTIMAL,
+            spec,
+        )
 
-    return WITHIN_STANDARD if outside_optimal else OPTIMAL
+    return (WITHIN_STANDARD if outside_optimal else OPTIMAL), spec
 
 
 def default_range(biomarker_key: str) -> RangeSpec | None:
