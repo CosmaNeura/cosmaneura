@@ -1208,7 +1208,6 @@ def test_route_admission_failures_never_write(fixture, monkeypatch, case):
         ("templates", "read"),
         ("template_preference", "read"),
         ("save_status", "read"),
-        ("source_refs", "read"),
         ("prepare", "process"),
         ("save", "process"),
         ("resolve", "process"),

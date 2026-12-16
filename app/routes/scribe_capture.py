@@ -419,10 +419,6 @@ async def read_encounter_context(
     )
 
 
-def _source_refs_not_found() -> JSONResponse:
-    return JSONResponse(status_code=404, content={"detail": "not_found"})
-
-
 @capture_api_app.post("/scribe/capture-notes", response_model=None)
 async def prepare_or_read_note(
     request: Request,
@@ -445,44 +441,6 @@ async def prepare_or_read_note(
         )
     except (TypeError, ValueError, UnicodeError, RecursionError):
         return _note_problem(422, "VALIDATION_FAILED")
-    if data.action == "source_refs":
-        # Read-only prose refs: same gate/ownership as GET; no Scribe client.
-        if not capture_settings.prose_notes_enabled:
-            return _source_refs_not_found()
-        assert data.note_id is not None
-        try:
-            payload = notes.read_capture_note_source_refs(
-                caller=admission.CaptureCaller(
-                    workload_client_id=principal.client_id,
-                    **interaction.model_dump(),
-                    settings=authority_settings,
-                    capture_settings=capture_settings,
-                ),
-                binding_ref=data.binding_ref,
-                workspace_id=data.workspace_id,
-                expected_session_id=data.expected_session_id,
-                note_id=data.note_id,
-            )
-        except (
-            notes.CaptureNoteDisabled,
-            notes.CaptureNoteConflict,
-            authority.AuthorityKernelDisabledError,
-            authority.AuthorityKernelError,
-            SQLAlchemyError,
-        ):
-            return _source_refs_not_found()
-        return JSONResponse(
-            {
-                "contract_version": "1",
-                "binding_ref": data.binding_ref,
-                "workspace_id": str(data.workspace_id),
-                "request_nonce": str(data.request_nonce),
-                "action": "source_refs",
-                "checked_at": datetime.now(UTC).isoformat(),
-                "source_refs": payload,
-            },
-            headers={"Cache-Control": "no-store", "X-Cosmaneura-Capture-Version": "1"},
-        )
     try:
         check_capture_deadline()
         client = DeadlineScribeClient(client_factory())
