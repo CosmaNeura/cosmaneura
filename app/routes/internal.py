@@ -4558,7 +4558,9 @@ def lab_evaluations(
                     ),
                     classification=classification,
                     standard_low=display_range.standard_low if display_range else None,
-                    standard_high=display_range.standard_high if display_range else None,
+                    standard_high=display_range.standard_high
+                    if display_range
+                    else None,
                     optimal_low=display_range.optimal_low if display_range else None,
                     optimal_high=display_range.optimal_high if display_range else None,
                     source_url=override.source_url if override else None,
