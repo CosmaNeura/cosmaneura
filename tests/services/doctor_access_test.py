@@ -721,18 +721,20 @@ def test_doctor_access_in_force_forwards_purpose_with_ownership(
         locked_practice, locked_doctor, _, ownership = locked
         assert ownership.matches(session, locked_doctor, practice_id=locked_practice.id)
         assert locked_practice.entitled(at=inside) is False
-        options = dict(
-            at=inside if explicit_clock else None,
-            _ownership=ownership,
-            _practice_id=locked_practice.id,
-        )
-        assert doctor_access_in_force(locked_doctor, purpose="read", **options) is True
-        assert (
-            doctor_access_in_force(locked_doctor, purpose="process", **options) is False
-        )
-        options["at"] = export_until + timedelta(seconds=1)
-        assert doctor_access_in_force(locked_doctor, purpose="read", **options) is False
-        assert (
-            doctor_access_in_force(locked_doctor, purpose="process", **options) is False
-        )
+
+        def owned_read(purpose, at):
+            return doctor_access_in_force(
+                locked_doctor,
+                purpose=purpose,
+                at=at,
+                _ownership=ownership,
+                _practice_id=locked_practice.id,
+            )
+
+        clock = inside if explicit_clock else None
+        assert owned_read("read", clock) is True
+        assert owned_read("process", clock) is False
+        after = export_until + timedelta(seconds=1)
+        assert owned_read("read", after) is False
+        assert owned_read("process", after) is False
         assert len(owned_reads) == 1
