@@ -10,6 +10,7 @@ from app.services.doctor_access import (
     practice_members_access_in_force,
     resolve_doctor_access,
 )
+from app.services.doctor_access_row_ownership import DoctorAccessRowOwnership
 from app.services.organization_access import (
     RosterApprovalInput,
     claim_roster_access,
@@ -24,7 +25,7 @@ from app.models.doctor import Doctor
 from app.models.pilot_access_grandfather_grant import PilotAccessGrandfatherGrant
 from app.models.practice import Practice, PracticeMember
 from app.models.scribe_cancellation import scribe_cancellation_operation
-from sqlmodel import col, select
+from sqlmodel import Session, col, select
 
 from tests.factories import save_practice_member
 
@@ -630,46 +631,124 @@ def _cancelled_entitled_doctor(
     return doctor
 
 
-@pytest.mark.parametrize(
-    "with_ownership",
-    [False, True],
-    ids=["no_ownership_scribe_capture_shape", "with_ownership"],
-)
-def test_doctor_access_in_force_forwards_purpose_for_cancelled_export_window(
-    monkeypatch, with_ownership: bool
-):
-    """CTO-68: purpose must reach resolve_doctor_access on both wrapper branches.
+def _synthetic_row_ownership(
+    doctor: Doctor, practice: Practice, member: PracticeMember
+) -> DoctorAccessRowOwnership:
+    """Typed ownership proof for the wrapper's `_ownership` caller shape.
 
-    A cancelled doctor inside export_until may read but not process; after the
-    window both purposes are denied. The no-_ownership call matches
-    scribe_capture_scope; the _ownership call covers the other wrapper branch.
+    Cancellation is decided before ownership matching, so a proof that does not
+    match the live ActiveModel session still exercises purpose forwarding with
+    the ownership kwargs shape used by provider lookup callers.
     """
+    session = Session()
+    transaction = session.begin()
+    assert transaction is not None
+    return DoctorAccessRowOwnership(
+        session,
+        transaction,
+        doctor.id,
+        practice.id,
+        doctor.clerk_id,
+        object(),
+        (doctor, practice, member),
+    )
+
+
+def _assert_cancelled_purpose_window(
+    doctor: Doctor,
+    *,
+    inside: datetime,
+    after: datetime,
+    ownership: DoctorAccessRowOwnership | None = None,
+    practice_id: object = None,
+) -> None:
+    if ownership is None:
+        assert doctor_access_in_force(doctor, purpose="read", at=inside) is True
+        assert doctor_access_in_force(doctor, purpose="process", at=inside) is False
+        assert doctor_access_in_force(doctor, purpose="read", at=after) is False
+        assert doctor_access_in_force(doctor, purpose="process", at=after) is False
+        return
+    assert (
+        doctor_access_in_force(
+            doctor,
+            purpose="read",
+            at=inside,
+            _ownership=ownership,
+            _practice_id=practice_id,
+        )
+        is True
+    )
+    assert (
+        doctor_access_in_force(
+            doctor,
+            purpose="process",
+            at=inside,
+            _ownership=ownership,
+            _practice_id=practice_id,
+        )
+        is False
+    )
+    assert (
+        doctor_access_in_force(
+            doctor,
+            purpose="read",
+            at=after,
+            _ownership=ownership,
+            _practice_id=practice_id,
+        )
+        is False
+    )
+    assert (
+        doctor_access_in_force(
+            doctor,
+            purpose="process",
+            at=after,
+            _ownership=ownership,
+            _practice_id=practice_id,
+        )
+        is False
+    )
+
+
+def test_doctor_access_in_force_forwards_purpose_without_ownership(monkeypatch):
+    """scribe_capture_scope shape: purpose=read/process, no `_ownership`."""
     accepted_at = datetime.now(timezone.utc) - timedelta(days=1)
     export_until = accepted_at + timedelta(days=30)
     doctor = _cancelled_entitled_doctor(
         monkeypatch,
-        label="cancel-purpose",
+        label="cancel-purpose-plain",
         export_until=export_until,
         accepted_at=accepted_at,
     )
-    ownership_kwargs = (
-        {"_ownership": object(), "_practice_id": object()} if with_ownership else {}
+    _assert_cancelled_purpose_window(
+        doctor,
+        inside=accepted_at + timedelta(days=1),
+        after=export_until + timedelta(seconds=1),
     )
-    inside = accepted_at + timedelta(days=1)
-    assert (
-        doctor_access_in_force(doctor, purpose="read", at=inside, **ownership_kwargs)
-        is True
+
+
+def test_doctor_access_in_force_forwards_purpose_with_ownership(monkeypatch):
+    """Provider lookup shape: same purpose rules with typed `_ownership` kwargs."""
+    accepted_at = datetime.now(timezone.utc) - timedelta(days=1)
+    export_until = accepted_at + timedelta(days=30)
+    doctor = _cancelled_entitled_doctor(
+        monkeypatch,
+        label="cancel-purpose-owned",
+        export_until=export_until,
+        accepted_at=accepted_at,
     )
-    assert (
-        doctor_access_in_force(doctor, purpose="process", at=inside, **ownership_kwargs)
-        is False
-    )
-    after = export_until + timedelta(seconds=1)
-    assert (
-        doctor_access_in_force(doctor, purpose="read", at=after, **ownership_kwargs)
-        is False
-    )
-    assert (
-        doctor_access_in_force(doctor, purpose="process", at=after, **ownership_kwargs)
-        is False
-    )
+    member = PracticeMember.get(doctor_id=doctor.id)
+    assert member is not None
+    practice = Practice.get(id=member.practice_id)
+    assert practice is not None
+    ownership = _synthetic_row_ownership(doctor, practice, member)
+    try:
+        _assert_cancelled_purpose_window(
+            doctor,
+            inside=accepted_at + timedelta(days=1),
+            after=export_until + timedelta(seconds=1),
+            ownership=ownership,
+            practice_id=practice.id,
+        )
+    finally:
+        ownership._session.close()
