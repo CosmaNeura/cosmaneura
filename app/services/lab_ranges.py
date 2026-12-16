@@ -65,6 +65,46 @@ OUTSIDE_STANDARD = "outside_standard"  # outside standard, and outside optimal
 # of 2.0–2.4. Picking one would hide a fact the provider needs.
 OUTSIDE_STANDARD_WITHIN_OPTIMAL = "outside_standard_within_optimal"
 NO_RANGE = "no_range"  # we have no range for this biomarker
+# Result unit and range unit disagree and no reviewed conversion applies.
+# Callers that must stay API-compatible with older UIs map this to NO_RANGE.
+UNIT_MISMATCH = "unit_mismatch"
+
+# Explicit, reviewed SI ↔ conventional factors. Keyed by
+# (biomarker_key, from_unit, to_unit) after normalize_unit(). Multiply the
+# result value by the factor to express it in the range's unit. Do not invent
+# factors at call time — missing entries mean UNIT_MISMATCH.
+#
+# Cholesterol (LDL/HDL): mmol/L → mg/dL × 38.67
+#   Source: conventional clinical chemistry; MW cholesterol ≈ 386.65 g/mol,
+#   so mg/dL = mmol/L × 38.67 (NCBI Bookshelf / SI lab conversion tables).
+# Vitamin D 25-OH: nmol/L → ng/mL × (1/2.496)
+#   Source: Endocrine Society convention — 1 ng/mL = 2.496 nmol/L.
+_UNIT_CONVERSIONS: dict[tuple[str, str, str], float] = {
+    ("ldl_c", "mmol/l", "mg/dl"): 38.67,
+    ("ldl_c", "mg/dl", "mmol/l"): 1 / 38.67,
+    ("hdl_c", "mmol/l", "mg/dl"): 38.67,
+    ("hdl_c", "mg/dl", "mmol/l"): 1 / 38.67,
+    ("vitamin_d_25oh", "nmol/l", "ng/ml"): 1 / 2.496,
+    ("vitamin_d_25oh", "ng/ml", "nmol/l"): 2.496,
+}
+
+
+def normalize_unit(unit: str | None) -> str | None:
+    "case/whitespace/micro-sign fold; empty after strip → None"
+    if unit is None:
+        return None
+    folded = unit.strip().lower().replace("µ", "u").replace("μ", "u")
+    folded = "".join(folded.split())
+    return folded or None
+
+
+def _convert_value(
+    value: float, biomarker_key: str, from_unit: str, to_unit: str
+) -> float | None:
+    factor = _UNIT_CONVERSIONS.get((biomarker_key, from_unit, to_unit))
+    if factor is None:
+        return None
+    return value * factor
 
 
 def _below(value: float, low: float | None) -> bool:
@@ -75,15 +115,38 @@ def _above(value: float, high: float | None) -> bool:
     return high is not None and value > high
 
 
-def classify(value: float, spec: RangeSpec | None) -> str:
+def classify(
+    value: float,
+    spec: RangeSpec | None,
+    *,
+    result_unit: str | None = None,
+    biomarker_key: str | None = None,
+) -> str:
     if spec is None:
         return NO_RANGE
 
-    outside_standard = _below(value, spec.standard_low) or _above(
-        value, spec.standard_high
+    result_u = normalize_unit(result_unit)
+    range_u = normalize_unit(spec.unit)
+
+    if result_u is None and range_u is None:
+        comparable = value
+    elif result_u is None or range_u is None:
+        return UNIT_MISMATCH
+    elif result_u == range_u:
+        comparable = value
+    else:
+        if not biomarker_key:
+            return UNIT_MISMATCH
+        converted = _convert_value(value, biomarker_key, result_u, range_u)
+        if converted is None:
+            return UNIT_MISMATCH
+        comparable = converted
+
+    outside_standard = _below(comparable, spec.standard_low) or _above(
+        comparable, spec.standard_high
     )
-    outside_optimal = _below(value, spec.optimal_low) or _above(
-        value, spec.optimal_high
+    outside_optimal = _below(comparable, spec.optimal_low) or _above(
+        comparable, spec.optimal_high
     )
 
     # Standard and optimal are independent windows, and an optimal window may
