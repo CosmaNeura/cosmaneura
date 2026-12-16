@@ -143,9 +143,19 @@ def _marker(result: str, snap: dict[str, Any], updated_rows: int = 0) -> str:
     )
 
 
-def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
-    """Run the scrub on ``table``. Returns the integer-only marker line."""
+class _ScrubError(RuntimeError):
+    """A scrub failure whose message contains only fixed codes and counts."""
+
+
+def _check_elapsed(started: float) -> None:
+    if time.monotonic() - started > ELAPSED_CAP_S:
+        print("NONPHI_SCRUB result=error code=elapsed_cap")
+        raise _ScrubError("nonphi_scrub_failed: code=elapsed_cap")
+
+
+def _scrub_nonphi_speakers(conn: Connection, table: str) -> str:
     started = time.monotonic()
+    conn.execute(text("SET LOCAL lock_timeout = '4s'"))
     conn.execute(text("SET LOCAL statement_timeout = '120s'"))
     conn.execute(text(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE"))
     snap0 = _snapshot(conn, table)
@@ -154,17 +164,20 @@ def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
             f"NONPHI_SCRUB result=error code=precheck_abort"
             f" anomalies={int(snap0['a'])} outside_rows={int(snap0['br'])}"
         )
-        raise RuntimeError(
-            f"nonphi_scrub_failed: anomalies={int(snap0['a'])} outside_rows={int(snap0['br'])}"
+        raise _ScrubError(
+            f"nonphi_scrub_failed: code=precheck_abort"
+            f" anomalies={int(snap0['a'])} outside_rows={int(snap0['br'])}"
         )
+    _check_elapsed(started)
     if int(snap0["br"]) == 0:
         line = _marker("noop", snap0, 0)
         print(line)
         return line
 
     ids = _outside_ids(conn, table)
+    _check_elapsed(started)
     # Expected normalized JSON per row (H8); ON COMMIT DROP keeps it txn-local.
-    conn.execute(text("DROP TABLE IF EXISTS nonphi_scrub_expected"))
+    conn.execute(text("DROP TABLE IF EXISTS pg_temp.nonphi_scrub_expected"))
     conn.execute(
         text(
             f"""
@@ -215,9 +228,7 @@ def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
     ).bindparams(bindparam("ids", type_=ARRAY(UUID())))
 
     for i in range(0, len(ids), CHUNK):
-        if time.monotonic() - started > ELAPSED_CAP_S:
-            print("NONPHI_SCRUB result=error code=elapsed_cap")
-            raise RuntimeError("nonphi_scrub_failed: elapsed_cap")
+        _check_elapsed(started)
         chunk = ids[i : i + CHUNK]
         result = conn.execute(update_sql, {"ids": chunk})
         updated += result.rowcount or 0
@@ -228,7 +239,7 @@ def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
                 f"""
                 UPDATE {table}
                 SET data = (
-                  SELECT jsonb_agg(e.entry - 'startTime' ORDER BY e.ord)
+                  SELECT jsonb_agg(e.entry - 'note' ORDER BY e.ord)
                   FROM jsonb_array_elements(data) WITH ORDINALITY AS e(entry, ord)
                 )
                 WHERE id = :id
@@ -237,13 +248,15 @@ def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
             {"id": ids[0]},
         )
 
+    _check_elapsed(started)
     snap1 = _snapshot(conn, table)
+    _check_elapsed(started)
     mismatch = int(
         conn.execute(
             text(
                 f"""
                 SELECT count(*) FROM {table} t
-                JOIN nonphi_scrub_expected e ON e.id = t.id
+                JOIN pg_temp.nonphi_scrub_expected e ON e.id = t.id
                 WHERE t.data IS DISTINCT FROM e.expected_data
                    OR CASE WHEN jsonb_typeof(t.data) = 'array'
                            THEN jsonb_array_length(t.data) END
@@ -260,7 +273,7 @@ def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
             f" outside_before={int(snap0['be'])} outside_after={int(snap1['be'])}"
             f" updated_rows={updated} jsonb_mismatch={mismatch}"
         )
-        raise RuntimeError(
+        raise _ScrubError(
             f"nonphi_scrub_failed: code={code}"
             f" rows_before={int(snap0['r'])} rows_after={int(snap1['r'])}"
             f" outside_before={int(snap0['be'])} outside_after={int(snap1['be'])}"
@@ -284,21 +297,32 @@ def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
     ):
         fail("assert_mismatch")
 
+    _check_elapsed(started)
     line = _marker("ok", snap0, updated)
     # Marker before commit (H9); proof is job success + post count, not the print alone.
     print(line)
     return line
 
 
-def upgrade() -> None:
-    conn = op.get_bind()
+def scrub_nonphi_speakers(conn: Connection, table: str = TABLE) -> str:
+    """Run the scrub and return the integer-only marker line."""
+    # SQLAlchemy caches echo on the connection. Disable it here to cover
+    # both bound parameters and result rows without muting other connections.
+    echo = conn._echo
+    conn._echo = False
     try:
-        scrub_nonphi_speakers(conn, TABLE)
-    except RuntimeError:
+        return _scrub_nonphi_speakers(conn, table)
+    except _ScrubError:
         raise
     except Exception:
         print("NONPHI_SCRUB result=error code=unexpected")
-        raise RuntimeError("nonphi_scrub_failed: code=unexpected") from None
+    finally:
+        conn._echo = echo
+    raise RuntimeError("nonphi_scrub_failed: code=unexpected")
+
+
+def upgrade() -> None:
+    scrub_nonphi_speakers(op.get_bind(), TABLE)
 
 
 def downgrade() -> None:

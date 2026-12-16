@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import re
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,8 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from activemodel.session_manager import get_engine
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool
 
 MIGRATION_PATH = (
@@ -157,6 +160,9 @@ def test_scrub_keeps_closed_set_maps_names_preserves_content(scrub_schema, capsy
                 _entry("Unverified speaker (Jane Testperson)", "epsilon"),
                 _entry("Jane Testperson", "zeta"),
                 _entry("Unverified speaker (A)", "eta", note="extra-key"),
+                {"content": "missing"},
+                {"speaker": None, "content": "null"},
+                {"speaker": 42, "content": "number"},
             ],
         )
         marker = module.scrub_nonphi_speakers(conn, table)
@@ -165,40 +171,39 @@ def test_scrub_keeps_closed_set_maps_names_preserves_content(scrub_schema, capsy
         data = conn.execute(text(f"SELECT data FROM {table}")).scalar_one()
         marker2 = module.scrub_nonphi_speakers(conn, table)
 
-    assert speakers == [
-        "Doctor",
-        "Patient",
-        "Other",
-        "Unknown",
-        "Unknown",
-        "Unknown",
-        "Unknown",
+    assert speakers == ["Doctor", "Patient", "Other"] + ["Unknown"] * 7
+    assert content == [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+        "eta",
+        "missing",
+        "null",
+        "number",
     ]
-    assert content == ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]
     assert data[6]["note"] == "extra-key"
     assert "result=ok" in marker and "outside_after=0" in marker
+    assert "outside_entries_before=6 " in marker
     assert "result=noop" in marker2
     out = capsys.readouterr().out
     _assert_integer_only(out)
     assert str(v7) not in out
 
 
-def test_scrub_aborts_on_null_and_non_array_data(scrub_schema, capsys):
+@pytest.mark.parametrize("raw_json", [None, "null", "42", "{}", "[null]", "[1]"])
+def test_scrub_aborts_on_null_and_invalid_data(scrub_schema, capsys, raw_json):
     module, engine, table, _ = scrub_schema
     with engine.begin() as conn:
-        _insert(conn, table, uuid6.uuid7(), None)
+        conn.execute(
+            text(f"INSERT INTO {table} (id, data) VALUES (:id, CAST(:data AS jsonb))"),
+            {"id": uuid6.uuid7(), "data": raw_json},
+        )
         with pytest.raises(RuntimeError, match=r"nonphi_scrub_failed:.*anomalies="):
             module.scrub_nonphi_speakers(conn, table)
         assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 1
-        assert conn.execute(text(f"SELECT data FROM {table}")).scalar_one() is None
-
-    with engine.begin() as conn:
-        conn.execute(text(f"DELETE FROM {table}"))
-        _insert(conn, table, uuid6.uuid7(), {"not": "array"})
-        with pytest.raises(RuntimeError, match=r"nonphi_scrub_failed:.*anomalies="):
-            module.scrub_nonphi_speakers(conn, table)
-        raw = conn.execute(text(f"SELECT data FROM {table}")).scalar_one()
-        assert raw == {"not": "array"}
     _assert_integer_only(capsys.readouterr().out)
 
 
@@ -206,7 +211,10 @@ def test_scrub_assert_mismatch_rolls_back(scrub_schema, capsys, monkeypatch):
     module, engine, table, _ = scrub_schema
     monkeypatch.setattr(module, "_TEST_CORRUPT_DROP_KEY", True)
     row_id = uuid6.uuid7()
-    original = [_entry("Doctor", "keep-me"), _entry("Jane Testperson", "keep-too")]
+    original = [
+        _entry("Doctor", "keep-me"),
+        _entry("Jane Testperson", "keep-too", note="keep-key"),
+    ]
     with engine.begin() as conn:
         _insert(conn, table, row_id, original)
     with pytest.raises(RuntimeError, match=r"nonphi_scrub_failed:.*assert_mismatch"):
@@ -216,22 +224,96 @@ def test_scrub_assert_mismatch_rolls_back(scrub_schema, capsys, monkeypatch):
         data = conn.execute(
             text(f"SELECT data FROM {table} WHERE id = :id"), {"id": row_id}
         ).scalar_one()
-        assert data[0]["speaker"] == "Doctor"
-        assert data[1]["speaker"] == "Jane Testperson"
-        assert data[0]["content"] == "keep-me"
-        assert "startTime" in data[0]
+    assert data == original
     out = capsys.readouterr().out
     _assert_integer_only(out)
     assert str(row_id) not in out
 
 
+def test_scrub_does_not_drop_permanent_table(scrub_schema):
+    module, engine, table, schema = scrub_schema
+    permanent = f'"{schema}".nonphi_scrub_expected'
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE TABLE {permanent} (sentinel int)"))
+        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        _insert(conn, table, uuid6.uuid7(), [_entry("Jane Testperson")])
+        _insert(conn, table, uuid6.uuid7(), [_entry("Other")])
+        _insert(conn, table, uuid6.uuid7(), [])
+        marker = module.scrub_nonphi_speakers(conn, table)
+        assert "result=ok" in marker and "updated_rows=1 " in marker
+        assert conn.execute(text(f"SELECT count(*) FROM {permanent}")).scalar_one() == 0
+        assert (
+            conn.execute(
+                text(f"SELECT count(*) FROM {table} WHERE data = '[]'")
+            ).scalar_one()
+            == 1
+        )
+
+
+def test_scrub_does_not_report_noop_after_elapsed_cap(scrub_schema, monkeypatch):
+    module, engine, table, _ = scrub_schema
+    monkeypatch.setattr(module, "ELAPSED_CAP_S", -1)
+    with pytest.raises(RuntimeError, match=r"code=elapsed_cap"):
+        with engine.begin() as conn:
+            module.scrub_nonphi_speakers(conn, table)
+
+
+def test_scrub_failure_redacts_echo_and_original_error(scrub_schema, capsys, caplog):
+    module, engine, table, _ = scrub_schema
+    row_id = uuid6.uuid7()
+    speaker = "Jane Testperson"
+    with engine.begin() as conn:
+        _insert(conn, table, row_id, [_entry(speaker)])
+
+    with caplog.at_level(logging.DEBUG, logger="sqlalchemy.engine"):
+        with pytest.raises(
+            RuntimeError, match=r"^nonphi_scrub_failed: code=unexpected$"
+        ) as error:
+            with engine.begin() as conn:
+
+                def fail_update(
+                    connection, cursor, statement, parameters, context, executemany
+                ):
+                    if f"UPDATE {table}" in statement:
+                        raise RuntimeError(f"synthetic failure for {row_id}: {speaker}")
+
+                event.listen(conn, "after_cursor_execute", fail_update)
+                module.scrub_nonphi_speakers(conn, table)
+    assert error.value.__context__ is None
+    captured = capsys.readouterr()
+    output = captured.out + captured.err + caplog.text
+    assert "NONPHI_SCRUB result=error code=unexpected" in output
+    assert str(row_id) not in output and speaker not in output
+
+
+def test_scrub_lock_excludes_insert_and_overlapping_scrub(scrub_schema, monkeypatch):
+    module, engine, table, _ = scrub_schema
+    with engine.begin() as holder:
+        assert "result=noop" in module.scrub_nonphi_speakers(holder, table)
+        assert holder.execute(text("SHOW lock_timeout")).scalar_one() == "4s"
+        assert holder.execute(text("SHOW statement_timeout")).scalar_one() == "2min"
+        with pytest.raises(OperationalError) as insert_error:
+            with engine.begin() as writer:
+                writer.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                _insert(writer, table, uuid6.uuid7(), [_entry("Doctor")])
+        assert getattr(insert_error.value.orig, "sqlstate", None) == "55P03"
+        monkeypatch.setattr(
+            module, "_snapshot", lambda *args: pytest.fail("overlap acquired lock")
+        )
+        with pytest.raises(RuntimeError, match=r"code=unexpected"):
+            with engine.begin() as overlap:
+                module.scrub_nonphi_speakers(overlap, table)
+
+
 def test_month_decode_v7_and_not_v7(scrub_schema):
     module, engine, table, _ = scrub_schema
     in_range = uuid6.uuid7()
+    in_range_v4 = uuid.UUID(int=in_range.int, version=4)
     with engine.begin() as conn:
         _insert(conn, table, V7_ID, [_entry("Doctor")])
         _insert(conn, table, NOT_V7_ID, [_entry("Patient")])
         _insert(conn, table, in_range, [_entry("Other")])
+        _insert(conn, table, in_range_v4, [_entry("Other")])
         buckets = {
             str(i): b
             for i, b in conn.execute(
@@ -243,4 +325,7 @@ def test_month_decode_v7_and_not_v7(scrub_schema):
     # Timestamp bits of V7_ID fall before 2026-05-29 → unparseable_id (plan M1 window).
     assert buckets[V7_ID] == "unparseable_id"
     assert buckets[NOT_V7_ID] == "not_v7"
-    assert buckets[str(in_range)] == "2026-12"
+    assert buckets[str(in_range)] == datetime.fromtimestamp(
+        in_range.time / 1000, UTC
+    ).strftime("%Y-%m")
+    assert buckets[str(in_range_v4)] == "not_v7"
