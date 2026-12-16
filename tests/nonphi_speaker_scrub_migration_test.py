@@ -49,8 +49,13 @@ def test_scrub_migration_revises_current_head():
     module = _module()
     assert module.revision == REVISION
     assert module.down_revision == PARENT
-    head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
-    assert head == REVISION
+    script = ScriptDirectory.from_config(Config("alembic.ini"))
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert any(
+        migration.revision == REVISION
+        for migration in script.iterate_revisions(heads[0], "base")
+    )
 
 
 def _entry(speaker: str, content: str = "synthetic content", **extra):
@@ -147,7 +152,13 @@ def _assert_integer_only(text_blob: str) -> None:
 def test_scrub_keeps_closed_set_maps_names_preserves_content(scrub_schema, capsys):
     module, engine, table, _ = scrub_schema
     v7 = uuid6.uuid7()
+    show_statement_timeout = text("SHOW statement_timeout")
+    show_lock_timeout = text("SHOW lock_timeout")
     with engine.begin() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = '45s'"))
+        conn.execute(text("SET LOCAL lock_timeout = '7s'"))
+        previous_statement_timeout = conn.execute(show_statement_timeout).scalar_one()
+        previous_lock_timeout = conn.execute(show_lock_timeout).scalar_one()
         _insert(
             conn,
             table,
@@ -166,10 +177,20 @@ def test_scrub_keeps_closed_set_maps_names_preserves_content(scrub_schema, capsy
             ],
         )
         marker = module.scrub_nonphi_speakers(conn, table)
+        assert (
+            conn.execute(show_statement_timeout).scalar_one()
+            == previous_statement_timeout
+        )
+        assert conn.execute(show_lock_timeout).scalar_one() == previous_lock_timeout
         speakers = _speakers(conn, table)
         content = _all_content(conn, table)
         data = conn.execute(text(f"SELECT data FROM {table}")).scalar_one()
         marker2 = module.scrub_nonphi_speakers(conn, table)
+        assert (
+            conn.execute(show_statement_timeout).scalar_one()
+            == previous_statement_timeout
+        )
+        assert conn.execute(show_lock_timeout).scalar_one() == previous_lock_timeout
 
     assert speakers == ["Doctor", "Patient", "Other"] + ["Unknown"] * 7
     assert content == [
@@ -288,10 +309,16 @@ def test_scrub_failure_redacts_echo_and_original_error(scrub_schema, capsys, cap
 
 def test_scrub_lock_excludes_insert_and_overlapping_scrub(scrub_schema, monkeypatch):
     module, engine, table, _ = scrub_schema
+    snapshot = module._snapshot
+
+    def snapshot_with_timeout_checks(conn, table):
+        assert conn.execute(text("SHOW lock_timeout")).scalar_one() == "4s"
+        assert conn.execute(text("SHOW statement_timeout")).scalar_one() == "2min"
+        return snapshot(conn, table)
+
+    monkeypatch.setattr(module, "_snapshot", snapshot_with_timeout_checks)
     with engine.begin() as holder:
         assert "result=noop" in module.scrub_nonphi_speakers(holder, table)
-        assert holder.execute(text("SHOW lock_timeout")).scalar_one() == "4s"
-        assert holder.execute(text("SHOW statement_timeout")).scalar_one() == "2min"
         with pytest.raises(OperationalError) as insert_error:
             with engine.begin() as writer:
                 writer.execute(text("SET LOCAL lock_timeout = '100ms'"))

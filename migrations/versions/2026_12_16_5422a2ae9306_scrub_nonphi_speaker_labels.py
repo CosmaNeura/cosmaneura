@@ -155,6 +155,25 @@ def _check_elapsed(started: float) -> None:
 
 def _scrub_nonphi_speakers(conn: Connection, table: str) -> str:
     started = time.monotonic()
+    previous_statement_timeout, previous_lock_timeout = conn.execute(
+        text(
+            "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')"
+        )
+    ).one()
+
+    def restore_timeouts() -> None:
+        # Later Alembic revisions can run in this same transaction.
+        conn.execute(
+            text(
+                "SELECT set_config('statement_timeout', :statement_timeout, true), "
+                "set_config('lock_timeout', :lock_timeout, true)"
+            ),
+            {
+                "statement_timeout": previous_statement_timeout,
+                "lock_timeout": previous_lock_timeout,
+            },
+        )
+
     conn.execute(text("SET LOCAL lock_timeout = '4s'"))
     conn.execute(text("SET LOCAL statement_timeout = '120s'"))
     conn.execute(text(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE"))
@@ -171,6 +190,7 @@ def _scrub_nonphi_speakers(conn: Connection, table: str) -> str:
     _check_elapsed(started)
     if int(snap0["br"]) == 0:
         line = _marker("noop", snap0, 0)
+        restore_timeouts()
         print(line)
         return line
 
@@ -299,6 +319,7 @@ def _scrub_nonphi_speakers(conn: Connection, table: str) -> str:
 
     _check_elapsed(started)
     line = _marker("ok", snap0, updated)
+    restore_timeouts()
     # Marker before commit (H9); proof is job success + post count, not the print alone.
     print(line)
     return line
