@@ -487,6 +487,34 @@ describe("terminal meeting bot status", () => {
     ).toBeInTheDocument()
   })
 
+  it("retains the failed capture warning when the meeting has ended", async () => {
+    renderMeeting({
+      ...meeting,
+      status: "ended",
+      capture_authorized: true,
+      capture_status: "failed",
+    })
+    expect(
+      await screen.findByText("Meeting bot could not continue"),
+    ).toBeInTheDocument()
+  })
+
+  it("hides the bot-left warning after a normal ended meeting", async () => {
+    renderMeeting({
+      ...meeting,
+      status: "ended",
+      capture_authorized: true,
+      capture_status: "ended",
+    })
+    await screen.findByText(meeting.topic)
+    expect(
+      screen.queryByText("Meeting bot has left the meeting"),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/will not restart automatically/),
+    ).not.toBeInTheDocument()
+  })
+
   it.each(["permission_denied", "failed", "ended"] as const)(
     "opens the linked visit immediately after %s while Zoom is still active",
     async (capture_status) => {
