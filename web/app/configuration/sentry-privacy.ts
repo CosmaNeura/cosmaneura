@@ -28,9 +28,9 @@ const INVITE_PATH_FRAGMENT_PATTERN =
 // Visit Prep puts its bearer in `#access_token=...`. Sentry can record that
 // fragment on navigation breadcrumbs before the page strips it. Also catch a
 // bare `vp1_` + base64url token if it lands in a transaction name or message.
-const ACCESS_TOKEN_FRAGMENT_PATTERN =
-  /(#(?:[^#\s"'<>]*?&)?access_token=)[^&#\s"'<>]*/giu
-const VISIT_PREP_TOKEN_PATTERN = /\bvp1_[A-Za-z0-9_-]+\b/giu
+const URL_FRAGMENT_PATTERN = /#[^#\s"'<>]+/gu
+const ACCESS_TOKEN_FRAGMENT_PARAM_PATTERN = /([#&]access_token=)[^&]*/giu
+const VISIT_PREP_TOKEN_PATTERN = /\bvp1_[A-Za-z0-9_-]+/giu
 const BEARER_CREDENTIAL_PATTERN = /\bbearer\s+[a-z0-9._~+/=-]+/giu
 const MOUNT_CONTEXT_TOKEN_PATTERN = /\bmctx_[a-z0-9._~-]+\b/giu
 const SENSITIVE_NORMALIZED_KEYS = new Set([
@@ -179,10 +179,11 @@ function redactInvitationFragments(value: string): string {
 }
 
 function redactAccessTokens(value: string): string {
-  ACCESS_TOKEN_FRAGMENT_PATTERN.lastIndex = 0
-  const fragmentRedacted = value.replace(
-    ACCESS_TOKEN_FRAGMENT_PATTERN,
-    (_candidate, prefix: string) => `${prefix}${REDACTED_ACCESS_TOKEN}`,
+  const fragmentRedacted = value.replace(URL_FRAGMENT_PATTERN, (fragment) =>
+    fragment.replace(
+      ACCESS_TOKEN_FRAGMENT_PARAM_PATTERN,
+      (_candidate, prefix: string) => `${prefix}${REDACTED_ACCESS_TOKEN}`,
+    ),
   )
   VISIT_PREP_TOKEN_PATTERN.lastIndex = 0
   return fragmentRedacted.replace(

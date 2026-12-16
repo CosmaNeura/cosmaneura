@@ -279,7 +279,7 @@ describe("Sentry Azure SAS privacy", () => {
 
   it("redacts Visit Prep access_token fragments and bare vp1_ tokens", () => {
     // Synthetic only: clearly fake base64url body, not a real credential.
-    const visitPrepToken = "vp1_AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsT01"
+    const visitPrepToken = "vp1_AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsT01-A"
 
     const requestEvent = scrubSentryErrorEvent({
       request: {
@@ -316,5 +316,28 @@ describe("Sentry Azure SAS privacy", () => {
       `/visit-prep load ${REDACTED_ACCESS_TOKEN}`,
     )
     expect(JSON.stringify(transaction)).not.toContain(visitPrepToken)
+  })
+
+  it("redacts every access_token parameter in a fragment regardless of format", () => {
+    const event = scrubSentryErrorEvent({
+      request: {
+        url: "/visit-prep#access_token=synthetic%20first&access_token=synthetic-second&utm=email",
+      },
+    })
+
+    expect(event.request.url).toBe(
+      `/visit-prep#access_token=${REDACTED_ACCESS_TOKEN}&access_token=${REDACTED_ACCESS_TOKEN}&utm=email`,
+    )
+  })
+
+  it("redacts trailing hyphens in bare Visit Prep tokens", () => {
+    const token = `vp1_${"A".repeat(41)}--`
+    const transaction = scrubSentryTransaction({
+      transaction: `/visit-prep load ${token}`,
+    })
+
+    expect(transaction.transaction).toBe(
+      `/visit-prep load ${REDACTED_ACCESS_TOKEN}`,
+    )
   })
 })
