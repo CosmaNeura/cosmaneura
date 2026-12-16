@@ -832,3 +832,37 @@ def test_ci_and_release_share_python_build_entry_point():
         "_build_python_image: _build_python_substrate\n\tjust _build_scribe_runtime"
         in recipes
     )
+
+
+def test_scribe_runtime_ci_retries_transient_apt_mirror_sync():
+    """Hosted proof must survive Packages.gz mirror sync without ignoring failure."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/pull_request_checks.yml").read_text()
+    job = workflow.split("  scribe-runtime-real-build:", 1)[1].split("\n  app:", 1)[0]
+    nixpacks = (root / "nixpacks.toml").read_text()
+
+    assert "continue-on-error" not in job
+    assert "|| true" not in job
+    assert job.count("sleep 5") == 2
+    assert job.count("sleep 10") == 2
+    assert job.count('[[ "$attempt" -ge 3 ]]') == 2
+    assert (
+        job.count(
+            "::error::apt-get update failed after 3 tries (mirror sync still in progress)."
+        )
+        == 2
+    )
+    assert "File has unexpected size.*Mirror sync in progress" in job
+    assert "just _build_python_substrate" in job
+    assert "just _build_python_image" in job
+
+    assert nixpacks.count("-o Acquire::Retries=5") == 2
+    assert nixpacks.count("apt-get $APT_OPTS update") == 2
+    assert nixpacks.count("sleep 5") == 2
+    assert nixpacks.count("sleep 10") == 2
+    assert (
+        nixpacks.count("::error::apt-get update failed after 3 tries (mirror sync?)")
+        == 2
+    )
+    assert "continue-on-error" not in nixpacks
+    assert "|| true" not in nixpacks
