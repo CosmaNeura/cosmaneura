@@ -848,7 +848,7 @@ def test_scribe_runtime_ci_retries_transient_apt_mirror_sync():
     assert job.count('[[ "$attempt" -ge 3 ]]') == 2
     assert (
         job.count(
-            '::error::apt-get update failed after 3 tries (mirror sync still in progress).'
+            "::error::apt-get update failed after 3 tries (mirror sync still in progress)."
         )
         == 2
     )
@@ -861,9 +861,7 @@ def test_scribe_runtime_ci_retries_transient_apt_mirror_sync():
     assert nixpacks.count("sleep 5") == 2
     assert nixpacks.count("sleep 10") == 2
     assert (
-        nixpacks.count(
-            "::error::apt-get update failed after 3 tries (mirror sync?)"
-        )
+        nixpacks.count("::error::apt-get update failed after 3 tries (mirror sync?)")
         == 2
     )
     assert "continue-on-error" not in nixpacks
