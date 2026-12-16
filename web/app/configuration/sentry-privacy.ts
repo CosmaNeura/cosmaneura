@@ -1,6 +1,7 @@
 export const REDACTED_AZURE_SAS_URL = "[Filtered Azure Blob SAS URL]"
 export const REDACTED_INTAKE_CREDENTIAL = "[Filtered-intake-credential]"
 export const REDACTED_INVITATION_FRAGMENT = "[Filtered-invitation-fragment]"
+export const REDACTED_ACCESS_TOKEN = "[Filtered-access-token]"
 export const REDACTED_LEGACY_EXAMPLE_NOTE_URL =
   "[Filtered legacy example-note request]"
 export const REDACTED_ZOOM_JOIN_URL = "[Filtered Zoom join URL]"
@@ -24,6 +25,14 @@ const INVITATION_FRAGMENT_TOKEN_PATTERN =
   /(#(?:[^#\s"'<>]*?&)?t=)[^&#\s"'<>]*/giu
 const INVITE_PATH_FRAGMENT_PATTERN =
   /(\/invite\/?(?:\?[^#\s"'<>]*)?)#[^\s"'<>]*/giu
+// Visit Prep puts its bearer in `#access_token=...` (or the query string).
+// Sentry can record that before the page strips it. Also catch percent-encoded
+// forms (`%23access_token%3D…`) and a bare `vp1_` + base64url token — including
+// when glued after `%3D`, so do not require a leading word boundary.
+const ACCESS_TOKEN_PARAM_PATTERN = /([#&?]access_token=)[^&#\s"'<>]*/giu
+const ENCODED_ACCESS_TOKEN_PARAM_PATTERN =
+  /((?:%23|%26|%3[Ff])access_token%3[Dd])[^&%\s"'<>]*/giu
+const VISIT_PREP_TOKEN_PATTERN = /vp1_[A-Za-z0-9_-]+/giu
 const BEARER_CREDENTIAL_PATTERN = /\bbearer\s+[a-z0-9._~+/=-]+/giu
 const MOUNT_CONTEXT_TOKEN_PATTERN = /\bmctx_[a-z0-9._~-]+\b/giu
 const SENSITIVE_NORMALIZED_KEYS = new Set([
@@ -171,11 +180,31 @@ function redactInvitationFragments(value: string): string {
   )
 }
 
+function redactAccessTokens(value: string): string {
+  ACCESS_TOKEN_PARAM_PATTERN.lastIndex = 0
+  const plainRedacted = value.replace(
+    ACCESS_TOKEN_PARAM_PATTERN,
+    (_candidate, prefix: string) => `${prefix}${REDACTED_ACCESS_TOKEN}`,
+  )
+  ENCODED_ACCESS_TOKEN_PARAM_PATTERN.lastIndex = 0
+  const encodedRedacted = plainRedacted.replace(
+    ENCODED_ACCESS_TOKEN_PARAM_PATTERN,
+    (_candidate, prefix: string) => `${prefix}${REDACTED_ACCESS_TOKEN}`,
+  )
+  VISIT_PREP_TOKEN_PATTERN.lastIndex = 0
+  return encodedRedacted.replace(
+    VISIT_PREP_TOKEN_PATTERN,
+    REDACTED_ACCESS_TOKEN,
+  )
+}
+
 function redactSensitiveTelemetryString(value: string): string {
-  const urlRedacted = redactInvitationFragments(
-    redactLegacyExampleNoteQuery(
-      redactZoomJoinUrls(
-        redactIntakeBearerCredentials(redactAzureBlobSasUrls(value)),
+  const urlRedacted = redactAccessTokens(
+    redactInvitationFragments(
+      redactLegacyExampleNoteQuery(
+        redactZoomJoinUrls(
+          redactIntakeBearerCredentials(redactAzureBlobSasUrls(value)),
+        ),
       ),
     ),
   )
