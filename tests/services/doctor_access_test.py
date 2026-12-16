@@ -1,25 +1,31 @@
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 
+from app.services import doctor_access as access
 from app.services.doctor_access import (
+    doctor_access_in_force,
     practice_members_access_in_force,
     resolve_doctor_access,
 )
+from app.services.doctor_access_row_ownership import capture_doctor_access_rows
 from app.services.organization_access import (
     RosterApprovalInput,
     claim_roster_access,
     configure_provider_organization,
     import_roster_approvals,
 )
+from app.services.scribe_cancellation_contract import CancellationSettings
 
 from activemodel.session_manager import get_session
 from app.models.baa import BAA_CURRENT_REFERENCE
 from app.models.doctor import Doctor
 from app.models.pilot_access_grandfather_grant import PilotAccessGrandfatherGrant
 from app.models.practice import Practice, PracticeMember
+from app.models.scribe_cancellation import scribe_cancellation_operation
 from sqlmodel import col, select
 
 from tests.factories import save_practice_member
@@ -582,3 +588,153 @@ def test_invalid_practice_keeps_trial_and_pilot_access_for_remaining_clinicians(
     pilot_decision = resolve_doctor_access(pilot_doctor)
     assert pilot_decision.allowed is True
     assert pilot_decision.authorization_basis == "pilot_grant"
+
+
+def _cancelled_entitled_doctor(
+    monkeypatch, *, label: str, export_until: datetime, accepted_at: datetime
+) -> Doctor:
+    """Synthetic cancelled doctor with BAA + billing so only the fence decides."""
+    doctor = _doctor(label)
+    practice, _ = _practice(doctor)
+    practice.negotiated_baa_on_file = True
+    practice.negotiated_baa_effective_date = accepted_at - timedelta(minutes=1)
+    practice.negotiated_baa_reference = "Test BAA"
+    practice.billing_exempt = True
+    practice.save()
+    _record_cancellation(
+        monkeypatch, doctor, export_until=export_until, accepted_at=accepted_at
+    )
+    return doctor
+
+
+def _record_cancellation(
+    monkeypatch, doctor: Doctor, *, export_until: datetime, accepted_at: datetime
+) -> None:
+    import app.configuration.scribe_cancellation as cancellation_configuration
+
+    monkeypatch.setattr(
+        cancellation_configuration,
+        "SCRIBE_CANCELLATION_SETTINGS",
+        CancellationSettings(ledger_ready=True),
+    )
+    with get_session() as session:
+        session.execute(
+            scribe_cancellation_operation.insert().values(
+                id=uuid4(),
+                caller_sha256="a" * 64,
+                doctor_ref=str(doctor.id),
+                request_key_sha256="b" * 64,
+                preview_sha256="c" * 64,
+                inventory_sha256="d" * 64,
+                inventory=[],
+                policy={
+                    "grace_days": 30,
+                    "phi_scope": "scribe-processing-copies",
+                    "approval_sha256": "e" * 64,
+                },
+                accepted_at=accepted_at,
+                export_until=export_until,
+                phase="read-only",
+            )
+        )
+        session.commit()
+
+
+def test_doctor_access_in_force_forwards_purpose_without_ownership(monkeypatch):
+    """scribe_capture_scope shape: purpose=read/process, no `_ownership`."""
+    accepted_at = datetime.now(timezone.utc) - timedelta(days=1)
+    export_until = accepted_at + timedelta(days=30)
+    doctor = _cancelled_entitled_doctor(
+        monkeypatch,
+        label="cancel-purpose-plain",
+        export_until=export_until,
+        accepted_at=accepted_at,
+    )
+    inside = accepted_at + timedelta(days=1)
+    after = export_until + timedelta(seconds=1)
+    assert doctor_access_in_force(doctor, purpose="read", at=inside) is True
+    assert doctor_access_in_force(doctor, purpose="process", at=inside) is False
+    assert doctor_access_in_force(doctor, purpose="read", at=after) is False
+    assert doctor_access_in_force(doctor, purpose="process", at=after) is False
+
+    member = PracticeMember.get(doctor_id=doctor.id)
+    assert member is not None
+    practice = Practice.get(id=member.practice_id)
+    assert practice is not None
+    practice.billing_exempt = False
+    practice.save()
+    assert practice.entitled(at=inside) is False
+    assert doctor_access_in_force(doctor, purpose="read", at=inside) is True
+
+    practice.negotiated_baa_on_file = False
+    practice.save()
+    assert doctor_access_in_force(doctor, purpose="read", at=inside) is False
+
+
+@pytest.mark.parametrize(
+    ("explicit_clock", "owned_query"),
+    [
+        (True, "owned_provider_access_rows"),
+        (False, "owned_provider_tombstone_rows"),
+    ],
+)
+def test_doctor_access_in_force_forwards_purpose_with_ownership(
+    monkeypatch, explicit_clock, owned_query
+):
+    inside = datetime.now(timezone.utc)
+    accepted_at = inside - timedelta(days=1)
+    export_until = accepted_at + timedelta(days=30)
+    doctor = _cancelled_entitled_doctor(
+        monkeypatch,
+        label="cancel-purpose-owned",
+        export_until=export_until,
+        accepted_at=accepted_at,
+    )
+    member = PracticeMember.get(doctor_id=doctor.id)
+    assert member is not None
+    practice = Practice.get(id=member.practice_id)
+    assert practice is not None
+    practice.billing_exempt = False
+    practice.save()
+
+    query = getattr(access, owned_query)
+    owned_reads = []
+
+    def observe_owned_read(*args, **kwargs):
+        rows = query(*args, **kwargs)
+        assert rows is not None
+        owned_reads.append(rows)
+        return rows
+
+    monkeypatch.setattr(access, owned_query, observe_owned_read)
+    with (
+        get_session() as session,
+        session.begin(),
+        capture_doctor_access_rows(
+            session,
+            practice_id=practice.id,
+            doctor_id=doctor.id,
+            subject=doctor.clerk_id,
+        ) as locked,
+    ):
+        assert locked is not None
+        locked_practice, locked_doctor, _, ownership = locked
+        assert ownership.matches(session, locked_doctor, practice_id=locked_practice.id)
+        assert locked_practice.entitled(at=inside) is False
+
+        def owned_read(purpose, at):
+            return doctor_access_in_force(
+                locked_doctor,
+                purpose=purpose,
+                at=at,
+                _ownership=ownership,
+                _practice_id=locked_practice.id,
+            )
+
+        clock = inside if explicit_clock else None
+        assert owned_read("read", clock) is True
+        assert owned_read("process", clock) is False
+        after = export_until + timedelta(seconds=1)
+        assert owned_read("read", after) is False
+        assert owned_read("process", after) is False
+        assert len(owned_reads) == 1

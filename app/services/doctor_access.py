@@ -357,12 +357,6 @@ def doctor_access_in_force(
 ) -> bool:
     """Boolean convenience wrapper around :func:`resolve_doctor_access`."""
 
-    if _ownership is None:
-        return resolve_doctor_access(
-            doctor,
-            require_entitlement=require_entitlement,
-            at=at,
-        ).allowed
     return resolve_doctor_access(
         doctor,
         require_entitlement=require_entitlement,
