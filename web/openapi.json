@@ -1277,6 +1277,52 @@
         }
       }
     },
+    "/internal/v1/scribe/capture-notes/{note_id}/source-refs": {
+      "get": {
+        "tags": [
+          "private"
+        ],
+        "summary": "Capture Note Source Refs",
+        "description": "Same prose source-ref shape as the agent reader; Clerk + note ownership.",
+        "operationId": "capture_note_source_refs",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "note_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Note Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/v1/notes/{appointment_id}/ehr-labs-record": {
       "get": {
         "tags": [

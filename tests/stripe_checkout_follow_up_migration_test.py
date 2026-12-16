@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 from activemodel.session_manager import get_engine
 from sqlalchemy import text
@@ -16,7 +17,6 @@ MIGRATION_PATH = (
 )
 FOLLOW_UP_REVISION = "5708b4399768"
 PARENT_REVISION = "5f3c9a1e7b24"
-CURRENT_HEAD = "ccb83d9e0dbd"
 FOLLOW_UP_INDEX = "uq_practice_access_audit_stripe_checkout_follow_up"
 REFUND_INDEX = "uq_practice_access_audit_stripe_refund_needed"
 
@@ -70,7 +70,10 @@ def test_follow_up_unique_index_survives_roundtrip():
     from sqlalchemy.orm import close_all_sessions
 
     config = Config("alembic.ini")
-    assert _version() == CURRENT_HEAD
+    # Later additive rungs may sit above this revision; restore to head after.
+    current_head = ScriptDirectory.from_config(config).get_current_head()
+    assert current_head is not None
+    assert _version() == current_head
     assert FOLLOW_UP_INDEX in _indexes("practice_access_audit")
     assert REFUND_INDEX in _indexes("practice_access_audit")
     assert "late_checkout_refused_at" in _cols("practice")
@@ -87,8 +90,8 @@ def test_follow_up_unique_index_survives_roundtrip():
     finally:
         close_all_sessions()
         get_engine().dispose()
-        command.upgrade(config, "head")
-    assert _version() == CURRENT_HEAD
+        command.upgrade(config, current_head)
+    assert _version() == current_head
     assert FOLLOW_UP_INDEX in _indexes("practice_access_audit")
     assert REFUND_INDEX in _indexes("practice_access_audit")
     assert "late_checkout_refused_at" in _cols("practice")

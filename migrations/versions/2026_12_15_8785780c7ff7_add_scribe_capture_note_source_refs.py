@@ -78,4 +78,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("Disable prose notes; retain validated source-ref history")
+    bind = op.get_bind()
+    count = bind.execute(
+        sa.text("SELECT count(*) FROM scribe_capture_note_source_refs")
+    ).scalar_one()
+    if count:
+        raise RuntimeError(
+            "Disable prose notes; retain validated source-ref history "
+            f"(row_count={count})"
+        )
+    op.execute(
+        "DROP TRIGGER IF EXISTS scribe_note_source_refs_immutable "
+        "ON scribe_capture_note_source_refs"
+    )
+    op.execute("DROP FUNCTION IF EXISTS reject_scribe_note_source_refs_change()")
+    op.drop_table("scribe_capture_note_source_refs")
