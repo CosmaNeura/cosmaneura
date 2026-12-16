@@ -720,11 +720,25 @@ def test_doctor_access_in_force_forwards_purpose_without_ownership(monkeypatch):
         export_until=export_until,
         accepted_at=accepted_at,
     )
+    inside = accepted_at + timedelta(days=1)
     _assert_cancelled_purpose_window(
         doctor,
-        inside=accepted_at + timedelta(days=1),
+        inside=inside,
         after=export_until + timedelta(seconds=1),
     )
+
+    member = PracticeMember.get(doctor_id=doctor.id)
+    assert member is not None
+    practice = Practice.get(id=member.practice_id)
+    assert practice is not None
+    practice.billing_exempt = False
+    practice.save()
+    assert practice.entitled(at=inside) is False
+    assert doctor_access_in_force(doctor, purpose="read", at=inside) is True
+
+    practice.negotiated_baa_on_file = False
+    practice.save()
+    assert doctor_access_in_force(doctor, purpose="read", at=inside) is False
 
 
 def test_doctor_access_in_force_forwards_purpose_with_ownership(monkeypatch):
