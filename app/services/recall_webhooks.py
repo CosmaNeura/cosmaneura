@@ -373,7 +373,11 @@ def _map_transcript_entries(raw_data: list[dict]) -> list[TranscriptEntry]:
         if not words:
             continue
         try:
-            content = " ".join(_word_text(word) for word in words)
+            # Match master: missing "text" KeyErrors into PermanentWebhookError
+            # (dead-letter). Non-dict words TypeError the same way. Do not use
+            # .get here — that would swallow KeyError and turn non-dicts into
+            # AttributeError (retryable) when the repair flag is off.
+            content = " ".join(str(word["text"]) for word in words)
             start_ms = int(words[0]["start_timestamp"]["relative"] * 1000)
             end_ms = int(words[-1]["end_timestamp"]["relative"] * 1000)
         except (KeyError, TypeError, ValueError):

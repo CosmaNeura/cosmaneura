@@ -467,6 +467,75 @@ def test_map_transcript_repair_disabled_by_default_leaves_shift(monkeypatch) -> 
     assert entries[1].content == "doctor. thanks"
 
 
+def test_boundary_repair_flag_defaults_off() -> None:
+    """Real config default must be off (do not patch) so production stays unchanged."""
+    from app.configuration.recall import RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED
+
+    assert RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED is False
+    assert recall_webhooks.RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED is False
+
+
+def test_flag_off_normal_transcript_matches_master_mapping() -> None:
+    """With the flag at its real default (off), mapping matches master's join path."""
+    assert recall_webhooks.RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED is False
+    raw = [
+        _segment(
+            "SpeakerA",
+            [_word("How", 0.0, 0.2), _word("are", 0.2, 0.4), _word("you?", 0.4, 0.7)],
+        ),
+        _segment(
+            "SpeakerB",
+            [_word("I", 0.9, 1.0), _word("am", 1.0, 1.2), _word("well.", 1.2, 1.5)],
+        ),
+    ]
+    entries = recall_webhooks._map_transcript_entries(raw)
+
+    assert len(entries) == 2
+    assert entries[0].speaker == "SpeakerA"
+    assert entries[0].content == "How are you?"
+    assert entries[0].startTime == 0
+    assert entries[0].endTime == 700
+    assert entries[1].speaker == "SpeakerB"
+    assert entries[1].content == "I am well."
+    assert entries[1].startTime == 900
+    assert entries[1].endTime == 1500
+
+
+def test_flag_off_missing_text_dead_letters_like_master() -> None:
+    """Missing word['text'] must KeyError into PermanentWebhookError (dead-letter)."""
+    assert recall_webhooks.RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED is False
+    raw = [
+        _segment(
+            "SpeakerA",
+            [
+                _word("How", 0.0, 0.2),
+                {
+                    "start_timestamp": {"relative": 0.2},
+                    "end_timestamp": {"relative": 0.4},
+                },
+            ],
+        )
+    ]
+    with pytest.raises(PermanentWebhookError):
+        recall_webhooks._map_transcript_entries(raw)
+
+
+def test_flag_off_non_dict_word_permanent_like_master() -> None:
+    """Non-dict words must TypeError into PermanentWebhookError, not AttributeError."""
+    assert recall_webhooks.RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED is False
+    raw = [
+        {
+            "participant": {"name": "SpeakerA"},
+            "words": [
+                _word("How", 0.0, 0.2),
+                "not-a-word-dict",
+            ],
+        }
+    ]
+    with pytest.raises(PermanentWebhookError):
+        recall_webhooks._map_transcript_entries(raw)
+
+
 def test_map_transcript_single_speaker_and_empty_words_unchanged(monkeypatch) -> None:
     _enable_boundary_repair(monkeypatch)
     raw = [
