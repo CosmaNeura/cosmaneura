@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  REDACTED_ACCESS_TOKEN,
   REDACTED_AZURE_SAS_URL,
   REDACTED_INTAKE_CREDENTIAL,
   REDACTED_INVITATION_FRAGMENT,
@@ -274,5 +275,46 @@ describe("Sentry Azure SAS privacy", () => {
     expect(scrubSensitiveSentryPayload({ url: "/settings#billing" }).url).toBe(
       "/settings#billing",
     )
+  })
+
+  it("redacts Visit Prep access_token fragments and bare vp1_ tokens", () => {
+    // Synthetic only: clearly fake base64url body, not a real credential.
+    const visitPrepToken = "vp1_AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsT01"
+
+    const requestEvent = scrubSentryErrorEvent({
+      request: {
+        url: `https://app.cosmaneura.test/visit-prep#access_token=${visitPrepToken}`,
+      },
+    })
+    expect(requestEvent.request.url).toBe(
+      `https://app.cosmaneura.test/visit-prep#access_token=${REDACTED_ACCESS_TOKEN}`,
+    )
+    expect(JSON.stringify(requestEvent)).not.toContain(visitPrepToken)
+
+    const breadcrumb = scrubSentryBreadcrumb({
+      category: "navigation",
+      data: {
+        from: `/visit-prep#utm=email&access_token=${visitPrepToken}`,
+        to: `/dashboard#access_token=${visitPrepToken}`,
+        url: `/visit-prep#access_token=${visitPrepToken}`,
+      },
+    })
+    expect(breadcrumb).toEqual({
+      category: "navigation",
+      data: {
+        from: `/visit-prep#utm=email&access_token=${REDACTED_ACCESS_TOKEN}`,
+        to: `/dashboard#access_token=${REDACTED_ACCESS_TOKEN}`,
+        url: `/visit-prep#access_token=${REDACTED_ACCESS_TOKEN}`,
+      },
+    })
+
+    const transaction = scrubSentryTransaction({
+      type: "transaction",
+      transaction: `/visit-prep load ${visitPrepToken}`,
+    })
+    expect(transaction.transaction).toBe(
+      `/visit-prep load ${REDACTED_ACCESS_TOKEN}`,
+    )
+    expect(JSON.stringify(transaction)).not.toContain(visitPrepToken)
   })
 })
