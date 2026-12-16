@@ -292,14 +292,11 @@ def _should_move_trailing_word(prev_words: list[dict], next_words: list[dict]) -
     # Closed answers like "No." stay with their attributed speaker.
     if _is_closed_answer(_word_text(candidate)):
         return False
-    times = (
-        _word_relative_times(anchor),
-        _word_relative_times(candidate),
-        _word_relative_times(next_first),
-    )
-    if any(t is None for t in times):
+    anchor_t = _word_relative_times(anchor)
+    candidate_t = _word_relative_times(candidate)
+    next_t = _word_relative_times(next_first)
+    if anchor_t is None or candidate_t is None or next_t is None:
         return False
-    anchor_t, candidate_t, next_t = times  # type: ignore[misc]
     gaps = _boundary_gaps(anchor_t[1], candidate_t[0], candidate_t[1], next_t[0])
     if gaps is None:
         return False
@@ -319,14 +316,11 @@ def _should_move_leading_word(prev_words: list[dict], next_words: list[dict]) ->
         return False
     if _is_closed_answer(_word_text(candidate)):
         return False
-    times = (
-        _word_relative_times(prev_last),
-        _word_relative_times(candidate),
-        _word_relative_times(next_second),
-    )
-    if any(t is None for t in times):
+    prev_t = _word_relative_times(prev_last)
+    candidate_t = _word_relative_times(candidate)
+    next_t = _word_relative_times(next_second)
+    if prev_t is None or candidate_t is None or next_t is None:
         return False
-    prev_t, candidate_t, next_t = times  # type: ignore[misc]
     gaps = _boundary_gaps(prev_t[1], candidate_t[0], candidate_t[1], next_t[0])
     if gaps is None:
         return False
