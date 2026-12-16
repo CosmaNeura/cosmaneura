@@ -25,6 +25,18 @@ from app.models.ai_visit_transcript_non_phi import AIVisitTranscriptNonPHI
 
 _MAX_LOG_COUNT = 100_000
 
+# Closed set for retained non-PHI speaker labels. Exact case-sensitive match
+# only; any free-text Zoom/Recall display name (including "Unverified speaker
+# (...)") maps to Unknown so names cannot land in ai_visit_transcript_non_phi.
+_CLOSED_SET_SPEAKERS = frozenset({"Doctor", "Patient", "Other", "Unknown"})
+
+
+def _closed_set_speaker(speaker: object) -> str:
+    """Map a transcript speaker label to the non-PHI closed set."""
+    if isinstance(speaker, str) and speaker in _CLOSED_SET_SPEAKERS:
+        return speaker
+    return "Unknown"
+
 
 def _transcript_ref(transcript_id: object) -> str:
     return provider_log_ref(f"transcript:{transcript_id}")
@@ -53,9 +65,11 @@ def perform(transcript_id: str | TypeIDType) -> None:
         entry_count=min(len(transcript.transcript_data), _MAX_LOG_COUNT),
     )
 
+    # Speaker is remapped to the closed set; content alone is Azure-deidentified.
+    # Do not copy source_speaker_id or any other raw label into the retained row.
     deidentified_entries = [
         TranscriptEntry(
-            speaker=entry.speaker,
+            speaker=_closed_set_speaker(entry.speaker),
             content=deidentify(entry.content),
             startTime=entry.startTime,
             endTime=entry.endTime,
