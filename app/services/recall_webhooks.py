@@ -1,9 +1,13 @@
 """Recall adapter handlers invoked only from the durable webhook inbox."""
 
+from __future__ import annotations
+
+import re
 from typing import Any
 
 import app.jobs.transcribe as transcribe_job
 from app import log
+from app.configuration.recall import RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED
 from app.configuration.redis import get_redis
 from app.configuration.zoom import ZOOM_DURABLE_CAPTURE_BINDINGS_ENABLED
 from app.services import recall as recall_service
@@ -21,6 +25,9 @@ from app.services.external_webhook_inbox import (
 
 from app.models.ai_visit_transcript import TranscriptEntry
 from app.models.doctor import Doctor
+
+_SENTENCE_END_RE = re.compile(r"""[.?!]["']?$""")
+_CLOSED_ANSWER_RE = re.compile(r"""^(?i:no|yes|yeah|yep|nah|ok|okay)\.?$""")
 
 
 def _rget(redis, key: str) -> str | None:
@@ -226,19 +233,150 @@ def handle_transcript_failed(payload: dict[str, Any]) -> None:
     raise PermanentWebhookError("provider_transcript_failed")
 
 
+def _speaker_name(segment: dict) -> str:
+    participant = segment.get("participant")
+    if isinstance(participant, dict) and participant.get("name"):
+        return str(participant["name"])
+    return "Unknown"
+
+
+def _word_text(word: dict) -> str:
+    return str(word.get("text", ""))
+
+
+def _ends_sentence(text: str) -> bool:
+    return bool(_SENTENCE_END_RE.search(text.strip()))
+
+
+def _is_closed_answer(text: str) -> bool:
+    return bool(_CLOSED_ANSWER_RE.match(text.strip()))
+
+
+def _word_relative_times(word: dict) -> tuple[float, float] | None:
+    try:
+        start = word["start_timestamp"]["relative"]
+        end = word["end_timestamp"]["relative"]
+        start_f = float(start)
+        end_f = float(end)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if end_f < start_f:
+        return None
+    return start_f, end_f
+
+
+def _boundary_gaps(
+    left_end: float,
+    candidate_start: float,
+    candidate_end: float,
+    right_start: float,
+) -> tuple[float, float] | None:
+    """Return (gap_before, gap_after), or None when times overlap / are unclear."""
+    gap_before = candidate_start - left_end
+    gap_after = right_start - candidate_end
+    # Any temporal overlap is unclear evidence — keep Recall's assignment.
+    if gap_before < 0 or gap_after < 0:
+        return None
+    return gap_before, gap_after
+
+
+def _should_move_trailing_word(prev_words: list[dict], next_words: list[dict]) -> bool:
+    """Move prev's last word onto next when punctuation + timestamps agree."""
+    if len(prev_words) < 2 or not next_words:
+        return False
+    anchor = prev_words[-2]
+    candidate = prev_words[-1]
+    next_first = next_words[0]
+    if not _ends_sentence(_word_text(anchor)):
+        return False
+    # Closed answers like "No." stay with their attributed speaker.
+    if _is_closed_answer(_word_text(candidate)):
+        return False
+    anchor_t = _word_relative_times(anchor)
+    candidate_t = _word_relative_times(candidate)
+    next_t = _word_relative_times(next_first)
+    if anchor_t is None or candidate_t is None or next_t is None:
+        return False
+    gaps = _boundary_gaps(anchor_t[1], candidate_t[0], candidate_t[1], next_t[0])
+    if gaps is None:
+        return False
+    gap_before, gap_after = gaps
+    # Stuck trailing word sits closer to the next turn than to the sentence end.
+    return gap_after < gap_before
+
+
+def _should_move_leading_word(prev_words: list[dict], next_words: list[dict]) -> bool:
+    """Move next's first word onto prev when mid-sentence + timestamps agree."""
+    if not prev_words or len(next_words) < 2:
+        return False
+    prev_last = prev_words[-1]
+    candidate = next_words[0]
+    next_second = next_words[1]
+    if _ends_sentence(_word_text(prev_last)):
+        return False
+    if _is_closed_answer(_word_text(candidate)):
+        return False
+    prev_t = _word_relative_times(prev_last)
+    candidate_t = _word_relative_times(candidate)
+    next_t = _word_relative_times(next_second)
+    if prev_t is None or candidate_t is None or next_t is None:
+        return False
+    gaps = _boundary_gaps(prev_t[1], candidate_t[0], candidate_t[1], next_t[0])
+    if gaps is None:
+        return False
+    gap_before, gap_after = gaps
+    # Stuck leading word sits closer to the previous turn than to the rest of next.
+    return gap_before < gap_after
+
+
+def _repair_speaker_boundary_words(
+    speakers: list[str],
+    segment_words: list[list[dict]],
+) -> list[list[dict]]:
+    """Reassign clearly misattributed boundary words; never drop or invent words."""
+    if len(segment_words) < 2:
+        return segment_words
+    repaired = [list(words) for words in segment_words]
+    # Walk speaker-change boundaries left-to-right. One move per boundary.
+    for index in range(len(repaired) - 1):
+        if speakers[index] == speakers[index + 1]:
+            continue
+        prev_words = repaired[index]
+        next_words = repaired[index + 1]
+        if not prev_words or not next_words:
+            continue
+        if _should_move_trailing_word(prev_words, next_words):
+            moved = prev_words.pop()
+            next_words.insert(0, moved)
+            continue
+        if _should_move_leading_word(prev_words, next_words):
+            moved = next_words.pop(0)
+            prev_words.append(moved)
+    return repaired
+
+
 def _map_transcript_entries(raw_data: list[dict]) -> list[TranscriptEntry]:
-    entries = []
+    speakers: list[str] = []
+    segment_words: list[list[dict]] = []
     for segment in raw_data:
-        participant = segment.get("participant")
-        speaker = (
-            participant.get("name")
-            if isinstance(participant, dict) and participant.get("name")
-            else "Unknown"
-        )
         words = segment.get("words") or []
         if not isinstance(words, list) or not words:
             continue
+        speakers.append(_speaker_name(segment))
+        segment_words.append(list(words))
+
+    if RECALL_TRANSCRIPT_BOUNDARY_REPAIR_ENABLED:
+        segment_words = _repair_speaker_boundary_words(speakers, segment_words)
+
+    entries = []
+    for speaker, words in zip(speakers, segment_words, strict=True):
+        if not words:
+            continue
         try:
+            # Match master: missing "text" KeyErrors into PermanentWebhookError
+            # (dead-letter). Non-dict words TypeError the same way. Do not use
+            # .get here — that would swallow KeyError and turn non-dicts into
+            # AttributeError (retryable) when the repair flag is off.
             content = " ".join(str(word["text"]) for word in words)
             start_ms = int(words[0]["start_timestamp"]["relative"] * 1000)
             end_ms = int(words[-1]["end_timestamp"]["relative"] * 1000)
