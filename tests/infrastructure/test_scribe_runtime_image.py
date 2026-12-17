@@ -866,3 +866,14 @@ def test_scribe_runtime_ci_retries_transient_apt_mirror_sync():
     )
     assert "continue-on-error" not in nixpacks
     assert "|| true" not in nixpacks
+
+
+def test_nixpacks_setup_only_upgrade_includes_login_and_passwd():
+    """CVE-2026-150246: setup --only-upgrade must keep login and passwd current."""
+    root = Path(__file__).resolve().parents[2]
+    nixpacks = (root / "nixpacks.toml").read_text()
+    setup = nixpacks.split("[phases.setup]", 1)[1].split("[phases.", 1)[0]
+    upgrade = next(line for line in setup.splitlines() if "--only-upgrade" in line)
+    assert "locales login passwd" in upgrade
+    assert "login" in upgrade
+    assert "passwd" in upgrade
