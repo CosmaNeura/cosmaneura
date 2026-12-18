@@ -45,7 +45,7 @@ def result(f):
     return json.loads(f.redis.get(f.prefix + ":capture_terminal"))
 
 
-def test_consent_handshake_denial_then_done_clears_to_ended_and_keeps_fence(active):
+def test_actual_denial_then_done_keeps_failure_and_single_start_fence(active):
     f = active
     before = f.redis.mget(
         [
@@ -61,7 +61,7 @@ def test_consent_handshake_denial_then_done_clears_to_ended_and_keeps_fence(acti
         recall_webhooks.dispatch(
             event_type="bot." + code, payload=event(f, code, at=at)
         )
-    assert result(f)["status"] == "ended"
+    assert result(f)["status"] == "permission_denied"
     assert f.redis.get(f.prefix + ":recording_active") is None
     assert f.redis.get(f.prefix + ":capture_started") == "1"
     assert f.redis.get(f.prefix + ":bot_id") == f.bot
@@ -78,34 +78,40 @@ def test_consent_handshake_denial_then_done_clears_to_ended_and_keeps_fence(acti
         f.boundary.require()
 
 
-def test_late_denial_does_not_overwrite_completed_ended(active):
+def test_out_of_order_duplicate_denial_is_not_hidden_by_done(active):
     f = active
     status.handle_bot_terminal(event(f, "done", at="2026-10-26T20:22:15.710802Z"))
     status.handle_bot_terminal(event(f))
     first = result(f)
     status.handle_bot_terminal(event(f))
     assert result(f) == first
+    # Late denial after a completed ended must not latch over the completion.
     assert first["status"] == "ended"
     assert first["updated_at"] == "2026-10-26T20:22:15.710802+00:00"
 
 
-def test_unrecovered_permission_denied_stays_terminal(active):
+def test_positive_consent_clears_provisional_denial_then_done_succeeds(active):
     f = active
     status.handle_bot_terminal(event(f, at="2026-10-26T20:21:43.864389Z"))
-    assert result(f)["status"] == "permission_denied"
-    status.handle_bot_terminal(event(f, at="2026-10-26T20:21:44.000000Z"))
     assert result(f)["status"] == "permission_denied"
     assert f.redis.get(f.prefix + ":recording_active") is None
-    assert f.redis.get(f.prefix + ":capture_started") == "1"
+    for code, at in [
+        ("recording_permission_allowed", "2026-10-26T20:21:44.500000Z"),
+        ("in_call_recording", "2026-10-26T20:21:45.000000Z"),
+    ]:
+        status.handle_bot_terminal(event(f, code, at=at))
+        assert f.redis.get(f.prefix + ":capture_terminal") is None
+        assert f.redis.get(f.prefix + ":capture_started") == "1"
+    status.handle_bot_terminal(event(f, "done", at="2026-10-26T20:22:15.710802Z"))
+    assert result(f)["status"] == "ended"
 
 
-def test_permission_denied_then_fatal_becomes_failed(active):
+def test_genuine_denial_without_approval_stays_permission_denied(active):
     f = active
     status.handle_bot_terminal(event(f, at="2026-10-26T20:21:43.864389Z"))
-    status.handle_bot_terminal(event(f, "fatal", at="2026-10-26T20:22:00.000000Z"))
-    assert result(f)["status"] == "failed"
+    status.handle_bot_terminal(event(f, "call_ended", at="2026-10-26T20:22:14.915215Z"))
     status.handle_bot_terminal(event(f, "done", at="2026-10-26T20:22:15.710802Z"))
-    assert result(f)["status"] == "failed"
+    assert result(f)["status"] == "permission_denied"
 
 
 def test_transient_zoom_handshake_does_not_clear_active(active):

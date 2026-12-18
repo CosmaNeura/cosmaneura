@@ -205,7 +205,7 @@ def test_missing_durable_mapping_does_not_use_provider_metadata_or_redis(capture
         )
 
 
-def test_signed_terminal_projection_survives_redis_cleanup_and_supersedes_denial(
+def test_signed_terminal_projection_survives_redis_cleanup_and_preserves_denial(
     capture,
 ):
     _, _, _, meeting, bot, *_ = capture
@@ -224,19 +224,42 @@ def test_signed_terminal_projection_survives_redis_cleanup_and_supersedes_denial
     )
     assert zoom_capture_status.for_meeting(meeting) is None
     zoom_capture_status.handle_bot_terminal(event("recording_permission_denied", at))
-    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
     zoom_capture_status.handle_bot_terminal(event("done", at + timedelta(seconds=1)))
-    assert zoom_capture_status.for_meeting(meeting) == "ended"
-    zoom_capture_status.handle_bot_terminal(
-        event("recording_permission_denied", at + timedelta(seconds=2))
-    )
-    assert zoom_capture_status.for_meeting(meeting) == "ended"
+    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
     meeting.capture_authorization_occurrence_digest = "b" * 64
     assert zoom_capture_status.for_meeting(meeting) is None
 
 
-def test_durable_unrecovered_permission_denied_remains_visible(capture):
+def test_durable_positive_consent_clears_denial_then_done_ends(capture):
     session, _, _, meeting, bot, *_ = capture
+    at = datetime.now(UTC)
+
+    def event(code, stamp, sub_code=None):
+        detail = {"code": code, "updated_at": stamp.isoformat()}
+        if sub_code:
+            detail["sub_code"] = sub_code
+        return {"event": "bot." + code, "data": {"bot": {"id": bot}, "data": detail}}
+
+    zoom_capture_status.handle_bot_terminal(event("recording_permission_denied", at))
+    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    zoom_capture_status.handle_bot_terminal(
+        event("recording_permission_allowed", at + timedelta(seconds=1))
+    )
+    assert zoom_capture_status.for_meeting(meeting) is None
+    stored = session.exec(select(ZoomCaptureBinding)).one()
+    assert stored.terminal_status is None and stored.terminal_updated_at is None
+    zoom_capture_status.handle_bot_terminal(event("done", at + timedelta(seconds=2)))
+    assert zoom_capture_status.for_meeting(meeting) == "ended"
+
+
+def test_durable_bind_recording_clears_provisional_permission_denied(capture):
+    session, _, _, meeting, bot, *_ = capture
+    # Re-bind path: clear the already-bound recording from the fixture, project
+    # a provisional denial, then confirm a new recording claim clears it.
+    stored = session.exec(select(ZoomCaptureBinding)).one()
+    stored.recording_digest = None
+    session.add(stored)
+    session.commit()
     at = datetime.now(UTC)
     zoom_capture_status.handle_bot_terminal(
         {
@@ -252,5 +275,10 @@ def test_durable_unrecovered_permission_denied_remains_visible(capture):
         }
     )
     assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    bindings.bind_recording(
+        bot_id=bot, recording_id="synthetic-after-allow", require=lambda: None
+    )
     stored = session.exec(select(ZoomCaptureBinding)).one()
-    assert stored.terminal_status == "permission_denied"
+    assert stored.terminal_status is None
+    assert stored.recording_digest is not None
+    assert zoom_capture_status.for_meeting(meeting) is None

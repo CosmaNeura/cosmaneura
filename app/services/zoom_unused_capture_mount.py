@@ -26,10 +26,10 @@ from sqlmodel import Session, select
 def grounded_zoom_source_terminal_ok(
     terminal_status: str | None, recording_digest: str | None
 ) -> bool:
-    """A bound recording means Allow already succeeded; leftover denial is soft."""
+    """Require a recording and reject hard failure or mid-call revocation denial."""
     if recording_digest is None:
         return False
-    return terminal_status != "failed"
+    return terminal_status not in {"failed", "permission_denied"}
 
 
 def allows_grounded_zoom_source(

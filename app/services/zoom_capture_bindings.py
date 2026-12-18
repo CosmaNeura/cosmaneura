@@ -109,10 +109,22 @@ def bind_bot(
         session.commit()
 
 
+# Positive consent/recording proof may clear a provisional permission_denied.
+# call_ended / done alone must never erase an unrecovered host denial.
+POSITIVE_CONSENT_STATUSES = frozenset(
+    {"recording_permission_allowed", "in_call_recording"}
+)
+
+
 def bind_recording(
     *, bot_id: str, recording_id: str, require: Callable[[], None]
 ) -> None:
-    """Confirm the one new recording without replacing any prior authority."""
+    """Confirm the one new recording without replacing any prior authority.
+
+    A provisional ``permission_denied`` from the consent handshake yields to a
+    successfully bound recording (positive proof of Allow). Other terminal
+    outcomes still block a second recording claim.
+    """
     with get_session() as session:
         session.execute(text("SET LOCAL statement_timeout = '1000ms'"))
         session.execute(text("SET LOCAL lock_timeout = '1000ms'"))
@@ -126,8 +138,12 @@ def bind_recording(
             binding is None
             or _owned(session, binding) is None
             or binding.recording_digest is not None
-            or binding.terminal_status is not None
         ):
+            raise ValueError("zoom_durable_recording_binding_unavailable")
+        if binding.terminal_status == "permission_denied":
+            binding.terminal_status = None
+            binding.terminal_updated_at = None
+        elif binding.terminal_status is not None:
             raise ValueError("zoom_durable_recording_binding_unavailable")
         binding.recording_digest = _digest("recording", recording_id)
         session.add(binding)
@@ -152,14 +168,18 @@ def for_recording(
         return _owned(session, binding)
 
 
-def resolve_projected_terminal_status(previous: str | None, status: str) -> str:
-    """Resolve sticky vs provisional terminal capture status.
+def resolve_projected_terminal_status(previous: str | None, status: str) -> str | None:
+    """Resolve sticky denial vs positive consent clearing.
 
-    Zoom's consent prompt can emit ``permission_denied`` before Allow. That
-    provisional state yields to a later ``ended`` / ``failed`` completion.
-    Late denial must not overwrite an already completed outcome. Failure still
-    beats a later ``ended``. Unrecovered denial remains until replaced.
+    ``permission_denied`` stays sticky against ``ended`` / ``failed`` so a
+    genuine host denial survives Recall's later ``call_ended`` / ``done``.
+    Only ``recording_permission_allowed`` / ``in_call_recording`` clear a
+    provisional denial. Late denial must not overwrite ``ended`` / ``failed``.
     """
+    if status in POSITIVE_CONSENT_STATUSES:
+        return None if previous == "permission_denied" else previous
+    if previous == "permission_denied":
+        return previous
     if previous == "failed" and status == "ended":
         return previous
     if previous in {"ended", "failed"} and status == "permission_denied":
@@ -168,7 +188,7 @@ def resolve_projected_terminal_status(previous: str | None, status: str) -> str:
 
 
 def project_terminal(bot_id: str, status: str, updated_at: datetime) -> bool:
-    """Project a validated signed status without sticky consent-handshake denial."""
+    """Project a validated signed status; positive consent may clear denial."""
     with get_session() as session:
         binding = session.exec(
             select(ZoomCaptureBinding)
@@ -177,12 +197,15 @@ def project_terminal(bot_id: str, status: str, updated_at: datetime) -> bool:
         ).one_or_none()
         if binding is None or _owned(session, binding) is None:
             return False
-        binding.terminal_status = resolve_projected_terminal_status(
-            binding.terminal_status, status
-        )
-        old = binding.terminal_updated_at
-        if old is None or old < updated_at:
-            binding.terminal_updated_at = updated_at.astimezone(UTC)
+        resolved = resolve_projected_terminal_status(binding.terminal_status, status)
+        if resolved is None:
+            binding.terminal_status = None
+            binding.terminal_updated_at = None
+        else:
+            binding.terminal_status = resolved
+            old = binding.terminal_updated_at
+            if old is None or old < updated_at:
+                binding.terminal_updated_at = updated_at.astimezone(UTC)
         session.add(binding)
         session.commit()
         return True

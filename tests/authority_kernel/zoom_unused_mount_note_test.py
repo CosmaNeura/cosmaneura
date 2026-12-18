@@ -187,14 +187,14 @@ def test_policy_hint_alone_cannot_release_unused_mount(unused_mount, monkeypatch
     assert AIVisitNote.get(appointment_id=transcript.appointment_id) is None
 
 
-def test_handshake_permission_denied_with_recording_still_allows_mount(unused_mount):
+def test_mid_call_revocation_after_recording_still_blocks_mount(unused_mount):
     session, transcript, _, _ = unused_mount
     capture = session.exec(select(ZoomCaptureBinding)).one()
     capture.terminal_status = "permission_denied"
     capture.terminal_updated_at = datetime.now(UTC)
     session.add(capture)
     session.flush()
-    assert fallback.allows_grounded_zoom_source(
+    assert not fallback.allows_grounded_zoom_source(
         session, transcript, note_policy=policy.POLICY
     )
 
