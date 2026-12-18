@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Link, href, useNavigate } from "react-router"
+import { Link, href, useNavigate, useRouteLoaderData } from "react-router"
 import { useRevalidator } from "react-router"
 
 import { Route } from "./+types/detail"
@@ -17,6 +17,10 @@ import {
 import { Label } from "@/components/ui/label"
 import { SidebarInset } from "@/components/ui/sidebar"
 import { ScheduleLoadBoundary } from "~/components/ScheduleLoadBoundary"
+import {
+  ZoomStatusChip,
+  resolveZoomHeaderStatus,
+} from "~/components/ZoomConnectionAlert"
 import { ConfirmDialog } from "~/components/shared/ConfirmDialog"
 import { InnerScrollableContent } from "~/components/shared/InnerScrollableContent"
 import { PageHeader } from "~/components/shared/PageHeader"
@@ -33,6 +37,9 @@ import {
 } from "~/lib/meeting-note-availability"
 import { loadSchedule, scheduleLoadFailure } from "~/lib/schedule-load"
 import { useTerminology } from "~/utils/terminology"
+import { isZoomEnabled } from "~/utils/zoom-feature"
+
+import { useUser } from "@clerk/clerk-react"
 
 export function ErrorBoundary({ error }: { error: unknown }) {
   return <ScheduleLoadBoundary error={error} />
@@ -486,10 +493,22 @@ export default function ScheduleDetailPage({
     noteAvailability,
     patients,
   } = loaderData
+  const scheduleLoaderData = useRouteLoaderData("layouts/schedule") as
+    | { zoom_connected: boolean }
+    | undefined
+  const { user } = useUser()
+  const zoomEnabled = isZoomEnabled(user?.primaryEmailAddress?.emailAddress)
+  const zoomStatus = resolveZoomHeaderStatus({
+    zoomEnabled,
+    zoomConnected: scheduleLoaderData?.zoom_connected,
+  })
 
   return (
     <SidebarInset>
-      <PageHeader title={meeting.topic} />
+      <PageHeader
+        title={meeting.topic}
+        actions={<ZoomStatusChip status={zoomStatus} />}
+      />
       <InnerScrollableContent>
         {appointmentsUnavailable ? (
           <p className="text-muted-foreground mb-4 rounded-md border p-3 text-sm">

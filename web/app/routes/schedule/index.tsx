@@ -3,6 +3,10 @@ import { useRouteLoaderData } from "react-router"
 
 import { Button } from "@/components/ui/button"
 import { SidebarInset } from "@/components/ui/sidebar"
+import {
+  ZoomStatusChip,
+  resolveZoomHeaderStatus,
+} from "~/components/ZoomConnectionAlert"
 import { Icons } from "~/components/icons"
 import { PageHeader } from "~/components/shared/PageHeader"
 import { getClient } from "~/configuration/clerk"
@@ -131,10 +135,20 @@ export default function ScheduleIndexPage() {
   const loaderData = useRouteLoaderData("layouts/schedule") as
     | { zoom_connected: boolean }
     | undefined
+  const { user } = useUser()
+  const zoomEnabled = isZoomEnabled(user?.primaryEmailAddress?.emailAddress)
+  const zoomStatus = resolveZoomHeaderStatus({
+    zoomEnabled,
+    zoomConnected: loaderData?.zoom_connected,
+  })
 
   return (
     <SidebarInset>
-      <PageHeader title="Schedule" isPageTitle />
+      <PageHeader
+        title="Schedule"
+        isPageTitle
+        actions={<ZoomStatusChip status={zoomStatus} />}
+      />
       {loaderData?.zoom_connected === false ? (
         <ZoomConnectPrompt />
       ) : (
