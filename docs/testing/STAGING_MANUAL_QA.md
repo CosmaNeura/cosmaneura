@@ -22,7 +22,15 @@ shell history, committed files, PR evidence, or screenshots:
 
 - `PYTHON_ENV=staging`, `AUTO_MIGRATE_ON_STARTUP=false`
 - `QA_SYNTHETIC_ONLY=yes`
-- `DATABASE_URL` and the application's other normal runtime configuration
+- `DATABASE_URL` and the application's other normal runtime configuration.
+  The URL must end in exactly
+  `?sslmode=verify-full&sslrootcert=/absolute/path/to/ca-bundle.pem` (the CA
+  bundle that the other staging database tools pin, for example
+  `/etc/ssl/certs/ca-certificates.crt` on Linux). Every other TLS mode, a
+  missing or non-file CA, `sslrootcert=system`, and any other query parameter
+  are refused before a connection is attempted. The seed clears ambient `PG*`
+  variables (such as `PGSSLMODE` and `PGSSLROOTCERT`) and refuses any session
+  that is not verify-full TLS to the pinned host and database
 - `CLERK_PRIVATE_KEY` beginning `sk_test_`
 - `QA_CLERK_KEY_SHA256`: SHA-256 fingerprint of the independently verified
   staging Clerk secret (not a hash of whatever key happens to be loaded)
