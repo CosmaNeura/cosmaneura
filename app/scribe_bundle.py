@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
 import signal
 import subprocess
-from collections.abc import AsyncIterator, Mapping
+import time
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Any
+from uuid import UUID
 
 import httpx
 import structlog
@@ -55,10 +59,270 @@ _SCRIBE_PREFIXES = (
     "/v1/audio-encryption-key",
     "/v1/diagnostics/token",
 )
+_PROVIDER_PREFIX = "/provider/v1/"
+_PRODUCTION_PROFILES = {
+    "core-production-organization-v1",
+    "core-production-personal-v1",
+}
+_WORKFLOW_ROLE = "Scribe.Workflow.Access"
+# The receiver's largest action limit (capture-operations) and Core's largest
+# Scribe workflow contract, each with envelope slack. Bodies are read in full
+# before a child connection is taken, so these also bound gateway memory.
+_PROVIDER_BODY_LIMIT = 4_194_304 + 65_536
+_WORKFLOW_BODY_LIMIT = 32 * 1024 * 1024 + 65_536
+_BEARER = re.compile(rb"Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
+_SESSION_ID = re.compile(r"sess_[A-Za-z0-9_]{1,250}")
+_TRUE = {"1", "on", "t", "true", "y", "yes"}
+_KEY_REFRESH_SECONDS = 30.0
+_KEY_MAX_AGE_SECONDS = 600.0
+_KEY_SET_LIMIT = 65_536
 
 
 class BundleUnavailable(RuntimeError):
     """Content-free bridge failure; provider/configuration errors never escape."""
+
+
+class _KeysUnavailable(Exception):
+    pass
+
+
+class _SigningKeys:
+    """Published RS256 keys with at most one fetch per refresh interval.
+
+    A token naming an unknown key id can trigger a refresh, but never more than
+    one per interval regardless of request volume, so anonymous callers cannot
+    turn verification into outbound fetches.
+    """
+
+    def __init__(self, url: str):
+        self.url = url
+        self.keys: dict[str, Any] = {}
+        self.loaded = False
+        self.fetched_at = float("-inf")
+        self.attempted_at = float("-inf")
+        self.lock = asyncio.Lock()
+
+    def _wanted(self, kid: str) -> bool:
+        fresh = time.monotonic() - self.fetched_at < _KEY_MAX_AGE_SECONDS
+        return (kid not in self.keys or not fresh) and (
+            time.monotonic() - self.attempted_at >= _KEY_REFRESH_SECONDS
+        )
+
+    async def get(self, kid: str, client: httpx.AsyncClient) -> Any | None:
+        if self._wanted(kid):
+            async with self.lock:
+                if self._wanted(kid):
+                    self.attempted_at = time.monotonic()
+                    with suppress(Exception):
+                        self.keys = await self._fetch(client)
+                        self.loaded = True
+                        self.fetched_at = time.monotonic()
+        if not self.loaded:
+            raise _KeysUnavailable
+        return self.keys.get(kid)
+
+    async def _fetch(self, client: httpx.AsyncClient) -> dict[str, Any]:
+        import jwt
+
+        async with client.stream("GET", self.url) as response:
+            if response.status_code != 200:
+                raise ValueError
+            raw = bytearray()
+            async for chunk in response.aiter_bytes():
+                raw.extend(chunk)
+                if len(raw) > _KEY_SET_LIMIT:
+                    raise ValueError
+        keys: dict[str, Any] = {}
+        for value in json.loads(bytes(raw))["keys"]:
+            if (
+                isinstance(value, dict)
+                and value.get("kty") == "RSA"
+                and value.get("use", "sig") == "sig"
+                and isinstance(value.get("kid"), str)
+            ):
+                keys[value["kid"]] = jwt.PyJWK(value, algorithm="RS256").key
+        return keys
+
+
+class CaptureCredentials:
+    """Verify, from headers alone, the one credential the child accepts per path.
+
+    ``/provider/v1/`` takes the configured Clerk session token; ``/v1/`` takes
+    the Entra app token of the trusted platform client with the workflow role.
+    Both policies come from the configuration handed to the child, and the
+    child still enforces its own complete authorization. Missing or invalid
+    configuration accepts nothing.
+    """
+
+    def __init__(
+        self,
+        *,
+        clerk_issuer: str | None = None,
+        clerk_audience: str | None = None,
+        entra_tenant_id: str | None = None,
+        workflow_audience: str | None = None,
+        platform_client_id: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.clerk_issuer = clerk_issuer
+        self.clerk_audience = clerk_audience
+        self.entra_tenant_id = entra_tenant_id
+        self.workflow_audience = workflow_audience
+        self.platform_client_id = platform_client_id
+        self.transport = transport
+        self.client: httpx.AsyncClient | None = None
+        self.clerk_keys = (
+            _SigningKeys(clerk_issuer + "/.well-known/jwks.json")
+            if clerk_issuer
+            else None
+        )
+        self.entra_keys = (
+            _SigningKeys(
+                f"https://login.microsoftonline.com/{entra_tenant_id}/discovery/v2.0/keys"
+            )
+            if entra_tenant_id and workflow_audience and platform_client_id
+            else None
+        )
+
+    @classmethod
+    def from_environment(
+        cls, environment: Mapping[str, str] | None = None
+    ) -> CaptureCredentials:
+        source = os.environ if environment is None else environment
+        values: dict[str, Any] = {}
+        with suppress(Exception):
+            receiver = json.loads(source.get(PROVIDER_CONFIGURATION, ""))
+            production = receiver["production"]
+            issuer = production["issuer"]
+            audience = production.get("audience")
+            if (
+                receiver.get("enabled") is True
+                and receiver.get("profile") in _PRODUCTION_PROFILES
+                and isinstance(issuer, str)
+                and re.fullmatch(r"https://[a-z0-9.-]+", issuer)
+                and (audience is None or isinstance(audience, str))
+            ):
+                values.update(clerk_issuer=issuer, clerk_audience=audience)
+        with suppress(Exception):
+            api = json.loads(source.get(API_CONFIGURATION, ""))
+            settings = api["environment"]
+            if (
+                api.get("enabled") is True
+                and str(
+                    settings["COSMANEURA_SCRIBE_WORKFLOW_AUTHENTICATION_ENABLED"]
+                ).lower()
+                in _TRUE
+            ):
+                audience = settings["COSMANEURA_SCRIBE_WORKFLOW_API_AUDIENCE"]
+                UUID(audience)
+                values.update(
+                    entra_tenant_id=str(
+                        UUID(settings["COSMANEURA_SCRIBE_ENTRA_TENANT_ID"])
+                    ),
+                    workflow_audience=audience,
+                    platform_client_id=str(
+                        UUID(settings["COSMANEURA_SCRIBE_TRUSTED_PLATFORM_CLIENT_ID"])
+                    ),
+                )
+        return cls(**values)
+
+    def _client(self) -> httpx.AsyncClient:
+        if self.client is None:
+            self.client = httpx.AsyncClient(
+                timeout=5,
+                trust_env=False,
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=2, max_keepalive_connections=2),
+                transport=self.transport,
+            )
+        return self.client
+
+    async def aclose(self) -> None:
+        client, self.client = self.client, None
+        if client is not None:
+            await client.aclose()
+
+    async def verify(self, path: str, authorization: bytes) -> int | None:
+        """Return ``None`` for a verified credential, else the refusal status."""
+        import jwt
+
+        match = _BEARER.fullmatch(authorization) if len(authorization) <= 8200 else None
+        provider = path.startswith(_PROVIDER_PREFIX)
+        keys = self.clerk_keys if provider else self.entra_keys
+        if match is None or keys is None:
+            return 401
+        token = match.group(1).decode("ascii")
+        try:
+            header = jwt.get_unverified_header(token)
+            kid = header.get("kid")
+            if header.get("alg") != "RS256" or not isinstance(kid, str):
+                return 401
+            key = await keys.get(kid, self._client())
+            if key is None:
+                return 401
+            if provider:
+                assert self.clerk_issuer is not None
+                claims = jwt.decode(
+                    token,
+                    key,
+                    algorithms=["RS256"],
+                    issuer=self.clerk_issuer,
+                    audience=self.clerk_audience,
+                    leeway=10,
+                    options={
+                        "require": ["exp", "iss", "sub"],
+                        "verify_aud": self.clerk_audience is not None,
+                    },
+                )
+            else:
+                claims = jwt.decode(
+                    token,
+                    key,
+                    algorithms=["RS256"],
+                    options={
+                        "require": ["exp", "iat", "sub"],
+                        "verify_aud": False,
+                        "verify_iss": False,
+                    },
+                )
+        except _KeysUnavailable:
+            return 503
+        except Exception:  # noqa: BLE001 - every malformed token is one refusal
+            return 401
+        if provider:
+            sid = claims.get("sid")
+            if (
+                not isinstance(claims.get("sub"), str)
+                or not claims["sub"]
+                or not isinstance(sid, str)
+                or _SESSION_ID.fullmatch(sid) is None
+            ):
+                return 401
+            return None
+        roles = claims.get("roles")
+        if (
+            claims.get("ver") != "2.0"
+            or claims.get("iss")
+            != f"https://login.microsoftonline.com/{self.entra_tenant_id}/v2.0"
+            or claims.get("aud") != self.workflow_audience
+            or claims.get("tid") != self.entra_tenant_id
+        ):
+            return 401
+        if (
+            claims.get("idtyp") != "app"
+            or claims.get("azp") != self.platform_client_id
+            or not isinstance(roles, list)
+            or _WORKFLOW_ROLE not in roles
+        ):
+            return 403
+        return None
+
+
+def _refusal(status: int) -> Response:
+    headers = {"Cache-Control": "no-store", "Connection": "close"}
+    if status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    return Response(status_code=status, headers=headers)
 
 
 def enabled(flag: str, environment: Mapping[str, str] | None = None) -> bool:
@@ -115,8 +379,9 @@ async def stop_child(process: subprocess.Popen[bytes]) -> None:
 
 
 class CoreBundleGateway:
-    def __init__(self, core: FastAPI):
+    def __init__(self, core: FastAPI, credentials: CaptureCredentials | None = None):
         self.core = core
+        self.credentials = credentials or CaptureCredentials.from_environment()
         self.client: httpx.AsyncClient | None = None
         self.process: subprocess.Popen[bytes] | None = None
 
@@ -209,6 +474,7 @@ class CoreBundleGateway:
                     self.process = None
                     if process is not None:
                         await stop_child(process)
+                    await self.credentials.aclose()
 
         self.lifecycle = FastAPI(
             lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
@@ -252,39 +518,82 @@ class CoreBundleGateway:
             b"x-forwarded-proto",
             b"x-forwarded-for",
         }:
-            await Response(status_code=400, headers={"Cache-Control": "no-store"})(
-                scope, receive, send
-            )
+            await _refusal(400)(scope, receive, send)
             return
         headers = [
             (key, value) for key, value in headers if key.lower() not in excluded
         ]
 
-        async def body() -> AsyncIterator[bytes]:
-            while True:
-                message = await receive()
-                if message["type"] != "http.request":
-                    raise BundleUnavailable("scribe_core_bundle_request_unavailable")
-                yield message.get("body", b"")
-                if not message.get("more_body", False):
-                    break
+        # Absolute origin is fixed. Raw path/query supply no scheme, host or
+        # port; never use URL joining with a caller-selected relative URL. A
+        # target httpx would rewrite (dot segments) is refused so the path whose
+        # credential is checked below is exactly the path the child routes.
+        path = scope["path"]
+        raw_path = scope.get("raw_path", path.encode())
+        query = scope.get("query_string", b"")
+        target = raw_path + (b"?" + query if query else b"")
+        try:
+            url = httpx.URL(ORIGIN).copy_with(raw_path=target)
+        except Exception:  # noqa: BLE001 - malformed targets are one refusal
+            url = None
+        if url is None or url.raw_path != target:
+            await _refusal(400)(scope, receive, send)
+            return
+
+        # Verified before the body is read or a child connection is taken; the
+        # exact header bytes checked here are the ones forwarded.
+        authorization = [
+            value for key, value in headers if key.lower() == b"authorization"
+        ]
+        refused = (
+            await self.credentials.verify(path, authorization[0])
+            if len(authorization) == 1
+            else 401
+        )
+        if refused is None and path.startswith(_PROVIDER_PREFIX):
+            refused = None if scope["method"] == "POST" else 405
+        if refused is not None:
+            await _refusal(refused)(scope, receive, send)
+            return
+
+        limit = (
+            _PROVIDER_BODY_LIMIT
+            if path.startswith(_PROVIDER_PREFIX)
+            else _WORKFLOW_BODY_LIMIT
+        )
+        lengths = [value for key, value in headers if key.lower() == b"content-length"]
+        if len(lengths) > 1 or (
+            lengths and (not lengths[0].isdigit() or len(lengths[0]) > 12)
+        ):
+            await _refusal(400)(scope, receive, send)
+            return
+        if lengths and int(lengths[0]) > limit:
+            await _refusal(413)(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                return
+            body.extend(message.get("body", b""))
+            if len(body) > limit:
+                await _refusal(413)(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                break
+        headers = [
+            (key, value) for key, value in headers if key.lower() != b"content-length"
+        ]
 
         started = False
         try:
-            # Absolute origin is fixed. Raw path/query supply no scheme, host or
-            # port; never use URL joining with a caller-selected relative URL.
-            raw_path = scope.get("raw_path", scope["path"].encode())
-            query = scope.get("query_string", b"")
-            url = httpx.URL(ORIGIN).copy_with(
-                raw_path=raw_path + (b"?" + query if query else b"")
-            )
             async with client.stream(
                 scope["method"],
                 url,
                 headers=headers,
-                content=body(),
+                content=bytes(body),
                 timeout=100
-                if scope["path"]
+                if path
                 in {"/provider/v1/capture-admissions", "/provider/v1/capture-notes"}
                 else 60,
             ) as response:
