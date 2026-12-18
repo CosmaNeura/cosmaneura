@@ -5,11 +5,16 @@ Create a new intake form
 from datetime import date, datetime, timezone
 from typing import cast
 
-from pydantic import BaseModel, EmailStr, HttpUrl, model_validator
+from pydantic import BaseModel, EmailStr, HttpUrl, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app import log
 from app.jobs.intake.generate_questions import queue as queue_question_generation
+from app.utils.intake_limits import (
+    MAX_INTAKE_DOCUMENT_BYTES,
+    MAX_INTAKE_DOCUMENT_DEPTH,
+    within_serialized_limit,
+)
 
 from activemodel.types import TypeIDType
 from app.models.appointment import Appointment
@@ -78,6 +83,16 @@ class AppointmentRequest(BaseModel):
 
     intake_json: dict | None
     "intake information collected by an external system"
+
+    @field_validator("intake_json")
+    @classmethod
+    def check_intake_json_size(cls, value: dict | None) -> dict | None:
+        if value is not None and not within_serialized_limit(value):
+            raise ValueError(
+                f"intake_json must serialize to at most {MAX_INTAKE_DOCUMENT_BYTES} bytes "
+                f"and nest at most {MAX_INTAKE_DOCUMENT_DEPTH} levels"
+            )
+        return value
 
     # TODO initial release only needs JSON, could easily support string input in the future
     # intake_text: str | None

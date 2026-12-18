@@ -14,8 +14,10 @@ import app.commands.intake.chat
 import app.commands.intake.create
 from app.commands.intake.create import AppointmentRequest, AppointmentResponse
 from app.routes.dependencies.view_as import deny_view_as_browser_activity
+from app.routes.utils.bounded_body import bounded_body_route
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
+from app.utils.intake_limits import MAX_INTAKE_REQUEST_BODY_BYTES
 
 from app.models.doctor import API_KEY_PREFIX, Doctor
 
@@ -66,7 +68,9 @@ def authenticate_api_request_middleware(
 
 
 external_api_app = APIRouter(
-    prefix="/external/v1", dependencies=[Depends(authenticate_api_request_middleware)]
+    prefix="/external/v1",
+    dependencies=[Depends(authenticate_api_request_middleware)],
+    route_class=bounded_body_route(MAX_INTAKE_REQUEST_BODY_BYTES),
 )
 
 
