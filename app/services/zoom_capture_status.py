@@ -58,7 +58,8 @@ redis.call('SET', KEYS[6], cjson.encode(value), 'EX', 86400)
 return 1
 """
 
-# Positive consent clears provisional denial only; never touches recording_active.
+# Positive consent clears provisional denial only when incoming updated_at is
+# strictly newer; never touches recording_active. Fail closed on missing stamps.
 _CLEAR_PROVISIONAL = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1]
  or redis.call('GET', KEYS[2]) ~= ARGV[2]
@@ -68,6 +69,10 @@ local previous = redis.call('GET', KEYS[5])
 if not previous then return 0 end
 local old = cjson.decode(previous)
 if old.status ~= 'permission_denied' then return 0 end
+local incoming = ARGV[5]
+if type(old.updated_at) ~= 'string' or type(incoming) ~= 'string'
+ or incoming == '' or old.updated_at == ''
+ or old.updated_at >= incoming then return 0 end
 redis.call('DEL', KEYS[5])
 return 1
 """
@@ -170,6 +175,7 @@ def _project_positive_consent(
         binding["occurrence"],
         binding["doctor_id"],
         bot_id,
+        updated_at,
     )
     log.info(
         "recall positive consent cleared provisional denial"

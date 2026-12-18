@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services import external_webhook_inbox as inbox
 from app.services import recall_webhooks
 from app.services import zoom_capture_status as status
 from app.services.external_webhook_inbox import (
@@ -104,6 +105,39 @@ def test_positive_consent_clears_provisional_denial_then_done_succeeds(active):
         assert f.redis.get(f.prefix + ":capture_started") == "1"
     status.handle_bot_terminal(event(f, "done", at="2026-10-26T20:22:15.710802Z"))
     assert result(f)["status"] == "ended"
+
+
+def test_stale_positive_consent_does_not_clear_newer_denial(active):
+    f = active
+    # Mid-call revocation lands after an earlier in_call_recording stamp; a
+    # retried older positive event must not erase the newer denial.
+    status.handle_bot_terminal(event(f, at="2026-10-26T20:21:45.000000Z"))
+    assert result(f)["status"] == "permission_denied"
+    status.handle_bot_terminal(
+        event(f, "in_call_recording", at="2026-10-26T20:21:44.000000Z")
+    )
+    assert result(f)["status"] == "permission_denied"
+    status.handle_bot_terminal(
+        event(f, "recording_permission_allowed", at="2026-10-26T20:21:45.000000Z")
+    )
+    assert result(f)["status"] == "permission_denied"
+
+
+@pytest.mark.parametrize("code", ["recording_permission_allowed", "in_call_recording"])
+def test_inbox_projected_positive_consent_clears_provisional_denial(active, code):
+    """N1 ingress: inbox projection + dispatch clears a prior denial on Redis."""
+    f = active
+    denied = event(f, at="2026-10-26T20:21:43.864389Z")
+    allowed = event(f, code, sub=None, at="2026-10-26T20:21:44.500000Z")
+    denied_projected = inbox.project_provider_payload("recall", denied["event"], denied)
+    allowed_projected = inbox.project_provider_payload(
+        "recall", allowed["event"], allowed
+    )
+    recall_webhooks.dispatch(denied_projected["event"], denied_projected)
+    assert result(f)["status"] == "permission_denied"
+    recall_webhooks.dispatch(allowed_projected["event"], allowed_projected)
+    assert f.redis.get(f.prefix + ":capture_terminal") is None
+    assert set(allowed_projected["data"]["data"]) == {"code", "sub_code", "updated_at"}
 
 
 def test_genuine_denial_without_approval_stays_permission_denied(active):

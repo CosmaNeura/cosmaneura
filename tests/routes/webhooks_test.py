@@ -227,6 +227,8 @@ def test_recall_supported_event_allowlist_is_exact() -> None:
     assert webhooks.RECALL_SUPPORTED_EVENT_TYPES == frozenset(
         {
             "bot.recording_permission_denied",
+            "bot.recording_permission_allowed",
+            "bot.in_call_recording",
             "bot.call_ended",
             "bot.done",
             "bot.fatal",
@@ -590,7 +592,14 @@ def test_desktop_sdk_events_fail_closed_until_exact_capture_binding_exists(
 @pytest.mark.usefixtures("recall_secret")
 @pytest.mark.parametrize(
     "event",
-    ["bot.recording_permission_denied", "bot.call_ended", "bot.done", "bot.fatal"],
+    [
+        "bot.recording_permission_denied",
+        "bot.recording_permission_allowed",
+        "bot.in_call_recording",
+        "bot.call_ended",
+        "bot.done",
+        "bot.fatal",
+    ],
 )
 def test_signed_bot_terminal_events_enter_durable_inbox(client, durable_ingress, event):
     body = json.dumps(

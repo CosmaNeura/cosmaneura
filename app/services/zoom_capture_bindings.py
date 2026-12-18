@@ -168,16 +168,32 @@ def for_recording(
         return _owned(session, binding)
 
 
-def resolve_projected_terminal_status(previous: str | None, status: str) -> str | None:
+def resolve_projected_terminal_status(
+    previous: str | None,
+    status: str,
+    *,
+    previous_updated_at: datetime | None = None,
+    incoming_updated_at: datetime | None = None,
+) -> str | None:
     """Resolve sticky denial vs positive consent clearing.
 
     ``permission_denied`` stays sticky against ``ended`` / ``failed`` so a
     genuine host denial survives Recall's later ``call_ended`` / ``done``.
     Only ``recording_permission_allowed`` / ``in_call_recording`` clear a
-    provisional denial. Late denial must not overwrite ``ended`` / ``failed``.
+    provisional denial, and only when ``incoming_updated_at`` is strictly
+    newer than the stored denial timestamp (fail closed otherwise). Late
+    denial must not overwrite ``ended`` / ``failed``.
     """
     if status in POSITIVE_CONSENT_STATUSES:
-        return None if previous == "permission_denied" else previous
+        if previous != "permission_denied":
+            return previous
+        if (
+            previous_updated_at is None
+            or incoming_updated_at is None
+            or incoming_updated_at <= previous_updated_at
+        ):
+            return previous
+        return None
     if previous == "permission_denied":
         return previous
     if previous == "failed" and status == "ended":
@@ -197,15 +213,21 @@ def project_terminal(bot_id: str, status: str, updated_at: datetime) -> bool:
         ).one_or_none()
         if binding is None or _owned(session, binding) is None:
             return False
-        resolved = resolve_projected_terminal_status(binding.terminal_status, status)
+        incoming = updated_at.astimezone(UTC)
+        resolved = resolve_projected_terminal_status(
+            binding.terminal_status,
+            status,
+            previous_updated_at=binding.terminal_updated_at,
+            incoming_updated_at=incoming,
+        )
         if resolved is None:
             binding.terminal_status = None
             binding.terminal_updated_at = None
         else:
             binding.terminal_status = resolved
             old = binding.terminal_updated_at
-            if old is None or old < updated_at:
-                binding.terminal_updated_at = updated_at.astimezone(UTC)
+            if old is None or old < incoming:
+                binding.terminal_updated_at = incoming
         session.add(binding)
         session.commit()
         return True

@@ -252,6 +252,30 @@ def test_durable_positive_consent_clears_denial_then_done_ends(capture):
     assert zoom_capture_status.for_meeting(meeting) == "ended"
 
 
+def test_durable_stale_positive_consent_does_not_clear_newer_denial(capture):
+    session, _, _, meeting, bot, *_ = capture
+    at = datetime.now(UTC)
+
+    def event(code, stamp, sub_code=None):
+        detail = {"code": code, "updated_at": stamp.isoformat()}
+        if sub_code:
+            detail["sub_code"] = sub_code
+        return {"event": "bot." + code, "data": {"bot": {"id": bot}, "data": detail}}
+
+    zoom_capture_status.handle_bot_terminal(
+        event("recording_permission_denied", at + timedelta(seconds=2))
+    )
+    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    zoom_capture_status.handle_bot_terminal(event("in_call_recording", at))
+    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    zoom_capture_status.handle_bot_terminal(
+        event("recording_permission_allowed", at + timedelta(seconds=2))
+    )
+    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    stored = session.exec(select(ZoomCaptureBinding)).one()
+    assert stored.terminal_status == "permission_denied"
+
+
 def test_durable_bind_recording_clears_provisional_permission_denied(capture):
     session, _, _, meeting, bot, *_ = capture
     # Re-bind path: clear the already-bound recording from the fixture, project

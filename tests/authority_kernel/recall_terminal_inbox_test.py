@@ -63,6 +63,42 @@ def test_inbox_projected_terminal_reaches_bound_capture(monkeypatch, code, expec
     assert raw["data"]["data"]["ignored"] == "synthetic-sentinel"
 
 
+@pytest.mark.parametrize("code", ["recording_permission_allowed", "in_call_recording"])
+def test_inbox_projected_positive_consent_reaches_bound_capture(monkeypatch, code):
+    calls = []
+    monkeypatch.setattr(
+        zoom_capture_status, "ZOOM_DURABLE_CAPTURE_BINDINGS_ENABLED", True
+    )
+    monkeypatch.setattr(
+        zoom_capture_status.zoom_capture_bindings,
+        "project_terminal",
+        lambda *args: calls.append(args) or True,
+    )
+    denied = payload(
+        "recording_permission_denied", "zoom_local_recording_request_denied_by_host"
+    )
+    allowed = payload(code)
+    allowed["data"]["data"]["updated_at"] = "2026-10-29T17:58:40.638137Z"
+    denied_projected = inbox.project_provider_payload("recall", denied["event"], denied)
+    allowed_projected = inbox.project_provider_payload(
+        "recall", allowed["event"], allowed
+    )
+    recall_webhooks.dispatch(denied_projected["event"], denied_projected)
+    recall_webhooks.dispatch(allowed_projected["event"], allowed_projected)
+
+    assert calls == [
+        (BOT, "permission_denied", datetime.fromisoformat(UPDATED_AT).astimezone(UTC)),
+        (
+            BOT,
+            code,
+            datetime.fromisoformat("2026-10-29T17:58:40.638137Z").astimezone(UTC),
+        ),
+    ]
+    assert set(allowed_projected["data"]) == {"bot", "data"}
+    assert set(allowed_projected["data"]["data"]) == {"code", "sub_code", "updated_at"}
+    assert "synthetic-sentinel" not in str(allowed_projected)
+
+
 def test_projected_transient_denial_does_not_write_terminal(monkeypatch):
     monkeypatch.setattr(
         zoom_capture_status.zoom_capture_bindings,
