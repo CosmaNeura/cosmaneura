@@ -24,6 +24,7 @@ from app.services.organization_access import (
 from app.utils.email_domain import (
     MANAGED_PROVIDER_EMAIL_DOMAINS,
     email_matches_domain,
+    extract_email_domain,
 )
 
 from activemodel.session_manager import get_session
@@ -36,6 +37,23 @@ from app.models.practice import Practice, PracticeMember
 from sqlmodel import col, select
 
 ManagedOrganizationAccessState = Literal["ready", "claim", "pending", "support"]
+
+# Clerk test-mode mailboxes use a +clerk_test local-part tag.  RFC 2606 reserves
+# example.com / .org / .net for documentation and synthetic traffic.  Staging can
+# accidentally reserve those domains via organization or negotiated-BAA rows;
+# synthetic Clerk identities on those domains must not inherit the managed wall.
+_CLERK_TEST_LOCAL_MARKER = "+clerk_test"
+_RFC2606_TEST_DOMAINS = frozenset({"example.com", "example.org", "example.net"})
+
+
+def _is_clerk_test_identity_on_rfc2606_domain(normalized_email: str) -> bool:
+    """True only for Clerk test-mode identities on RFC 2606 example domains."""
+
+    local, _, _domain = normalized_email.partition("@")
+    if _CLERK_TEST_LOCAL_MARKER not in local:
+        return False
+    mailbox_domain = extract_email_domain(normalized_email)
+    return mailbox_domain in _RFC2606_TEST_DOMAINS
 
 
 @dataclass(frozen=True)
@@ -82,6 +100,10 @@ def managed_organization_discovery_domain(email: str | None) -> str | None:
     try:
         normalized_email = normalize_email(email or "")
     except OrganizationAccessError:
+        return None
+    # Loosen only synthetic Clerk test identities on RFC 2606 domains.  Real
+    # configured/DB managed domains and non-test identities keep today's match.
+    if _is_clerk_test_identity_on_rfc2606_domain(normalized_email):
         return None
     candidates = {
         domain
