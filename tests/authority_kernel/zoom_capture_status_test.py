@@ -23,7 +23,7 @@ def event(
     f,
     code="recording_permission_denied",
     *,
-    sub="zoom_local_recording_request_denied_by_host",
+    sub: str | None = "zoom_local_recording_request_denied_by_host",
     at="2026-10-26T20:21:43.864389Z",
 ):
     return {
