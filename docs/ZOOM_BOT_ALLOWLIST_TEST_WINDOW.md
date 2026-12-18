@@ -112,7 +112,11 @@ refuses anything that does not positively say staging, refuses a
 production-looking database, and is safe to rerun. Environment, as in
 `docs/testing/STAGING_MANUAL_QA.md`: `PYTHON_ENV=staging`,
 `AUTO_MIGRATE_ON_STARTUP=false`, `STAGING_SEED_SYNTHETIC_ONLY=yes`, and the
-normal `DATABASE_URL` injected privately.
+normal `DATABASE_URL` injected privately. The seed refuses any `DATABASE_URL`
+whose query is not exactly `sslmode=verify-full` plus an absolute `sslrootcert`
+CA bundle (`sslmode=require` does not check the server certificate). For the
+staging database, `scripts/staging_deployment_database_tls.py` rewrites the
+normal URL to that form on stdout without printing it anywhere else.
 
 ```sh
 python scripts/seed_staging_zoom_test_appointments.py \

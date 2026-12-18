@@ -12,6 +12,8 @@ Safety, in order:
   value is a refusal. The checks run before the app is imported, because
   importing the app configures the database (and could run migrations).
 - Refuses a production-looking database host or name, even if the pins match.
+- Connects only with sslmode=verify-full and an explicit sslrootcert, so the
+  password is never sent to a server whose certificate and hostname are unchecked.
 - Idempotent. Rows are keyed by a fixed external id, so a rerun adds nothing
   and never moves, edits or deletes an existing row.
 
@@ -28,9 +30,10 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from typing import Any, cast
+from urllib.parse import parse_qsl, unquote, urlsplit
 
+from sqlalchemy.engine import URL
 from sqlmodel import select
 
 # The staging application's dedicated Zoom test doctor (see
@@ -48,8 +51,8 @@ MAX_COUNT = 10
 _PROD_NAME = re.compile(r"(^|[^a-z0-9])prod(uction)?([^a-z0-9]|$)")
 # Shape-only: absolute path of ordinary path characters. Never opened or logged.
 _SSLROOTCERT_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
-_ALLOWED_SSLMODES = frozenset({"require", "verify-full"})
-_ALLOWED_QUERY_KEYS = frozenset({"sslmode", "sslrootcert"})
+_REQUIRED_SSLMODE = "verify-full"
+_REQUIRED_QUERY_KEYS = frozenset({"sslmode", "sslrootcert"})
 
 
 class SeedRefused(ValueError):
@@ -73,8 +76,12 @@ def _sslrootcert_path_shape_ok(value: str) -> bool:
     return parts[0] == "" and not any(part in {"", ".", ".."} for part in parts[1:])
 
 
-def validate_target(env: Mapping[str, str], host: str, database: str) -> None:
-    """Refuse unless the environment positively says staging."""
+def validate_target(env: Mapping[str, str], host: str, database: str) -> URL:
+    """Refuse unless the environment positively says staging.
+
+    Returns the connection as discrete parameters with hostname-verifying TLS.
+    Only this object is handed to the driver; DATABASE_URL is not parsed again.
+    """
     if env.get("PYTHON_ENV") != "staging":
         raise SeedRefused("PYTHON_ENV must be exactly staging")
     if env.get("STAGING_SEED_SYNTHETIC_ONLY") != "yes":
@@ -90,6 +97,12 @@ def validate_target(env: Mapping[str, str], host: str, database: str) -> None:
     if "staging" not in host.lower():
         raise SeedRefused("Database host must be a staging host")
     url = urlsplit(env.get("DATABASE_URL", ""))
+    try:
+        port = url.port
+    except ValueError:
+        raise SeedRefused(
+            "DATABASE_URL does not match the verified staging host and name"
+        ) from None
     if (
         url.scheme not in {"postgresql", "postgresql+psycopg"}
         or url.hostname != host.lower()
@@ -99,24 +112,30 @@ def validate_target(env: Mapping[str, str], host: str, database: str) -> None:
         raise SeedRefused(
             "DATABASE_URL does not match the verified staging host and name"
         )
-    if url.query:
-        pairs = parse_qsl(url.query, keep_blank_values=True)
-        keys = [key for key, _value in pairs]
-        if (
-            len(pairs) != len(set(keys))
-            or set(keys) - _ALLOWED_QUERY_KEYS
-            or "sslmode" not in keys
-            or dict(pairs)["sslmode"] not in _ALLOWED_SSLMODES
-        ):
-            raise SeedRefused(
-                "query: only sslmode=require or sslmode=verify-full allowed"
-            )
-        if "sslrootcert" in keys and not _sslrootcert_path_shape_ok(
-            dict(pairs)["sslrootcert"]
-        ):
-            raise SeedRefused(
-                "query: sslrootcert must be a non-empty absolute path without traversal"
-            )
+    pairs = parse_qsl(url.query, keep_blank_values=True)
+    keys = [key for key, _value in pairs]
+    query = dict(pairs)
+    if (
+        len(pairs) != len(set(keys))
+        or set(keys) != _REQUIRED_QUERY_KEYS
+        or query["sslmode"] != _REQUIRED_SSLMODE
+    ):
+        raise SeedRefused(
+            "query: only sslmode=verify-full with an explicit sslrootcert allowed"
+        )
+    if not _sslrootcert_path_shape_ok(query["sslrootcert"]):
+        raise SeedRefused(
+            "query: sslrootcert must be a non-empty absolute path without traversal"
+        )
+    return URL.create(
+        "postgresql+psycopg",
+        username=None if url.username is None else unquote(url.username),
+        password=None if url.password is None else unquote(url.password),
+        host=url.hostname,
+        port=port,
+        database=database,
+        query={"sslmode": _REQUIRED_SSLMODE, "sslrootcert": query["sslrootcert"]},
+    )
 
 
 def planned_appointments(now: datetime, count: int) -> list[dict[str, Any]]:
@@ -195,7 +214,18 @@ def seed_appointments(
     return counts
 
 
-def _load_models() -> Any:
+def _load_models(bound_url: URL) -> Any:
+    import activemodel
+    from activemodel.session_manager import SessionManager
+
+    if SessionManager._instance is not None:
+        raise SeedRefused("The database was configured before the target checks")
+    # The first init wins; the application's later init(DATABASE_URL) is ignored,
+    # so the engine connects with this verified URL object. create_engine accepts
+    # a URL in place of a string.
+    activemodel.init(cast(str, bound_url))
+    os.environ["DATABASE_URL"] = bound_url.render_as_string(hide_password=False)
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     # Importing the app runs its setup. The target checks have already passed
     # and AUTO_MIGRATE_ON_STARTUP is false, so no migration runs.
@@ -206,6 +236,8 @@ def _load_models() -> Any:
     from app.models.doctor import Doctor
     from app.models.patient import Patient
 
+    if SessionManager.get_instance()._database_url is not bound_url:
+        raise SeedRefused("The application database is not the verified target")
     if not is_staging():
         raise SeedRefused("The application does not report staging")
     resolved = urlsplit(database_url())
@@ -228,7 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not 1 <= args.count <= MAX_COUNT:
             raise SeedRefused(f"--count must be 1 to {MAX_COUNT}")
-        validate_target(dict(os.environ), args.database_host, args.database_name)
+        bound_url = validate_target(
+            dict(os.environ), args.database_host, args.database_name
+        )
     except SeedRefused as exc:
         print(f"Seed refused: {exc}", file=sys.stderr)
         return 1
@@ -246,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        models = _load_models()
+        models = _load_models(bound_url)
         if (
             models.resolved_host != args.database_host.lower()
             or models.resolved_path != f"/{args.database_name}"
