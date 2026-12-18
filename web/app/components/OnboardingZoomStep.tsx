@@ -81,8 +81,7 @@ export function OnboardingZoomStep({
       {allowZoomSkip && (
         <div className="border-border bg-muted/40 w-full space-y-3 rounded-md border p-4">
           <p className="text-muted-foreground text-sm">
-            Staging pilot: you can continue now and connect Zoom later from
-            Settings.
+            You can continue now and connect Zoom later from Settings.
           </p>
           <Button onClick={onComplete} variant="outline">
             Continue without Zoom

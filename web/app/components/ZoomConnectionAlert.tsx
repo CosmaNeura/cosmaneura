@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { AlertCircle } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { zoomAuthUrl, zoomRevokedAck } from "~/configuration/client"
 import { SETTINGS_STALE_TIME } from "~/configuration/tanstack-query"
 import { toast } from "~/hooks/use-toast"
@@ -14,6 +15,55 @@ import {
 import { useUser } from "@clerk/clerk-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { settingsDataOptions } from "client/@tanstack/react-query.gen"
+
+export type ZoomHeaderStatus = "connected" | "not-connected" | "not-available"
+
+const ZOOM_STATUS_LABELS: Record<ZoomHeaderStatus, string> = {
+  connected: "Connected",
+  "not-connected": "Not connected",
+  "not-available": "Not available",
+}
+
+const ZOOM_STATUS_TONES: Record<ZoomHeaderStatus, [string, string]> = {
+  connected: ["bg-success/10 text-foreground", "bg-success"],
+  "not-connected": ["bg-warning/15 text-foreground", "bg-warning"],
+  "not-available": ["bg-muted text-muted-foreground", "bg-muted-foreground/60"],
+}
+
+/** Derive the Schedule-header Zoom chip from enablement + connection only. */
+export function resolveZoomHeaderStatus({
+  zoomEnabled,
+  zoomConnected,
+}: {
+  zoomEnabled: boolean
+  zoomConnected: boolean | undefined
+}): ZoomHeaderStatus {
+  if (!zoomEnabled) return "not-available"
+  if (zoomConnected === true) return "connected"
+  return "not-connected"
+}
+
+export function ZoomStatusChip({ status }: { status: ZoomHeaderStatus }) {
+  const label = ZOOM_STATUS_LABELS[status]
+  const [badgeTone, dotTone] = ZOOM_STATUS_TONES[status]
+
+  return (
+    <div
+      role="status"
+      aria-label={`Zoom ${label}`}
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
+        badgeTone,
+      )}
+    >
+      <span
+        className={cn("mr-1 h-1.5 w-1.5 rounded-full", dotTone)}
+        aria-hidden="true"
+      />
+      Zoom · {label}
+    </div>
+  )
+}
 
 async function startConnect(onError: () => void) {
   const { data } = await zoomAuthUrl()
@@ -94,7 +144,7 @@ export function ZoomConnectionAlert() {
       <AlertCircle className="h-4 w-4 shrink-0" />
       <span className="flex-1">
         The Cosmas meeting bot is not connected to Zoom. You can still record
-        your meeting and prepare notes with the Scribe desktop app.
+        your meeting and prepare notes with the Scribe app.
       </span>
       <Button
         size="sm"
