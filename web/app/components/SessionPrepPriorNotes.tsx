@@ -1,8 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useId, useRef } from "react"
 import { useRevalidator } from "react-router"
 
 import { Button } from "@/components/ui/button"
-import { ToastAction } from "@/components/ui/toast"
 import {
   Tooltip,
   TooltipContent,
@@ -23,10 +22,12 @@ const chipLabels: Record<PriorNotePreview["status"], string> = {
   unavailable: "Unavailable",
 }
 
+// Use darker foreground tokens on tinted chips so light-mode contrast stays
+// readable (WCAG AA). Avoid raw `text-warning` / light `text-success` on /10 tints.
 const chipStyles: Record<PriorNotePreview["status"], string> = {
-  included: "bg-success/10 text-success",
-  reviewed: "bg-primary/10 text-primary",
-  needs_review: "bg-warning/10 text-warning",
+  included: "bg-success/20 text-foreground",
+  reviewed: "bg-primary/15 text-foreground",
+  needs_review: "bg-warning/20 text-warning-foreground",
   unavailable: "bg-muted text-muted-foreground",
 }
 
@@ -95,38 +96,52 @@ export function SessionPrepPriorNotes({
 }) {
   const revalidator = useRevalidator()
   const disabledReasonId = useId()
-  const previousOverviewRef = useRef(overview)
   const awaitingRefreshRef = useRef(false)
-  const [displayOverview, setDisplayOverview] = useState(overview)
+  const selectionAtRefreshRef = useRef<string | null>(null)
+  const sawRevalidatorLoadingRef = useRef(false)
 
   useEffect(() => {
-    const previous = previousOverviewRef.current
-    const selectionChanged =
-      awaitingRefreshRef.current &&
-      selectionKey(previous) !== selectionKey(overview)
+    return () => {
+      awaitingRefreshRef.current = false
+      selectionAtRefreshRef.current = null
+      sawRevalidatorLoadingRef.current = false
+    }
+  }, [])
 
-    if (selectionChanged) {
-      const snapshot = previous
+  useEffect(() => {
+    if (!awaitingRefreshRef.current) {
+      return
+    }
+
+    if (revalidator.state !== "idle") {
+      sawRevalidatorLoadingRef.current = true
+      return
+    }
+
+    // Overview changed without a refresh round-trip (e.g. visit navigation):
+    // drop the pending toast so visit A refresh state never notifies on visit B.
+    if (!sawRevalidatorLoadingRef.current) {
+      awaitingRefreshRef.current = false
+      selectionAtRefreshRef.current = null
+      return
+    }
+
+    const changed =
+      selectionAtRefreshRef.current !== null &&
+      selectionAtRefreshRef.current !== selectionKey(overview)
+    awaitingRefreshRef.current = false
+    selectionAtRefreshRef.current = null
+    sawRevalidatorLoadingRef.current = false
+
+    if (changed) {
       toast({
         title: "Selection updated",
         description: "Prior note selection changed after refresh.",
-        action: (
-          <ToastAction
-            altText="Undo selection change"
-            onClick={() => setDisplayOverview(snapshot)}
-          >
-            Undo
-          </ToastAction>
-        ),
       })
     }
+  }, [overview, revalidator.state])
 
-    awaitingRefreshRef.current = false
-    setDisplayOverview(overview)
-    previousOverviewRef.current = overview
-  }, [overview])
-
-  const hasReviewedSources = displayOverview.included_count > 0
+  const hasReviewedSources = overview.included_count > 0
   const hasPreparedBrief = preparationState === "ready"
   const canOpenSessionPrep = hasReviewedSources || hasPreparedBrief
   const revalidatorBusy = revalidator.state !== "idle"
@@ -146,17 +161,17 @@ export function SessionPrepPriorNotes({
   const sourceStatus =
     preparationState === "pending" && hasReviewedSources
       ? "Session Prep is being prepared from " +
-        displayOverview.included_count +
+        overview.included_count +
         " reviewed " +
-        (displayOverview.included_count === 1 ? "note" : "notes") +
+        (overview.included_count === 1 ? "note" : "notes") +
         ". Open it to follow progress."
-      : displayOverview.included_count === 0
+      : overview.included_count === 0
         ? "No reviewed prior notes are available for this visit yet."
-        : displayOverview.included_count +
+        : overview.included_count +
           " reviewed " +
-          (displayOverview.included_count === 1 ? "note is" : "notes are") +
+          (overview.included_count === 1 ? "note is" : "notes are") +
           " available for this visit."
-  const { reviewed, total } = reviewedSummary(displayOverview)
+  const { reviewed, total } = reviewedSummary(overview)
   const selectionHelp = [
     "Included notes are the reviewed sources used for the next preparation.",
     hasReviewedSources
@@ -168,7 +183,8 @@ export function SessionPrepPriorNotes({
 
   function refreshPriorNotes() {
     awaitingRefreshRef.current = true
-    previousOverviewRef.current = displayOverview
+    selectionAtRefreshRef.current = selectionKey(overview)
+    sawRevalidatorLoadingRef.current = false
     void revalidator.revalidate()
   }
 
@@ -196,7 +212,7 @@ export function SessionPrepPriorNotes({
             Prior visits for Session Prep
           </h2>
           {total > 0 && (
-            <p className="text-muted-foreground mt-1 text-sm" role="status">
+            <p className="text-muted-foreground mt-1 text-sm">
               {reviewed} of {total} reviewed
             </p>
           )}
@@ -226,11 +242,7 @@ export function SessionPrepPriorNotes({
         </div>
       </div>
       {sessionPrepDisabled && disabledReason && (
-        <p
-          id={disabledReasonId}
-          className="text-muted-foreground mt-2 text-sm"
-          role="status"
-        >
+        <p id={disabledReasonId} className="text-muted-foreground mt-2 text-sm">
           {disabledReason}
         </p>
       )}
@@ -244,7 +256,7 @@ export function SessionPrepPriorNotes({
       <p className="mt-2 text-sm" role="status">
         {sourceStatus}
       </p>
-      <p className="text-muted-foreground mt-1 text-sm">
+      <div className="text-muted-foreground mt-1 text-sm">
         Session Prep uses up to five reviewed notes from prior visits in the
         last 18 months.{" "}
         <details className="mt-1 inline">
@@ -258,10 +270,10 @@ export function SessionPrepPriorNotes({
               : null}
           </span>
         </details>
-      </p>
-      {displayOverview.notes.length ? (
+      </div>
+      {overview.notes.length ? (
         <ul className="mt-3 divide-y">
-          {displayOverview.notes.map((note) => (
+          {overview.notes.map((note) => (
             <li
               key={note.note_id}
               className="flex flex-wrap items-center justify-between gap-2 py-3"
@@ -293,13 +305,13 @@ export function SessionPrepPriorNotes({
           No prior visit notes were found in this period.
         </p>
       )}
-      {displayOverview.more_notes && (
+      {overview.more_notes && (
         <p className="text-muted-foreground mt-2 text-sm">
           Showing the 20 most recent notes plus any older notes included in
           preparation.
         </p>
       )}
-      {displayOverview.selection_limited && (
+      {overview.selection_limited && (
         <p className="text-muted-foreground mt-2 text-sm">
           Additional reviewed notes are outside the current preparation
           selection.

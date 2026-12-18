@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { PriorNoteOverview } from "~/configuration/client"
 
 import { SessionPrepPriorNotes } from "./SessionPrepPriorNotes"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
 const revalidator = vi.hoisted(() => ({ state: "idle", revalidate: vi.fn() }))
 vi.mock("react-router", () => ({ useRevalidator: () => revalidator }))
@@ -77,9 +77,9 @@ describe("prior visits for Session Prep", () => {
 
   it("distinguishes included notes from notes requiring review and links to the exact note", () => {
     render(<SessionPrepPriorNotes overview={overview} />)
-    expect(
-      screen.getByText("1 reviewed note is available for this visit."),
-    ).toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "1 reviewed note is available",
+    )
     expect(screen.getByText("Included")).toBeInTheDocument()
     expect(screen.getByText("Needs review")).toBeInTheDocument()
     const links = screen.getAllByRole("link", {
@@ -111,6 +111,7 @@ describe("prior visits for Session Prep", () => {
     const disclosure = screen.getByText("How selection works")
     const details = disclosure.closest("details")
     expect(details).not.toHaveAttribute("open")
+    expect(details?.parentElement?.tagName).toBe("DIV")
     fireEvent.click(disclosure)
     expect(details).toHaveAttribute("open")
     expect(
@@ -176,10 +177,12 @@ describe("prior visits for Session Prep", () => {
         preparationState="pending"
       />,
     )
-    expect(
-      screen.getByText(/Session Prep is being prepared from 1 reviewed note/),
-    ).toBeInTheDocument()
-    expect(screen.getByText(/Open it to follow progress/)).toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Session Prep is being prepared from 1 reviewed note",
+    )
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Open it to follow progress",
+    )
     expect(screen.queryByText(/^Unavailable$/)).not.toBeInTheDocument()
   })
 
@@ -192,9 +195,11 @@ describe("prior visits for Session Prep", () => {
     expect(screen.getByRole("button", { name: "Refreshing…" })).toBeDisabled()
   })
 
-  it("offers undo when refresh changes the included selection", () => {
+  it("notifies when refresh changes the included selection without offering undo", () => {
     const result = render(<SessionPrepPriorNotes overview={overview} />)
     fireEvent.click(screen.getByRole("button", { name: "Refresh prior notes" }))
+    revalidator.state = "loading"
+    result.rerender(<SessionPrepPriorNotes overview={overview} />)
     const refreshed: PriorNoteOverview = {
       ...overview,
       included_count: 0,
@@ -205,22 +210,30 @@ describe("prior visits for Session Prep", () => {
           : note,
       ),
     }
+    revalidator.state = "idle"
     result.rerender(<SessionPrepPriorNotes overview={refreshed} />)
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "Selection updated",
-        description: "Prior note selection changed after refresh.",
-      }),
-    )
-    const action = toast.mock.calls[0][0].action
-    expect(action.props.altText).toBe("Undo selection change")
+    expect(toast).toHaveBeenCalledWith({
+      title: "Selection updated",
+      description: "Prior note selection changed after refresh.",
+    })
+    expect(toast.mock.calls[0][0].action).toBeUndefined()
     expect(screen.getByText("Reviewed")).toBeInTheDocument()
     expect(screen.queryByText("Included")).not.toBeInTheDocument()
-    act(() => {
-      action.props.onClick()
-    })
-    expect(screen.getByText("Included")).toBeInTheDocument()
-    expect(screen.getByText("1 of 2 reviewed")).toBeInTheDocument()
+  })
+
+  it("does not toast when overview changes without a completed refresh", () => {
+    const result = render(<SessionPrepPriorNotes overview={overview} />)
+    fireEvent.click(screen.getByRole("button", { name: "Refresh prior notes" }))
+    const otherVisit: PriorNoteOverview = {
+      included_count: 0,
+      more_notes: false,
+      selection_limited: false,
+      selected_source_fingerprint: "other-visit",
+      notes: [],
+    }
+    // Navigation before revalidator leaves idle: clear pending refresh quietly.
+    result.rerender(<SessionPrepPriorNotes overview={otherVisit} />)
+    expect(toast).not.toHaveBeenCalled()
   })
 
   it("keeps a new preparation closed until a reviewed source is available", () => {
@@ -234,11 +247,9 @@ describe("prior visits for Session Prep", () => {
     expect(
       screen.getByText("No prior visit notes were found in this period."),
     ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        "No reviewed prior notes are available for this visit yet.",
-      ),
-    ).toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "No reviewed prior notes",
+    )
     const closedButton = screen.getByRole("button", {
       name: "Open Session Prep",
     })
