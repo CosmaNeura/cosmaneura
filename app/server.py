@@ -251,6 +251,16 @@ async def safe_request_validation_handler(
             content={"detail": "Invalid private note request."},
             headers={"Cache-Control": "no-store"},
         )
+    if request.url.path.startswith(
+        "/internal/v1/patients/"
+    ) and request.url.path.endswith("/lab-panels"):
+        # Lab values are PHI, and a rejected NaN or Infinity cannot be echoed
+        # back as JSON.
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid lab panel request."},
+            headers={"Cache-Control": "no-store"},
+        )
     if request.url.path.startswith("/embed/v1/context-tokens/"):
         return token_problem_response(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

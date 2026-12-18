@@ -12,6 +12,7 @@ as note extraction). Content is PHI: logs carry IDs and counts only.
 import base64
 import io
 import json
+import math
 import os
 import uuid
 from textwrap import dedent
@@ -38,7 +39,7 @@ from app.services.external_webhook_inbox import provider_log_ref
 from activemodel.types import TypeIDType
 from app.models.doctor import Doctor
 from app.models.lab_panel import LabPanel, LabPanelStatus
-from app.models.lab_result import LabResult
+from app.models.lab_result import MAX_RESULTS_PER_PANEL, LabResult
 
 
 def _get_img_uri(img: PIL.Image.Image) -> str:
@@ -112,13 +113,23 @@ def extract_lab_values(pages: list[str]) -> list[dict]:
     return json.loads(raw).get("results") or []
 
 
+class TooManyLabResults(ValueError):
+    pass
+
+
 def persist_results(panel: LabPanel, raw_results: list[dict]) -> int:
     "normalize + write LabResult rows for a panel; returns count written"
+    if len(raw_results) > MAX_RESULTS_PER_PANEL:
+        raise TooManyLabResults
     written = 0
     for item in raw_results:
         raw_name = (item.get("name") or "").strip()
         value = item.get("value")
-        if not raw_name or not isinstance(value, (int, float)):
+        if (
+            not raw_name
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
             continue
 
         key = normalize_biomarker(raw_name)
@@ -190,7 +201,18 @@ def perform(lab_panel_id: str | TypeID | TypeIDType):
         )
         return
 
-    count = persist_results(panel, raw_results)
+    try:
+        count = persist_results(panel, raw_results)
+    except TooManyLabResults:
+        panel.status = LabPanelStatus.failed
+        panel.save()
+        log.warning(
+            "lab extraction refused: too many results",
+            event_code="lab_extraction_too_many_results",
+            panel_ref=panel_ref,
+            count=len(raw_results),
+        )
+        return
     panel.status = LabPanelStatus.completed
     panel.save()
 

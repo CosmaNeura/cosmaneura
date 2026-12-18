@@ -7,6 +7,9 @@ from .doctor import Doctor
 from .lab_panel import LabPanel
 from .patient import Patient
 
+MAX_RESULTS_PER_PANEL = 100
+"most result rows one panel may receive, whether entered by hand or extracted"
+
 
 class LabResult(BaseModel, TimestampsMixin, TypeIDMixin("lab_result"), table=True):
     """A single biomarker value within a LabPanel.
