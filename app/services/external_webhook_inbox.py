@@ -43,7 +43,14 @@ _PSEUDONYMOUS_EVENT_PREFIX = "hmac-v1:"
 # projection never derives a bot classification from this value.
 _ZOOM_BOT_PARTICIPANT_NAME = "Cosmas AI Note-Taker"
 _RECALL_TERMINAL_BOT_EVENTS = frozenset(
-    {"bot.recording_permission_denied", "bot.call_ended", "bot.done", "bot.fatal"}
+    {
+        "bot.recording_permission_denied",
+        "bot.recording_permission_allowed",
+        "bot.in_call_recording",
+        "bot.call_ended",
+        "bot.done",
+        "bot.fatal",
+    }
 )
 _RECALL_SUB_CODE = re.compile(r"^[a-z0-9_]{1,128}$")
 

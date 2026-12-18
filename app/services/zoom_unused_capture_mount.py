@@ -23,6 +23,15 @@ from app.models.zoom_capture_binding import ZoomCaptureBinding
 from sqlmodel import Session, select
 
 
+def grounded_zoom_source_terminal_ok(
+    terminal_status: str | None, recording_digest: str | None
+) -> bool:
+    """Require a recording and reject hard failure or mid-call revocation denial."""
+    if recording_digest is None:
+        return False
+    return terminal_status not in {"failed", "permission_denied"}
+
+
 def allows_grounded_zoom_source(
     session: Session, transcript: AIVisitTranscript, *, note_policy: str | None
 ) -> bool:
@@ -138,7 +147,8 @@ def allows_grounded_zoom_source(
     ).all()
     return (
         len(captures) == 1
-        and captures[0].recording_digest is not None
-        and captures[0].terminal_status not in {"failed", "permission_denied"}
+        and grounded_zoom_source_terminal_ok(
+            captures[0].terminal_status, captures[0].recording_digest
+        )
         and _owned(session, captures[0]) is not None
     )

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services import external_webhook_inbox as inbox
 from app.services import recall_webhooks
 from app.services import zoom_capture_status as status
 from app.services.external_webhook_inbox import (
@@ -22,7 +23,7 @@ def event(
     f,
     code="recording_permission_denied",
     *,
-    sub="zoom_local_recording_request_denied_by_host",
+    sub: str | None = "zoom_local_recording_request_denied_by_host",
     at="2026-10-26T20:21:43.864389Z",
 ):
     return {
@@ -85,8 +86,66 @@ def test_out_of_order_duplicate_denial_is_not_hidden_by_done(active):
     first = result(f)
     status.handle_bot_terminal(event(f))
     assert result(f) == first
-    assert first["status"] == "permission_denied"
+    # Late denial after a completed ended must not latch over the completion.
+    assert first["status"] == "ended"
     assert first["updated_at"] == "2026-10-26T20:22:15.710802+00:00"
+
+
+def test_positive_consent_clears_provisional_denial_then_done_succeeds(active):
+    f = active
+    status.handle_bot_terminal(event(f, at="2026-10-26T20:21:43.864389Z"))
+    assert result(f)["status"] == "permission_denied"
+    assert f.redis.get(f.prefix + ":recording_active") is None
+    for code, at in [
+        ("recording_permission_allowed", "2026-10-26T20:21:44.500000Z"),
+        ("in_call_recording", "2026-10-26T20:21:45.000000Z"),
+    ]:
+        status.handle_bot_terminal(event(f, code, at=at))
+        assert f.redis.get(f.prefix + ":capture_terminal") is None
+        assert f.redis.get(f.prefix + ":capture_started") == "1"
+    status.handle_bot_terminal(event(f, "done", at="2026-10-26T20:22:15.710802Z"))
+    assert result(f)["status"] == "ended"
+
+
+def test_stale_positive_consent_does_not_clear_newer_denial(active):
+    f = active
+    # Mid-call revocation lands after an earlier in_call_recording stamp; a
+    # retried older positive event must not erase the newer denial.
+    status.handle_bot_terminal(event(f, at="2026-10-26T20:21:45.000000Z"))
+    assert result(f)["status"] == "permission_denied"
+    status.handle_bot_terminal(
+        event(f, "in_call_recording", at="2026-10-26T20:21:44.000000Z")
+    )
+    assert result(f)["status"] == "permission_denied"
+    status.handle_bot_terminal(
+        event(f, "recording_permission_allowed", at="2026-10-26T20:21:45.000000Z")
+    )
+    assert result(f)["status"] == "permission_denied"
+
+
+@pytest.mark.parametrize("code", ["recording_permission_allowed", "in_call_recording"])
+def test_inbox_projected_positive_consent_clears_provisional_denial(active, code):
+    """N1 ingress: inbox projection + dispatch clears a prior denial on Redis."""
+    f = active
+    denied = event(f, at="2026-10-26T20:21:43.864389Z")
+    allowed = event(f, code, sub=None, at="2026-10-26T20:21:44.500000Z")
+    denied_projected = inbox.project_provider_payload("recall", denied["event"], denied)
+    allowed_projected = inbox.project_provider_payload(
+        "recall", allowed["event"], allowed
+    )
+    recall_webhooks.dispatch(denied_projected["event"], denied_projected)
+    assert result(f)["status"] == "permission_denied"
+    recall_webhooks.dispatch(allowed_projected["event"], allowed_projected)
+    assert f.redis.get(f.prefix + ":capture_terminal") is None
+    assert set(allowed_projected["data"]["data"]) == {"code", "sub_code", "updated_at"}
+
+
+def test_genuine_denial_without_approval_stays_permission_denied(active):
+    f = active
+    status.handle_bot_terminal(event(f, at="2026-10-26T20:21:43.864389Z"))
+    status.handle_bot_terminal(event(f, "call_ended", at="2026-10-26T20:22:14.915215Z"))
+    status.handle_bot_terminal(event(f, "done", at="2026-10-26T20:22:15.710802Z"))
+    assert result(f)["status"] == "permission_denied"
 
 
 def test_transient_zoom_handshake_does_not_clear_active(active):

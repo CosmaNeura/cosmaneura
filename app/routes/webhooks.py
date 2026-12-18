@@ -38,6 +38,8 @@ _EVENT_TYPE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,96}$")
 RECALL_SUPPORTED_EVENT_TYPES = frozenset(
     {
         "bot.recording_permission_denied",
+        "bot.recording_permission_allowed",
+        "bot.in_call_recording",
         "bot.call_ended",
         "bot.done",
         "bot.fatal",
