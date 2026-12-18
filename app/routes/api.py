@@ -5,7 +5,11 @@ and is authenticated via a clerk token, and is meant to be consumed by an extern
 
 import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.security import OAuth2PasswordBearer
+from starlette.requests import ClientDisconnect
+from starlette.types import Message, Receive, Scope, Send
 from starlette_context import context
 from typeid import TypeID
 from typeid.errors import TypeIDException
@@ -14,6 +18,11 @@ import app.commands.intake.chat
 import app.commands.intake.create
 from app.commands.intake.create import AppointmentRequest, AppointmentResponse
 from app.routes.dependencies.view_as import deny_view_as_browser_activity
+from app.routes.webhooks import (
+    InvalidContentLength,
+    WebhookBodyTooLarge,
+    _read_bounded_body,
+)
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
 
@@ -65,8 +74,51 @@ def authenticate_api_request_middleware(
     sentry_sdk.set_extra("api_user", True)
 
 
+class BoundedBodyRoute(APIRoute):
+    """Apply the signed-webhook body cap before FastAPI buffers and parses it."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or (
+            self.methods is not None and scope["method"] not in self.methods
+        ):
+            await super().handle(scope, receive, send)
+            return
+
+        try:
+            body = await _read_bounded_body(Request(scope, receive))
+        except WebhookBodyTooLarge:
+            response = JSONResponse(
+                {"detail": "Request body too large"},
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+            await response(scope, receive, send)
+            return
+        except InvalidContentLength:
+            response = JSONResponse(
+                {"detail": "Invalid Content-Length"},
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+            await response(scope, receive, send)
+            return
+        except ClientDisconnect:
+            return
+
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await super().handle(scope, replay, send)
+
+
 external_api_app = APIRouter(
-    prefix="/external/v1", dependencies=[Depends(authenticate_api_request_middleware)]
+    prefix="/external/v1",
+    dependencies=[Depends(authenticate_api_request_middleware)],
+    route_class=BoundedBodyRoute,
 )
 
 
