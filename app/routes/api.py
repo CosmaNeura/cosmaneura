@@ -14,10 +14,14 @@ import app.commands.intake.chat
 import app.commands.intake.create
 from app.commands.intake.create import AppointmentRequest, AppointmentResponse
 from app.routes.dependencies.view_as import deny_view_as_browser_activity
+from app.routes.utils.body_limit import bounded_body_route
 from app.services.doctor_access import doctor_access_in_force
 from app.services.external_webhook_inbox import provider_log_ref
 
 from app.models.doctor import API_KEY_PREFIX, Doctor
+
+# Same ceiling as the signed webhook ingress (app.routes.webhooks).
+MAX_EXTERNAL_API_BODY_BYTES = 256 * 1024
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
@@ -66,7 +70,9 @@ def authenticate_api_request_middleware(
 
 
 external_api_app = APIRouter(
-    prefix="/external/v1", dependencies=[Depends(authenticate_api_request_middleware)]
+    prefix="/external/v1",
+    dependencies=[Depends(authenticate_api_request_middleware)],
+    route_class=bounded_body_route(MAX_EXTERNAL_API_BODY_BYTES),
 )
 
 

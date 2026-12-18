@@ -8,6 +8,10 @@ from sqlmodel import Relationship
 
 from .doctor import Doctor
 
+# Same ceiling as provider-entered names (companion_record_contract.Label). The
+# column itself is unbounded, so every request model that stores a name applies it.
+PATIENT_NAME_MAX_LENGTH = 200
+
 
 class Patient(BaseModel, TimestampsMixin, TypeIDMixin("patient"), table=True):
     """
