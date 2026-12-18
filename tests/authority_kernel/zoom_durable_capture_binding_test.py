@@ -205,7 +205,7 @@ def test_missing_durable_mapping_does_not_use_provider_metadata_or_redis(capture
         )
 
 
-def test_signed_terminal_projection_survives_redis_cleanup_and_preserves_denial(
+def test_signed_terminal_projection_survives_redis_cleanup_and_supersedes_denial(
     capture,
 ):
     _, _, _, meeting, bot, *_ = capture
@@ -224,7 +224,33 @@ def test_signed_terminal_projection_survives_redis_cleanup_and_preserves_denial(
     )
     assert zoom_capture_status.for_meeting(meeting) is None
     zoom_capture_status.handle_bot_terminal(event("recording_permission_denied", at))
-    zoom_capture_status.handle_bot_terminal(event("done", at + timedelta(seconds=1)))
     assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    zoom_capture_status.handle_bot_terminal(event("done", at + timedelta(seconds=1)))
+    assert zoom_capture_status.for_meeting(meeting) == "ended"
+    zoom_capture_status.handle_bot_terminal(
+        event("recording_permission_denied", at + timedelta(seconds=2))
+    )
+    assert zoom_capture_status.for_meeting(meeting) == "ended"
     meeting.capture_authorization_occurrence_digest = "b" * 64
     assert zoom_capture_status.for_meeting(meeting) is None
+
+
+def test_durable_unrecovered_permission_denied_remains_visible(capture):
+    session, _, _, meeting, bot, *_ = capture
+    at = datetime.now(UTC)
+    zoom_capture_status.handle_bot_terminal(
+        {
+            "event": "bot.recording_permission_denied",
+            "data": {
+                "bot": {"id": bot},
+                "data": {
+                    "code": "recording_permission_denied",
+                    "sub_code": "zoom_local_recording_request_denied_by_host",
+                    "updated_at": at.isoformat(),
+                },
+            },
+        }
+    )
+    assert zoom_capture_status.for_meeting(meeting) == "permission_denied"
+    stored = session.exec(select(ZoomCaptureBinding)).one()
+    assert stored.terminal_status == "permission_denied"

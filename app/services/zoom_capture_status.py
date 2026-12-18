@@ -37,9 +37,12 @@ local previous = redis.call('GET', KEYS[6])
 local value = cjson.decode(ARGV[5])
 if previous then
  local old = cjson.decode(previous)
- -- Denial/failure is not erased by later done or out-of-order delivery.
- if old.status == 'permission_denied' then value.status = old.status
- elseif old.status == 'failed' and value.status == 'ended' then
+ -- Consent-handshake denial is provisional: later ended/failed replace it.
+ -- Late denial must not overwrite a completed outcome. Failure still beats ended.
+ if old.status == 'failed' and value.status == 'ended' then
+  value.status = old.status
+ elseif (old.status == 'ended' or old.status == 'failed')
+  and value.status == 'permission_denied' then
   value.status = old.status
  end
  if old.updated_at > value.updated_at then value.updated_at = old.updated_at end

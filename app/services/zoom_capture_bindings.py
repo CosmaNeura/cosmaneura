@@ -152,8 +152,23 @@ def for_recording(
         return _owned(session, binding)
 
 
+def resolve_projected_terminal_status(previous: str | None, status: str) -> str:
+    """Resolve sticky vs provisional terminal capture status.
+
+    Zoom's consent prompt can emit ``permission_denied`` before Allow. That
+    provisional state yields to a later ``ended`` / ``failed`` completion.
+    Late denial must not overwrite an already completed outcome. Failure still
+    beats a later ``ended``. Unrecovered denial remains until replaced.
+    """
+    if previous == "failed" and status == "ended":
+        return previous
+    if previous in {"ended", "failed"} and status == "permission_denied":
+        return previous
+    return status
+
+
 def project_terminal(bot_id: str, status: str, updated_at: datetime) -> bool:
-    """Project a validated signed status, retaining denial/failure precedence."""
+    """Project a validated signed status without sticky consent-handshake denial."""
     with get_session() as session:
         binding = session.exec(
             select(ZoomCaptureBinding)
@@ -162,12 +177,9 @@ def project_terminal(bot_id: str, status: str, updated_at: datetime) -> bool:
         ).one_or_none()
         if binding is None or _owned(session, binding) is None:
             return False
-        previous = binding.terminal_status
-        if previous == "permission_denied" or (
-            previous == "failed" and status == "ended"
-        ):
-            status = previous
-        binding.terminal_status = status
+        binding.terminal_status = resolve_projected_terminal_status(
+            binding.terminal_status, status
+        )
         old = binding.terminal_updated_at
         if old is None or old < updated_at:
             binding.terminal_updated_at = updated_at.astimezone(UTC)

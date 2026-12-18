@@ -1,5 +1,6 @@
 """Actual PostgreSQL regression for unused mounts versus claimed Scribe sources."""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,7 @@ from app.models.scribe_capture_admission import ScribeCaptureAdmission
 from app.models.scribe_capture_binding import ScribeCaptureBinding
 from app.models.scribe_transcript_delivery import ScribeTranscriptDelivery
 from app.models.zoom_capture_binding import ZoomCaptureBinding
+from sqlmodel import select
 
 from tests.authority_kernel.scribe_capture_scope_test import make_scope_case
 from tests.authority_kernel.zoom_bot_note_policy_test import candidate as _candidate
@@ -183,3 +185,40 @@ def test_policy_hint_alone_cannot_release_unused_mount(unused_mount, monkeypatch
     )
     summarize.perform(transcript.id, schema.id)
     assert AIVisitNote.get(appointment_id=transcript.appointment_id) is None
+
+
+def test_handshake_permission_denied_with_recording_still_allows_mount(unused_mount):
+    session, transcript, _, _ = unused_mount
+    capture = session.exec(select(ZoomCaptureBinding)).one()
+    capture.terminal_status = "permission_denied"
+    capture.terminal_updated_at = datetime.now(UTC)
+    session.add(capture)
+    session.flush()
+    assert fallback.allows_grounded_zoom_source(
+        session, transcript, note_policy=policy.POLICY
+    )
+
+
+def test_failed_terminal_with_recording_still_blocks_mount(unused_mount):
+    session, transcript, _, _ = unused_mount
+    capture = session.exec(select(ZoomCaptureBinding)).one()
+    capture.terminal_status = "failed"
+    capture.terminal_updated_at = datetime.now(UTC)
+    session.add(capture)
+    session.flush()
+    assert not fallback.allows_grounded_zoom_source(
+        session, transcript, note_policy=policy.POLICY
+    )
+
+
+def test_unrecovered_permission_denied_without_recording_blocks_mount(unused_mount):
+    session, transcript, _, _ = unused_mount
+    capture = session.exec(select(ZoomCaptureBinding)).one()
+    capture.recording_digest = None
+    capture.terminal_status = "permission_denied"
+    capture.terminal_updated_at = datetime.now(UTC)
+    session.add(capture)
+    session.flush()
+    assert not fallback.allows_grounded_zoom_source(
+        session, transcript, note_policy=policy.POLICY
+    )
