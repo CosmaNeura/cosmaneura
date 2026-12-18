@@ -34,7 +34,7 @@ from .schemas import (
     ScoreResult,
     confidence_band,
 )
-from .scoring import estimate_indicators
+from .scoring import ScoringError, estimate_indicators
 from .version import ENGINE_VERSION, FRAMEWORK_VERSION, RUBRIC_VERSION
 
 # Worry level (0-100) at/above which we raise the reassurance flag.
@@ -218,27 +218,38 @@ class EngagementEngine:
         preferred = enacted = None
 
         if intake:
-            inputs_used.append("intake")
-            preferred = self._predict(intake, "preferred", None, _word_count(intake))
+            try:
+                preferred = self._predict(
+                    intake, "preferred", None, _word_count(intake)
+                )
+                inputs_used.append("intake")
+            except ScoringError:
+                # The preferred read is optional context; a visit read alone is
+                # still a complete result. Without a visit there is nothing to return.
+                if not visit:
+                    raise
         if visit:
-            inputs_used.append("visit")
+            # No fallback to the preferred read: a rejected visit estimate rejects
+            # the whole result so intake scores never stand in for the enacted role.
             enacted = self._predict(
                 visit, "enacted", self.enacted_baseline, _word_count(visit)
             )
+            inputs_used.append("visit")
 
-        if intake and visit:
+        if preferred and enacted:
             view = "preferred_and_enacted"
-        elif intake:
+        elif preferred:
             view = "preferred_only"
         else:
             view = "enacted_only"
 
         # Headline: enacted (in-encounter style) when available, else preferred.
         headline = enacted or preferred
+        assert headline is not None
         gap = self._gap(preferred, enacted) if (preferred and enacted) else None
 
-        # Overall evidence sufficiency across whatever text was provided.
-        total_words = _word_count(intake) + _word_count(visit)
+        # Overall evidence sufficiency across the text that was actually scored.
+        total_words = (_word_count(intake) if preferred else 0) + _word_count(visit)
         evidence = _evidence_sufficiency(total_words, inputs_used)
 
         conf_values = [

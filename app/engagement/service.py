@@ -17,6 +17,7 @@ from app.engagement.cosmas_engagement.calibration.baseline import (
 from app.engagement.cosmas_engagement.engine import EngagementEngine
 from app.engagement.cosmas_engagement.llm_client import LLMClient
 from app.engagement.cosmas_engagement.schemas import ScoreRequest, ScoreResult
+from app.engagement.cosmas_engagement.version import RUBRIC_VERSION
 
 # Minimum patient words below which scoring is not worthwhile (returns None).
 MIN_PATIENT_WORDS = 5
@@ -75,11 +76,14 @@ def build_doctor_baseline(
     # Imported lazily to avoid a model import at module load.
     from app.models.engagement_role import EngagementRole
 
+    # Only rows scored under the current rubric: earlier rubrics did not require
+    # each indicator to be backed by a quote from the patient's text.
     rows = cast(
         list[EngagementRole],
         list(
             EngagementRole.where(
                 EngagementRole.doctor_id == doctor_id,
+                EngagementRole.rubric_version == RUBRIC_VERSION,
                 EngagementRole.deleted_at == None,  # noqa: E711 (SQL IS NULL)
             ).all()
         ),
@@ -112,6 +116,9 @@ def score_patient_text(
     against the practice population (R3); defaults to neutral. When ``intake_text``
     is present the engine also produces the *preferred* read and the
     preference-enactment gap.
+
+    Raises ``ScoringError`` when the model's estimate of the visit text is not the
+    fixed indicator schema or its evidence is not a short quote from that text.
     """
     if len(patient_text.split()) < MIN_PATIENT_WORDS:
         return None

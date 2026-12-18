@@ -21,7 +21,7 @@ import os
 import re
 from typing import Protocol, runtime_checkable
 
-from .rubric import INDICATOR_MARKERS
+from .rubric import INDICATOR_MARKERS, MAX_EVIDENCE_WORDS, evidence_tokens
 
 DEFAULT_MODEL = os.getenv("COSMAS_MODEL", "claude-sonnet-4-6")
 # Markers can be multi-word; match on the lowercased raw text via substring.
@@ -30,7 +30,12 @@ _WORD_RE = re.compile(r"[a-z']+")
 
 @runtime_checkable
 class LLMClient(Protocol):
-    """Anything that can turn (system, prompt, raw_text) into a raw JSON string."""
+    """Anything that can turn (system, prompt, raw_text) into a raw JSON string.
+
+    ``system`` and ``prompt`` are the rating instructions; ``raw_text`` is the
+    untrusted patient text. Implementations must send ``raw_text`` as its own
+    message and never splice it into the instructions.
+    """
 
     name: str
 
@@ -70,8 +75,8 @@ class AnthropicLLMClient:
             model=self.model,
             max_tokens=self.max_tokens,
             temperature=self.temperature,
-            system=system,
-            messages=[{"role": "user", "content": prompt}],
+            system=f"{system}\n\n{prompt}",
+            messages=[{"role": "user", "content": raw_text}],
         )
         return "".join(
             getattr(block, "text", "")
@@ -110,8 +115,8 @@ class HeuristicLLMClient:
             base_conf = 0.2 + 0.55 * math.tanh(total_hits / 4.0)
             confidence = round(max(0.15, min(0.85, base_conf * length_factor)), 3)
 
-            cue = (high_hits + low_hits)[:3]
-            evidence = ("cues: " + ", ".join(cue)) if cue else "limited lexical signal"
+            cues = high_hits + low_hits
+            evidence = _quote_around(text, cues[0]) if cues else _opening_quote(text)
 
             result[indicator] = {
                 "score": int(round(score)),
@@ -120,6 +125,23 @@ class HeuristicLLMClient:
             }
 
         return json.dumps(result)
+
+
+def _quote_around(text: str, cue: str) -> str:
+    """The whole words of ``text`` that contain ``cue``, as an evidence quote."""
+    joined = " ".join(evidence_tokens(text))
+    needle = " ".join(evidence_tokens(cue))
+    start = joined.find(needle) if needle else -1
+    if start < 0:
+        return _opening_quote(text)
+    end = joined.find(" ", start + len(needle))
+    start = joined.rfind(" ", 0, start) + 1
+    words = joined[start : end if end >= 0 else len(joined)].split()
+    return " ".join(words[:MAX_EVIDENCE_WORDS])
+
+
+def _opening_quote(text: str) -> str:
+    return " ".join(evidence_tokens(text)[:MAX_EVIDENCE_WORDS])
 
 
 def build_default_client() -> LLMClient:

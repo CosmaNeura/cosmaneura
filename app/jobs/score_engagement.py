@@ -8,6 +8,7 @@ diagnosis or personality assessment. One EngagementRole row per transcript.
 
 from app import log
 from app.celery import celery_app
+from app.engagement.cosmas_engagement.scoring import ScoringError
 from app.engagement.service import (
     build_doctor_baseline,
     reconstruct_intake_text,
@@ -61,12 +62,21 @@ def perform(transcript_id: str | TypeIDType):
     # R3: recalibrate the enacted read against this doctor's own population once
     # enough encounters have accrued (neutral until then).
     baseline = build_doctor_baseline(transcript.doctor_id)
-    result = score_patient_text(
-        patient_text,
-        intake_text=intake_text,
-        patient_ref=str(transcript.id),
-        enacted_baseline=baseline,
-    )
+    try:
+        result = score_patient_text(
+            patient_text,
+            intake_text=intake_text,
+            patient_ref=str(transcript.id),
+            enacted_baseline=baseline,
+        )
+    except ScoringError:
+        # The error text can echo model output, which may quote the patient.
+        log.warning(
+            "engagement scoring rejected model output",
+            event_code="engagement_scoring_output_rejected",
+            transcript_ref=provider_log_ref(str(transcript_id)),
+        )
+        return
     if result is None:
         log.info(
             "too little patient speech to score, skipping",

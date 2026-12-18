@@ -9,6 +9,7 @@ phase-0 evaluation.
 from __future__ import annotations
 
 from app.configuration.openai import DEFAULT_MULTI_MODAL_MODEL, openai
+from app.engagement.cosmas_engagement.rubric import INDICATOR_RESPONSE_SCHEMA
 
 
 class AzureOpenAILLMClient:
@@ -24,10 +25,17 @@ class AzureOpenAILLMClient:
             model=self.model,
             max_tokens=self.max_tokens,
             temperature=0,
-            response_format={"type": "json_object"},
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "engagement_indicators",
+                    "strict": True,
+                    "schema": INDICATOR_RESPONSE_SCHEMA,
+                },
+            },
             messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
+                {"role": "system", "content": f"{system}\n\n{prompt}"},
+                {"role": "user", "content": raw_text},
             ],
         )
         return response.choices[0].message.content or ""
