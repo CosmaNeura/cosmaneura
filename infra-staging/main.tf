@@ -470,14 +470,10 @@ resource "onepassword_item" "staging_postgres" {
 # > if you don't specify delegated_subnet_id and private_dns_zone_id the server will be configured with Public access\
 # but you also need to configure firewall rules because by default everything is denied
 # https://github.com/hashicorp/terraform-provider-azurerm/issues/14989#issuecomment-1109897547
+#
+# Never add a 0.0.0.0-0.0.0.0 rule: Azure treats it as "allow every Azure
+# service", including resources in other customers' tenants.
 ####################
-
-resource "azurerm_postgresql_flexible_server_firewall_rule" "azure" {
-  name             = "allow-access-from-azure-services"
-  server_id        = azurerm_postgresql_flexible_server.main.id
-  start_ip_address = "0.0.0.0"
-  end_ip_address   = "0.0.0.0"
-}
 
 resource "azurerm_postgresql_flexible_server_firewall_rule" "aca_staging_egress" {
   name             = "aca-staging-egress"

@@ -53,9 +53,10 @@ variable "staging_container_apps_egress_ipv4" {
   validation {
     condition = (
       can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", var.staging_container_apps_egress_ipv4)) &&
-      can(cidrhost("${var.staging_container_apps_egress_ipv4}/32", 0))
+      can(cidrhost("${var.staging_container_apps_egress_ipv4}/32", 0)) &&
+      try(cidrhost("${var.staging_container_apps_egress_ipv4}/32", 0), "0.0.0.0") != "0.0.0.0"
     )
-    error_message = "staging_container_apps_egress_ipv4 must be a valid IPv4 address"
+    error_message = "staging_container_apps_egress_ipv4 must be a valid IPv4 address other than 0.0.0.0, which Azure treats as allowing every Azure service"
   }
 }
 
