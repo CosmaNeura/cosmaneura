@@ -59,9 +59,10 @@ variable "production_container_apps_egress_ipv4" {
   validation {
     condition = (
       can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", var.production_container_apps_egress_ipv4)) &&
-      can(cidrhost("${var.production_container_apps_egress_ipv4}/32", 0))
+      can(cidrhost("${var.production_container_apps_egress_ipv4}/32", 0)) &&
+      var.production_container_apps_egress_ipv4 != "0.0.0.0"
     )
-    error_message = "production_container_apps_egress_ipv4 must be a valid IPv4 address"
+    error_message = "production_container_apps_egress_ipv4 must be a valid IPv4 address other than the 0.0.0.0 Azure-services sentinel"
   }
 }
 
