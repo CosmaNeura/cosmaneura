@@ -10,20 +10,28 @@ as note extraction). Content is PHI: logs carry IDs and counts only.
 """
 
 import base64
-import io
 import json
 import os
-import uuid
+import tempfile
+from pathlib import Path
 from textwrap import dedent
+from typing import cast
 
 import PIL.Image
 from azure.storage.blob import BlobServiceClient
-from pdf2image import convert_from_path
+from pdf2image import convert_from_path, pdfinfo_from_path
+from pdf2image.exceptions import (
+    PDFInfoNotInstalledError,
+    PDFPageCountError,
+    PDFPopplerTimeoutError,
+    PDFSyntaxError,
+)
 from typeid import TypeID
 
 import app.services.reference_labs_gate as reference_labs_gate
 from app import log
 from app.celery import celery_app
+from app.commands.uploads.sas import MAX_LAB_UPLOAD_BYTES
 from app.configuration.azure import (
     AZURE_UPLOADS_ACCOUNT_KEY,
     AZURE_UPLOADS_ACCOUNT_URL,
@@ -40,19 +48,19 @@ from app.models.doctor import Doctor
 from app.models.lab_panel import LabPanel, LabPanelStatus
 from app.models.lab_result import LabResult
 
-
-def _get_img_uri(img: PIL.Image.Image) -> str:
-    buffer = io.BytesIO()
-    img.save(buffer, format="PNG")
-    buffer.seek(0)
-    return "data:image/png;base64," + base64.b64encode(buffer.read()).decode("utf-8")
+_MAX_LAB_PDF_PAGES = 20
+_PDF_INFO_TIMEOUT_SECONDS = 15
+_PDF_RENDER_TIMEOUT_SECONDS = 60
+_MAX_RENDER_DIMENSION = 2_500
 
 
-def download_pages(panel: LabPanel) -> list[str]:
-    "download the lab PDF from the PHI container and return page image data-URIs"
+class LabPdfRejectedError(Exception):
+    "the stored lab PDF is outside the size, page, or render bounds"
+
+
+def _download_pdf(panel: LabPanel) -> bytes:
     assert panel.azure_file_name
     filename = os.path.basename(panel.azure_file_name)
-    temp_path = f"./tmp/lab-{uuid.uuid4()}-{filename}"
 
     service_client = BlobServiceClient(
         AZURE_UPLOADS_ACCOUNT_URL, credential=AZURE_UPLOADS_ACCOUNT_KEY
@@ -60,13 +68,72 @@ def download_pages(panel: LabPanel) -> list[str]:
     blob_client = service_client.get_blob_client(
         container=AZURE_UPLOADS_CONTAINER_NAME, blob=filename
     )
+    # The upload SAS can outlive registration, so the registration-time size
+    # check does not bound what is stored now; bound the bytes actually read.
+    content = blob_client.download_blob(
+        offset=0, length=MAX_LAB_UPLOAD_BYTES + 1
+    ).readall()
+    if not 0 < len(content) <= MAX_LAB_UPLOAD_BYTES:
+        raise LabPdfRejectedError("lab_pdf_size_limit_exceeded")
+    return content
+
+
+def _render_page_files(pdf_path: Path, output_dir: Path) -> list[Path]:
+    "render bounded PNG page files to disk so page pixels are never held in memory"
     try:
-        with open(temp_path, "wb") as f:
-            f.write(blob_client.download_blob().readall())
-        return [_get_img_uri(page) for page in convert_from_path(temp_path, 500)]
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        page_count = pdfinfo_from_path(
+            str(pdf_path), timeout=_PDF_INFO_TIMEOUT_SECONDS
+        ).get("Pages")
+        if not isinstance(page_count, int) or not 0 < page_count <= _MAX_LAB_PDF_PAGES:
+            raise LabPdfRejectedError("lab_pdf_page_limit_exceeded")
+
+        page_paths = convert_from_path(
+            str(pdf_path),
+            dpi=500,
+            output_folder=str(output_dir),
+            fmt="png",
+            paths_only=True,
+            first_page=1,
+            last_page=page_count,
+            thread_count=1,
+            strict=True,
+            size=_MAX_RENDER_DIMENSION,
+            timeout=_PDF_RENDER_TIMEOUT_SECONDS,
+        )
+    except (
+        PDFInfoNotInstalledError,
+        PDFPageCountError,
+        PDFPopplerTimeoutError,
+        PDFSyntaxError,
+    ):
+        raise LabPdfRejectedError("lab_pdf_processing_failed") from None
+
+    if len(page_paths) != page_count:
+        raise LabPdfRejectedError("lab_pdf_processing_failed")
+    # paths_only=True makes pdf2image return file paths despite its annotation
+    return [Path(cast(str, path)) for path in page_paths]
+
+
+def _page_data_uri(page_path: Path) -> str:
+    with PIL.Image.open(page_path) as img:
+        if img.format != "PNG" or max(img.size) > _MAX_RENDER_DIMENSION:
+            raise LabPdfRejectedError("lab_pdf_processing_failed")
+    return "data:image/png;base64," + base64.b64encode(page_path.read_bytes()).decode(
+        "utf-8"
+    )
+
+
+def download_pages(panel: LabPanel) -> list[str]:
+    "download the lab PDF from the PHI container and return page image data-URIs"
+    content = _download_pdf(panel)
+    with tempfile.TemporaryDirectory(prefix="lab-", dir="./tmp") as work_dir:
+        pdf_path = Path(work_dir) / "report.pdf"
+        pdf_path.write_bytes(content)
+        del content
+        return [
+            _page_data_uri(page_path)
+            for page_path in _render_page_files(pdf_path, Path(work_dir))
+        ]
 
 
 def build_extraction_prompt() -> str:
