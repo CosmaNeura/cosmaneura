@@ -6,6 +6,8 @@ from typing import Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from starlette.types import Message, Receive, Scope, Send
 from typeid import TypeID
 from typeid.errors import TypeIDException
 
@@ -18,11 +20,55 @@ from app.services.doctor_access import doctor_access_in_force
 from activemodel.session_manager import aglobal_session, get_session
 from app.models.ai_visit_transcript import PydanticBaseModel
 from app.models.doctor import Doctor
-from app.models.intake.intake import Intake, IntakeSchemaQuestion
+from app.models.intake.intake import (
+    Intake,
+    IntakeAnswerTooLong,
+    IntakeSchemaQuestion,
+    ensure_intake_answer_bounded,
+)
 from sqlalchemy.exc import NoResultFound
 from sqlmodel import Session, select
 
+# Room for a maximum-length answer, the expected question, JSON escaping, and
+# the envelope. FastAPI buffers the whole body before any dependency runs, so
+# the limit is enforced on the ASGI receive channel.
+MAX_INTAKE_REQUEST_BYTES = 32 * 1024
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+
+
+class BoundedIntakeChatRoute(APIRoute):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await super().handle(scope, receive, send)
+            return
+
+        for name, value in scope["headers"]:
+            if name.lower() != b"content-length":
+                continue
+            if not value.isdigit():
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST)
+            if int(value) > MAX_INTAKE_REQUEST_BYTES:
+                raise _too_large()
+
+        received = 0
+
+        async def bounded_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > MAX_INTAKE_REQUEST_BYTES:
+                    raise _too_large()
+            return message
+
+        await super().handle(scope, bounded_receive, send)
+
+
 chat_api_app = APIRouter(
+    route_class=BoundedIntakeChatRoute,
     prefix="/external/chat",
     dependencies=[
         # NOTE this line could not be more important, look at the underlying implementation!
@@ -95,6 +141,11 @@ def get_last_question(
 def get_next_question(
     request: Request, data: ChatInput, intake: Intake = Depends(process_intake)
 ) -> ChatResponse:
+    try:
+        ensure_intake_answer_bounded(data.answer)
+    except IntakeAnswerTooLong:
+        raise _too_large() from None
+
     # Refresh under the lock: a GET before retry is not an atomic comparison.
     # All public answer submissions share this lock, including legacy clients.
     with get_session() as managed:
@@ -116,6 +167,8 @@ def get_next_question(
             )
         except app.commands.intake.chat.IntakeAnswerConflict:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT) from None
+        except IntakeAnswerTooLong:
+            raise _too_large() from None
 
     return ChatResponse(
         question=chat and chat.question,
