@@ -78,6 +78,17 @@ def test_email_carries_the_link_and_names_the_practice(sent: list[dict]):
         assert "workforce attestation" in body
         assert "verif" not in body.lower()
     assert "<Family>" not in html
+    assert "CosmaNeura" in html
+    for snippet in (
+        "Call To Action",
+        "htmlemail.io",
+        "Company Inc",
+        "This is a really simple email template",
+        "Good luck! Hope it works",
+        "Unsubscribe",
+        "Powered by",
+    ):
+        assert snippet not in html
 
 
 def test_email_is_skipped_unless_the_invitation_is_pending(sent: list[dict]):

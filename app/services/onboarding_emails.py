@@ -15,6 +15,8 @@ from app.configuration.onboarding_emails import eligible_after, emails_enabled
 from app.routes.middleware import allowed_hosts
 
 from activemodel.types import TypeIDType
+from app.models.ai_visit_note import AIVisitNote
+from app.models.ai_visit_transcript import AIVisitTranscript
 from app.models.doctor import Doctor
 from app.models.onboarding_email_receipt import OnboardingEmailReceipt
 from app.models.practice import (
@@ -31,8 +33,8 @@ EmailKind = Literal["welcome", "nudge", "first_note"]
 
 _SUBJECTS: dict[EmailKind, str] = {
     "welcome": "Welcome to Cosmas",
-    "nudge": "Upload your first visit to Cosmas",
-    "first_note": "Your first note is ready — start your plan",
+    "nudge": "Create your first note in Cosmas",
+    "first_note": "Your first note is ready",
 }
 
 _TEMPLATES: dict[EmailKind, str] = {
@@ -108,17 +110,44 @@ def owner_recipient(session: Session, practice: Practice) -> str | None:
 
 
 def practice_has_upload(session: Session, practice_id: TypeIDType) -> bool:
-    """True when any practice clinician has completed a visit audio upload."""
+    """True when any practice clinician has visit activity.
+
+    Existence only (id + limit 1): web upload, Scribe/Zoom transcript
+    (both persist AIVisitTranscript), or a generated visit note. Never
+    loads transcript or note content.
+    """
 
     member_doctor_ids = select(col(PracticeMember.doctor_id)).where(
         PracticeMember.practice_id == practice_id
     )
-    row = session.exec(
-        select(col(VisitAudioFile.id))
-        .where(col(VisitAudioFile.doctor_id).in_(member_doctor_ids))
-        .limit(1)
-    ).first()
-    return row is not None
+    if (
+        session.exec(
+            select(col(VisitAudioFile.id))
+            .where(col(VisitAudioFile.doctor_id).in_(member_doctor_ids))
+            .limit(1)
+        ).first()
+        is not None
+    ):
+        return True
+    if (
+        session.exec(
+            select(col(AIVisitTranscript.id))
+            .where(col(AIVisitTranscript.doctor_id).in_(member_doctor_ids))
+            .limit(1)
+        ).first()
+        is not None
+    ):
+        return True
+    if (
+        session.exec(
+            select(col(AIVisitNote.id))
+            .where(col(AIVisitNote.doctor_id).in_(member_doctor_ids))
+            .limit(1)
+        ).first()
+        is not None
+    ):
+        return True
+    return False
 
 
 def app_link(path: str = "/notes") -> str:

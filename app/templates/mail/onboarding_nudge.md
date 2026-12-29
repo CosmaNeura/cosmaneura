@@ -2,7 +2,7 @@
 
 Ready when you are.
 
-Upload a visit recording in Cosmas to generate your first clinical note. It only takes a minute.
+Record or upload a visit in Cosmas to generate your first clinical note.
 
 [Open Cosmas]({{ app_url }})
 
