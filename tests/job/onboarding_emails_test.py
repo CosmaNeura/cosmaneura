@@ -14,8 +14,13 @@ from app.configuration.emailer import render_email
 from app.configuration.onboarding_emails import parse_eligible_after
 
 from activemodel.session_manager import get_session
+from app.models.ai_visit_note import AIVisitNote
+from app.models.ai_visit_transcript import AIVisitTranscript, TranscriptEntry
+from app.models.appointment import Appointment
 from app.models.doctor import Doctor
+from app.models.doctor_note_schema import DoctorNoteSchema
 from app.models.onboarding_email_receipt import OnboardingEmailReceipt
+from app.models.patient import Patient
 from app.models.practice import (
     Practice,
     PracticeAcquisitionSource,
@@ -28,6 +33,41 @@ from tests.factories import save_practice_member
 
 # Synthetic cutoff used when the flag is on in tests. Not a production default.
 _TEST_CUTOFF = datetime(2026, 12, 14, 17, 0, 0, tzinfo=timezone.utc)
+
+_REMOVED_LAYOUT_SNIPPETS = (
+    "Call To Action",
+    "htmlemail.io",
+    "HTMLemail.io",
+    "Company Inc",
+    "This is a really simple email template",
+    "Good luck! Hope it works",
+    "Unsubscribe",
+    "Powered by",
+)
+
+_EXPECTED_SUBJECTS = {
+    "welcome": "Welcome to Cosmas",
+    "nudge": "Create your first note in Cosmas",
+    "first_note": "Your first note is ready",
+}
+
+_EXPECTED_COPY = {
+    "welcome": (
+        "Welcome to Cosmas.",
+        "You're set up. Open Cosmas to record or upload a visit and generate your first clinical note.",
+        "Open Cosmas",
+    ),
+    "nudge": (
+        "Ready when you are.",
+        "Record or upload a visit in Cosmas to generate your first clinical note.",
+        "Open Cosmas",
+    ),
+    "first_note": (
+        "Your first note is ready.",
+        "Open Cosmas to review it.",
+        "Open Cosmas",
+    ),
+}
 
 
 def _practice(
@@ -72,6 +112,44 @@ def _practice(
         )
     )
     return practice, doctor
+
+
+def _synthetic_visit(doctor: Doctor) -> tuple[Patient, Appointment]:
+    patient = Patient(
+        doctor_id=doctor.id,
+        name="Synthetic Patient",
+    ).save()
+    appointment = Appointment(
+        doctor_id=doctor.id,
+        patient_id=patient.id,
+        external_id=None,
+        appointment_date=datetime.now(timezone.utc),
+    ).save()
+    return patient, appointment
+
+
+def _synthetic_transcript(doctor: Doctor) -> AIVisitTranscript:
+    patient, appointment = _synthetic_visit(doctor)
+    return AIVisitTranscript(
+        doctor_id=doctor.id,
+        patient_id=patient.id,
+        appointment_id=appointment.id,
+        duration=30,
+        transcript_data=[
+            TranscriptEntry(
+                speaker="Clinician",
+                content="synthetic segment",
+                startTime=0,
+                endTime=1000,
+            )
+        ],
+    ).save()
+
+
+def _assert_clean_layout(html: str) -> None:
+    for snippet in _REMOVED_LAYOUT_SNIPPETS:
+        assert snippet not in html
+    assert "CosmaNeura" in html
 
 
 @pytest.fixture
@@ -121,24 +199,36 @@ def test_flag_on_sends_each_email_once_to_eligible_practice(
     job.perform(str(practice.id), "first_note")
 
     assert len(sent) == 3
-    kinds = {call["template_path"] for call in sent}
-    assert kinds == {
+    by_template = {call["template_path"]: call for call in sent}
+    assert set(by_template) == {
         "mail/onboarding_welcome.md",
         "mail/onboarding_nudge.md",
         "mail/onboarding_first_note.md",
     }
-    for call in sent:
+    kind_by_template = {
+        "mail/onboarding_welcome.md": "welcome",
+        "mail/onboarding_nudge.md": "nudge",
+        "mail/onboarding_first_note.md": "first_note",
+    }
+    for template_path, call in by_template.items():
+        kind = kind_by_template[template_path]
         assert call["to"] == doctor.email
+        assert call["subject"] == _EXPECTED_SUBJECTS[kind]
         html, text = render_email(
             call["template_path"], call["context"] | {"subject": call["subject"]}
         )
+        _assert_clean_layout(html)
         for body in (html, text):
+            for fragment in _EXPECTED_COPY[kind]:
+                assert fragment in body
             assert "Cosmas" in body
             assert "patient" not in body.lower()
             assert "SOAP" not in body
             assert "note text" not in body.lower()
             assert "Chief complaint" not in body
             assert "Assessment" not in body
+            assert "start your plan" not in body.lower()
+            assert "Upload your first visit" not in body
 
 
 def test_code_default_keeps_flag_off():
@@ -240,20 +330,8 @@ def test_pre_cutoff_practice_gets_nothing(enable_emails, sent: list[dict]):
 
 
 def test_nudge_skipped_when_upload_exists(enable_emails, sent: list[dict]):
-    from app.models.appointment import Appointment
-    from app.models.patient import Patient
-
     practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
-    patient = Patient(
-        doctor_id=doctor.id,
-        name="Synthetic Patient",
-    ).save()
-    appointment = Appointment(
-        doctor_id=doctor.id,
-        patient_id=patient.id,
-        external_id=None,
-        appointment_date=datetime.now(timezone.utc),
-    ).save()
+    patient, appointment = _synthetic_visit(doctor)
     VisitAudioFile(
         doctor_id=doctor.id,
         patient_id=patient.id,
@@ -265,6 +343,95 @@ def test_nudge_skipped_when_upload_exists(enable_emails, sent: list[dict]):
     job.perform(str(practice.id), "nudge")
 
     assert sent == []
+
+
+def test_nudge_skipped_when_scribe_transcript_exists(enable_emails, sent: list[dict]):
+    """Scribe imports persist AIVisitTranscript (see app/commands/scribe_transcript)."""
+
+    practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
+    _synthetic_transcript(doctor)
+
+    job.perform(str(practice.id), "nudge")
+
+    assert sent == []
+
+
+def test_nudge_skipped_when_zoom_transcript_exists(enable_emails, sent: list[dict]):
+    """Zoom/Recall capture also persists AIVisitTranscript."""
+
+    practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
+    _synthetic_transcript(doctor)
+
+    job.perform(str(practice.id), "nudge")
+
+    assert sent == []
+
+
+def test_nudge_skipped_when_note_only_exists(enable_emails, sent: list[dict]):
+    """Generated visit notes are AIVisitNote rows scoped to the clinician."""
+
+    practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
+    transcript = _synthetic_transcript(doctor)
+    schema = DoctorNoteSchema(
+        doctor_id=doctor.id,
+        note_type="Synthetic Onboarding Schema",
+        fields={"Summary": "Synthetic instruction"},
+    ).save()
+    AIVisitNote(
+        doctor_id=doctor.id,
+        appointment_id=transcript.appointment_id,
+        ai_transcript_id=transcript.id,
+        doctor_note_schema_id=schema.id,
+        note={"Summary": "synthetic"},
+    ).save()
+
+    job.perform(str(practice.id), "nudge")
+
+    assert sent == []
+
+
+def test_nudge_sent_when_no_visit_activity(enable_emails, sent: list[dict]):
+    practice, doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
+
+    job.perform(str(practice.id), "nudge")
+
+    assert len(sent) == 1
+    assert sent[0]["to"] == doctor.email
+    assert sent[0]["subject"] == _EXPECTED_SUBJECTS["nudge"]
+    html, text = render_email(
+        sent[0]["template_path"], sent[0]["context"] | {"subject": sent[0]["subject"]}
+    )
+    _assert_clean_layout(html)
+    for fragment in _EXPECTED_COPY["nudge"]:
+        assert fragment in html
+        assert fragment in text
+
+
+def test_nudge_not_suppressed_by_other_practice_activity(
+    enable_emails, sent: list[dict]
+):
+    practice, _doctor = _practice(created_at=_TEST_CUTOFF + timedelta(hours=1))
+    _other_practice, other_doctor = _practice(
+        created_at=_TEST_CUTOFF + timedelta(hours=1)
+    )
+    other_transcript = _synthetic_transcript(other_doctor)
+    other_schema = DoctorNoteSchema(
+        doctor_id=other_doctor.id,
+        note_type="Other Practice Schema",
+        fields={"Summary": "Synthetic instruction"},
+    ).save()
+    AIVisitNote(
+        doctor_id=other_doctor.id,
+        appointment_id=other_transcript.appointment_id,
+        ai_transcript_id=other_transcript.id,
+        doctor_note_schema_id=other_schema.id,
+        note={"Summary": "synthetic"},
+    ).save()
+
+    job.perform(str(practice.id), "nudge")
+
+    assert len(sent) == 1
+    assert sent[0]["subject"] == _EXPECTED_SUBJECTS["nudge"]
 
 
 def test_nudge_never_sends_twice(enable_emails, sent: list[dict]):
