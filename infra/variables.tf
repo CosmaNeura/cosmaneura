@@ -167,10 +167,8 @@ variable "python_public_vars" {
     # capability authorization remains independent of Authority Kernel rollout
     "AUTHORITY_CLERK_ISSUER",
     "DURABLE_WEBHOOK_INBOX_ENABLED",
-    # Explicit default-off production input, shared by API/worker/scheduler.
-    "HELD_MEDICATION_WRITES_ENABLED",
-    # Self-serve onboarding email rollout (values from .env.production.backend)
-    "ONBOARDING_EMAILS_ENABLED", "ONBOARDING_EMAILS_ELIGIBLE_AFTER"
+    # Held med writes + onboarding emails; values from .env.production.backend.
+    "HELD_MEDICATION_WRITES_ENABLED", "ONBOARDING_EMAILS_ENABLED", "ONBOARDING_EMAILS_ELIGIBLE_AFTER"
   ]
 
   validation {
