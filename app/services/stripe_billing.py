@@ -102,13 +102,24 @@ CHECKOUT_REQUEST_REPLAY_WINDOW = timedelta(hours=23, minutes=55)
 # automatic replay cutoff and Stripe's 24-hour boundary.
 CHECKOUT_RECOVERY_TRANSPORT_SAFETY = timedelta(minutes=5)
 EXPECTED_PRICE_CURRENCY = "usd"
-PUBLIC_PRICE_UNIT_AMOUNT = 9_000
+# Current public list price for new Checkout / unbound seat-summary display.
+PUBLIC_PRICE_UNIT_AMOUNT = 8_900
 MCD_PRICE_UNIT_AMOUNT = 6_000
+# Historical public amounts ($89 and the former $90). The configured public
+# price id may be either during the Release ↔ secrets-store swap window, and
+# legacy list entries may be either once today's $90 price is listed legacy.
+PUBLIC_ACCEPTED_PRICE_UNIT_AMOUNTS = frozenset({8_900, 9_000})
+LEGACY_PRICE_UNIT_AMOUNTS = frozenset({8_900, 9_000})
+# Compatibility alias: callers that still expect a single legacy amount keep
+# the original $89 class; validation uses LEGACY_PRICE_UNIT_AMOUNTS instead.
 LEGACY_PRICE_UNIT_AMOUNT = 8_900
 # Compatibility for existing consumers; tier-aware displays use the function below.
 EXPECTED_PRICE_UNIT_AMOUNT = PUBLIC_PRICE_UNIT_AMOUNT
 EXPECTED_PRICE_INTERVAL = "month"
 CHECKOUT_PAYMENT_METHOD_COLLECTION = "always"
+# Form-encoded Stripe boolean for public Checkout only. MCD Checkout omits the
+# field entirely so the frozen exact-equality check stays strict per origin.
+CHECKOUT_ALLOW_PROMOTION_CODES = "true"
 # Changing Checkout request parameters while reusing a Stripe idempotency key
 # permanently conflicts with any pre-change request retained by Stripe. Keep an
 # explicit policy generation in the key so a successful old request whose local
@@ -120,9 +131,9 @@ PAID_PILOT_CHECKOUT_POLICY_VERSION = "paid-pilot-v3"
 # generation. Only read at one site, when deciding whether a stored request may
 # be replayed.
 LEGACY_CHECKOUT_IDEMPOTENCY_POLICY_VERSION = "card-required-v1"
-# The active writer and its idempotency key share one immutable generation.
-# This prevents a retry from reusing a legacy key with a different request.
-CHECKOUT_IDEMPOTENCY_POLICY_VERSION = PAID_PILOT_CHECKOUT_POLICY_VERSION
+# Bumped when the frozen Checkout request shape gained allow_promotion_codes for
+# the public path. Subscription metadata still carries paid-pilot-v3.
+CHECKOUT_IDEMPOTENCY_POLICY_VERSION = "paid-pilot-v3-promo-codes"
 CHECKOUT_TRIAL_CLOCK_POLICY = "checkout-fixed-14-day-v2"
 # Retire when: no live subscription carries a trial that began under the
 # BAA-carryover rule ADR 0024 replaced. Those trials are finite, so this expires
@@ -453,6 +464,12 @@ def price_id_for_practice(practice: Practice) -> str:
     )
 
 
+def _checkout_allows_promotion_codes(practice: Practice) -> bool:
+    """Public Checkout may collect a promotion code; MCD Checkout may not."""
+
+    return practice.origin_channel != "mcd"
+
+
 def price_unit_amount_for_practice(practice: Practice) -> int:
     return (
         MCD_PRICE_UNIT_AMOUNT
@@ -461,13 +478,42 @@ def price_unit_amount_for_practice(practice: Practice) -> int:
     )
 
 
-def _bound_price_unit_amount(price_id: object) -> int:
-    """Per-seat amount an accepted bound price must carry in Stripe."""
+def _allowed_unit_amounts_for_price_id(price_id: object) -> frozenset[int]:
+    """Accepted per-seat amounts for one configured or legacy price id.
+
+    The public (or MCD) id may also appear in ``STRIPE_LEGACY_PRICE_IDS``; the
+    current-price branches win so overlap stays amount-safe without requiring
+    the legacy list to be disjoint from the current ids.
+    """
 
     if price_id == stripe_config.STRIPE_PRICE_ID:
-        return PUBLIC_PRICE_UNIT_AMOUNT
+        return PUBLIC_ACCEPTED_PRICE_UNIT_AMOUNTS
     if price_id == stripe_config.STRIPE_MCD_PRICE_ID:
-        return MCD_PRICE_UNIT_AMOUNT
+        return frozenset({MCD_PRICE_UNIT_AMOUNT})
+    return LEGACY_PRICE_UNIT_AMOUNTS
+
+
+def _bound_price_unit_amount(
+    price_id: object, *, verified_unit_amount: int | None = None
+) -> int:
+    """Per-seat amount to persist for an accepted bound price.
+
+    Prefer the Stripe amount already verified against the allowed set for this
+    price id. Fall back to the single canonical amount only when the id has
+    exactly one allowed value (MCD today).
+    """
+
+    allowed = _allowed_unit_amounts_for_price_id(price_id)
+    if verified_unit_amount is not None:
+        if verified_unit_amount not in allowed:
+            raise StripeStateInvalid(
+                "verified bound unit amount is not allowed for this price"
+            )
+        return verified_unit_amount
+    if len(allowed) == 1:
+        return next(iter(allowed))
+    if price_id == stripe_config.STRIPE_PRICE_ID:
+        return PUBLIC_PRICE_UNIT_AMOUNT
     return LEGACY_PRICE_UNIT_AMOUNT
 
 
@@ -505,13 +551,29 @@ def _validate_runtime_price(*, require_active: bool) -> None:
     mcd = stripe_config.STRIPE_MCD_PRICE_ID
     if not public.startswith("price_") or not mcd.startswith("price_") or public == mcd:
         raise StripeStateInvalid("two distinct current Stripe prices are required")
-    _validate_price(public, PUBLIC_PRICE_UNIT_AMOUNT, require_active=require_active)
+    _validate_price(
+        public, PUBLIC_ACCEPTED_PRICE_UNIT_AMOUNTS, require_active=require_active
+    )
     _validate_price(mcd, MCD_PRICE_UNIT_AMOUNT, require_active=require_active)
 
 
+def _format_allowed_price_amounts(allowed_amounts: frozenset[int]) -> str:
+    return " or ".join(f"${amount / 100:g}" for amount in sorted(allowed_amounts))
+
+
 def _validate_price(
-    price_id: str, expected_amount: int, *, require_active: bool
-) -> None:
+    price_id: str,
+    expected_amount: int | frozenset[int],
+    *,
+    require_active: bool,
+) -> int:
+    """Validate shape and amount; return the accepted Stripe unit_amount."""
+
+    allowed_amounts = (
+        frozenset({expected_amount})
+        if isinstance(expected_amount, int)
+        else expected_amount
+    )
     price = _request("GET", f"/prices/{price_id}")
     recurring = price.get("recurring")
     if price.get("id") != price_id:
@@ -521,9 +583,10 @@ def _validate_price(
         raise StripeStateInvalid("configured Stripe price is not active")
     if price.get("type") != "recurring":
         raise StripeStateInvalid("configured Stripe price is not recurring")
+    unit_amount = price.get("unit_amount")
     if (
         price.get("currency") != EXPECTED_PRICE_CURRENCY
-        or price.get("unit_amount") != expected_amount
+        or unit_amount not in allowed_amounts
         or not isinstance(recurring, dict)
         or recurring.get("interval") != EXPECTED_PRICE_INTERVAL
         or recurring.get("interval_count") != 1
@@ -532,8 +595,10 @@ def _validate_price(
         or price.get("transform_quantity") is not None
     ):
         raise StripeStateInvalid(
-            f"configured Stripe price does not match ${expected_amount / 100:g}/clinician/month"
+            "configured Stripe price does not match "
+            f"{_format_allowed_price_amounts(allowed_amounts)}/clinician/month"
         )
+    return cast(int, unit_amount)
 
 
 def _validate_runtime_configuration(*, require_active_price: bool = False) -> None:
@@ -766,16 +831,25 @@ def _retrieve_subscription(
             raise StripeStateInvalid(
                 "Stripe returned a different subscription than requested"
             )
-        price = _subscription_item(validated)["price"]
+        item = _subscription_item(validated)
+        price = item["price"]
     except StripeStateInvalid as exc:
         raise StripeSubscriptionContractInvalid(subscription, exc) from exc
     price_id = price.get("id") if isinstance(price, dict) else price
-    expected_amount = _bound_price_unit_amount(price_id)
+    allowed_amounts = _allowed_unit_amounts_for_price_id(price_id)
     try:  # An accepted price ID with a drifted price object alerts; never revokes.
-        _validate_price(cast(str, price_id), expected_amount, require_active=False)
+        verified_amount = _validate_price(
+            cast(str, price_id), allowed_amounts, require_active=False
+        )
     except StripeStateInvalid:
         log.error("Stripe bound price check failed; access unchanged")
         raise
+    # Stamp the verified amount onto the in-memory item so bind persists what
+    # Stripe charged, not a guess among the transition-allowed public amounts.
+    if isinstance(price, dict):
+        price["unit_amount"] = verified_amount
+    else:
+        item["price"] = {"id": price_id, "unit_amount": verified_amount}
     return validated
 
 
@@ -1534,14 +1608,26 @@ def _apply_authoritative_subscription(
             # A healthy bind replaces the durable late-Checkout refuse marker.
             row.late_checkout_refused_at = None
             if _status_keeps_bound_unit_amount(subscription.get("status")):
-                # _retrieve_subscription verified this amount against Stripe.
+                # _retrieve_subscription verified this amount against Stripe and
+                # stamped unit_amount onto the in-memory price object.
                 bound_price = _subscription_item(
                     subscription, enforce_quantity_bounds=False
                 )["price"]
-                row.stripe_bound_unit_amount = _bound_price_unit_amount(
+                price_id = (
                     bound_price.get("id")
                     if isinstance(bound_price, dict)
                     else bound_price
+                )
+                verified = (
+                    bound_price.get("unit_amount")
+                    if isinstance(bound_price, dict)
+                    else None
+                )
+                row.stripe_bound_unit_amount = _bound_price_unit_amount(
+                    price_id,
+                    verified_unit_amount=verified
+                    if isinstance(verified, int) and not isinstance(verified, bool)
+                    else None,
                 )
             if not same_subscription:
                 row.stripe_trial_clock_policy = trial_clock_policy
@@ -1975,6 +2061,8 @@ def _validate_frozen_checkout_request(
         "subscription_data[metadata][entitlement_contract]": entitlement_contract,
         "subscription_data[metadata][trial_clock]": trial_clock_policy,
     }
+    if _checkout_allows_promotion_codes(practice):
+        expected["allow_promotion_codes"] = CHECKOUT_ALLOW_PROMOTION_CODES
     if not _checkout_redirect_is_safe(expected["success_url"], outcome="success"):
         raise StripeStateInvalid("stored Checkout success URL is invalid")
     if not _checkout_redirect_is_safe(expected["cancel_url"], outcome="cancelled"):
@@ -2286,6 +2374,15 @@ def _validate_checkout_session_binding(
         raise StripeStateInvalid("checkout customer binding changed")
 
 
+def _checkout_session_promotion_codes_match(
+    session: dict[str, Any], practice: Practice
+) -> bool:
+    """Session allow_promotion_codes must match the practice's Checkout policy."""
+
+    allowed = _checkout_allows_promotion_codes(practice)
+    return (session.get("allow_promotion_codes") is True) is allowed
+
+
 def _checkout_session_uses_current_policy(
     session: dict[str, Any],
     practice: Practice,
@@ -2293,6 +2390,8 @@ def _checkout_session_uses_current_policy(
     require_metadata: bool,
 ) -> bool:
     if session.get("payment_method_collection") != CHECKOUT_PAYMENT_METHOD_COLLECTION:
+        return False
+    if not _checkout_session_promotion_codes_match(session, practice):
         return False
     metadata = session.get("metadata")
     expected_contract = practice.stripe_checkout_entitlement_contract
@@ -2657,6 +2756,8 @@ def _checkout_session_matches_frozen_policy(
 
     if session.get("payment_method_collection") != CHECKOUT_PAYMENT_METHOD_COLLECTION:
         return False
+    if not _checkout_session_promotion_codes_match(session, practice):
+        return False
     metadata = session.get("metadata")
     if not isinstance(metadata, dict):
         return False
@@ -3014,6 +3115,9 @@ def create_checkout_session(
         "subscription_data[metadata][entitlement_contract]": entitlement_contract,
         "subscription_data[metadata][trial_clock]": trial_clock_policy,
     }
+    if _checkout_allows_promotion_codes(practice):
+        # Public Checkout only. Card collection stays required even at $0.
+        data["allow_promotion_codes"] = CHECKOUT_ALLOW_PROMOTION_CODES
     if verified_binding is not None:
         data["customer"] = verified_binding[1]
     elif customer_email:

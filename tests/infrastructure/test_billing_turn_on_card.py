@@ -210,13 +210,17 @@ def test_setting_names_on_card_exist_in_code_or_are_pending():
                 assert "**pending #1079**" in card
 
 
-def test_prices_map_mcd_60_public_90_monthly_per_seat():
+def test_prices_map_mcd_60_public_89_monthly_per_seat():
     source = _source()
     by_setting = {row["setting"]: row for row in source["prices"]}
     public = by_setting["STRIPE_PRICE_ID"]
     mcd = by_setting["STRIPE_MCD_PRICE_ID"]
-    assert public["dollars"] == 90 and public["unit_amount_cents"] == 9000
+    legacy = by_setting["STRIPE_LEGACY_PRICE_IDS"]
+    assert public["dollars"] == 89 and public["unit_amount_cents"] == 8900
     assert mcd["dollars"] == 60 and mcd["unit_amount_cents"] == 6000
+    assert legacy["unit_amount_cents"] in {8900, 9000} or set(
+        legacy.get("accepted_unit_amount_cents", [])
+    ) == {8900, 9000}
     for row in (public, mcd):
         assert row["interval"] == "month"
         assert "clinician" in row["per"]
@@ -224,8 +228,10 @@ def test_prices_map_mcd_60_public_90_monthly_per_seat():
 
     from app.services import stripe_billing
 
-    assert stripe_billing.PUBLIC_PRICE_UNIT_AMOUNT == 9000
+    assert stripe_billing.PUBLIC_PRICE_UNIT_AMOUNT == 8900
     assert stripe_billing.MCD_PRICE_UNIT_AMOUNT == 6000
+    assert stripe_billing.PUBLIC_ACCEPTED_PRICE_UNIT_AMOUNTS == frozenset({8900, 9000})
+    assert stripe_billing.LEGACY_PRICE_UNIT_AMOUNTS == frozenset({8900, 9000})
     assert stripe_billing.EXPECTED_PRICE_INTERVAL == "month"
     assert stripe_billing.EXPECTED_PRICE_CURRENCY == "usd"
 
@@ -233,7 +239,7 @@ def test_prices_map_mcd_60_public_90_monthly_per_seat():
     public_practice = cast(Practice, SimpleNamespace(origin_channel="direct"))
     # price_id_for_practice reads config; unit-amount helper is the durable map.
     assert stripe_billing.price_unit_amount_for_practice(mcd_practice) == 6000
-    assert stripe_billing.price_unit_amount_for_practice(public_practice) == 9000
+    assert stripe_billing.price_unit_amount_for_practice(public_practice) == 8900
 
     tree = ast.parse((ROOT / "app/services/stripe_billing.py").read_text())
     fn = next(

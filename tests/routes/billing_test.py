@@ -105,6 +105,7 @@ class RouteStripe:
                 "subscription": None,
                 "customer": data.get("customer"),
                 "payment_method_collection": data["payment_method_collection"],
+                "allow_promotion_codes": data.get("allow_promotion_codes") == "true",
                 "metadata": {
                     key.removeprefix("metadata[").removesuffix("]"): value
                     for key, value in data.items()
@@ -1131,7 +1132,7 @@ def test_exempt_practice_not_redirected_to_billing_recovery(authenticated_client
 
 
 @pytest.mark.parametrize(
-    "origin, amount", [("direct", 9000), ("catholic", 9000), ("mcd", 6000)]
+    "origin, amount", [("direct", 8900), ("catholic", 8900), ("mcd", 6000)]
 )
 def test_seat_summary_shows_practice_tier_amount(authenticated_client, origin, amount):
     practice = _own_practice(_dev_doctor())

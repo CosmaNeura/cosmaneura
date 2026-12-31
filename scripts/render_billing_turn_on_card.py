@@ -120,13 +120,27 @@ def render_card(source: dict, *, marker_present: bool | None = None) -> str:
         lines.append(f"- **Live users:** {_flat(stage['live_users'])}")
         lines.append(f"- **Undo:** {_flat(stage['undo'])}")
 
-    lines.extend(["", "## Prices ($60 MCD / $90 public)", ""])
+    public_dollars = next(
+        price["dollars"]
+        for price in source["prices"]
+        if price["setting"] == "STRIPE_PRICE_ID"
+    )
+    lines.extend(["", f"## Prices ($60 MCD / ${public_dollars} public)", ""])
     for price in source["prices"]:
         dollars = price["dollars"]
+        accepted = price.get("accepted_unit_amount_cents")
+        amount_note = (
+            f"{price['unit_amount_cents']} cents"
+            if not accepted
+            else (
+                f"{price['unit_amount_cents']} cents list; accepts "
+                + "/".join(str(value) for value in accepted)
+            )
+        )
         lines.append(
             f"- `{price['setting']}` → **${dollars}** per {price['per']} per "
             f"{price['interval']} ({price['audience']}; "
-            f"{price['unit_amount_cents']} cents; {price.get('shape', price.get('note', ''))})"
+            f"{amount_note}; {price.get('shape', price.get('note', ''))})"
         )
 
     lines.extend(["", "## Settings and code names", ""])
