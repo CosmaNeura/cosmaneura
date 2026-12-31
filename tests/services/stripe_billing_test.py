@@ -5851,26 +5851,45 @@ def test_checkout_price_follows_origin_channel(origin, expected, remote):
     assert request["line_items[0][price]"] == expected
 
 
-def test_runtime_price_check_expects_9000_public_and_6000_mcd(remote):
+@pytest.mark.parametrize("public_amount", [8900, 9000])
+def test_runtime_price_check_accepts_8900_or_9000_public_and_6000_mcd(
+    public_amount, remote
+):
+    remote.price["unit_amount"] = public_amount
     stripe_billing._validate_runtime_configuration(require_active_price=True)
     assert [
         path for method, path, *_ in remote.calls if path.startswith("/prices/")
     ] == ["/prices/price_test_x", "/prices/price_test_mcd"]
-    remote.price["unit_amount"] = 8900
-    with pytest.raises(stripe_billing.StripeStateInvalid, match="90/clinician/month"):
+
+
+def test_runtime_price_check_rejects_unexpected_public_amount(remote):
+    remote.price["unit_amount"] = 9900
+    with pytest.raises(
+        stripe_billing.StripeStateInvalid, match=r"\$89 or \$90/clinician/month"
+    ):
         stripe_billing._validate_runtime_configuration()
 
 
 @pytest.mark.parametrize(
     ("price_id", "amount"),
-    [("price_test_x", 9000), ("price_test_mcd", 6000), ("price_test_legacy", 8900)],
+    [
+        ("price_test_x", 9000),
+        ("price_test_x", 8900),
+        ("price_test_mcd", 6000),
+        ("price_test_legacy", 8900),
+        ("price_test_legacy", 9000),
+    ],
 )
-def test_bound_subscription_on_legacy_price_stays_valid(price_id, amount, remote):
+def test_bound_subscription_on_accepted_price_stays_valid(price_id, amount, remote):
     practice = _practice()
     subscription = _subscription(practice, price_id=price_id)
     _bind_verified_public_subscription(practice, subscription)
     assert stripe_billing.seat_summary_unit_amount(practice) is None
     remote.subscriptions[subscription["id"]] = subscription
+    if price_id == "price_test_x":
+        remote.price["unit_amount"] = amount
+    elif price_id == "price_test_legacy":
+        remote.legacy_amount = amount
     stripe_billing.refresh_subscription_state(practice)
     practice.refresh()
     assert practice.subscription_status == "active"
@@ -5888,12 +5907,15 @@ def test_off_price_binding_alerts_without_revoking(price_id, remote):
     subscription = _subscription(practice, price_id=price_id)
     _bind_verified_public_subscription(practice, subscription)
     remote.subscriptions[subscription["id"]] = subscription
+    # 9900 is outside both historical public amounts ($89 / $90).
     if price_id == "price_test_x":
-        remote.price["unit_amount"] = 8900  # production before the $90 repoint
-    remote.legacy_amount = 9000
+        remote.price["unit_amount"] = 9900
+    remote.legacy_amount = 9900
     with capture_logs() as logs, pytest.raises(stripe_billing.StripeStateInvalid) as e:
         stripe_billing.refresh_subscription_state(practice)
     assert not isinstance(e.value, stripe_billing.StripeSubscriptionContractInvalid)
+    # A drifted *current* public price fails the runtime price check before the
+    # bound-price alert path; a drifted legacy price reaches that alert.
     assert price_id == "price_test_x" or any(
         log["event"] == "Stripe bound price check failed; access unchanged"
         for log in logs
@@ -5902,6 +5924,87 @@ def test_off_price_binding_alerts_without_revoking(price_id, remote):
     assert practice.subscription_status == "active" and practice.entitled(at=NOW)
     assert practice.stripe_bound_unit_amount is None
     assert stripe_billing.seat_summary_unit_amount(practice) is None
+
+
+def test_existing_9000_subscriber_webhook_path_stays_entitled(remote):
+    """A $90 public subscriber keeps access after the public list moves to $89."""
+
+    practice = _practice()
+    subscription = _subscription(practice, price_id="price_test_x")
+    _bind_verified_public_subscription(practice, subscription)
+    remote.subscriptions[subscription["id"]] = subscription
+    remote.price["unit_amount"] = 9000
+    event = {
+        "id": "evt_price89_keep_90",
+        "type": "customer.subscription.updated",
+        "created": int(NOW.timestamp()),
+        "api_version": "2025-09-30.clover",
+        "livemode": False,
+        "data": {"object": deepcopy(subscription)},
+    }
+    assert stripe_billing.apply_stripe_event(event)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert practice.stripe_bound_unit_amount == 9000
+    assert stripe_billing.seat_summary_unit_amount(practice) == 9000
+
+
+def test_legacy_list_may_hold_former_9000_public_price(remote, monkeypatch):
+    """After the swap, today's $90 price may sit on the legacy list at 9000."""
+
+    monkeypatch.setattr(stripe_config, "STRIPE_PRICE_ID", "price_test_public_89")
+    monkeypatch.setattr(
+        stripe_config,
+        "STRIPE_LEGACY_PRICE_IDS",
+        ("price_test_legacy", "price_test_x"),
+    )
+    remote.price = {
+        **remote.price,
+        "id": "price_test_public_89",
+        "unit_amount": 8900,
+    }
+    practice = _practice()
+    subscription = _subscription(practice, price_id="price_test_x")
+    _bind_verified_public_subscription(practice, subscription)
+    remote.subscriptions[subscription["id"]] = subscription
+    # FakeStripe serves price_test_x from remote.price unless id matches mcd/legacy.
+    # Point the legacy-amount path through a dedicated legacy id for the $90 row.
+    subscription["items"]["data"][0]["price"] = {"id": "price_test_legacy"}
+    remote.legacy_amount = 9000
+    stripe_billing.refresh_subscription_state(practice)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert practice.stripe_bound_unit_amount == 9000
+
+
+def test_public_price_id_may_also_appear_on_legacy_list(remote, monkeypatch):
+    """Reuse of the existing $89 price is fine even if it is already legacy-listed."""
+
+    monkeypatch.setattr(
+        stripe_config,
+        "STRIPE_LEGACY_PRICE_IDS",
+        ("price_test_legacy", stripe_config.STRIPE_PRICE_ID),
+    )
+    remote.price["unit_amount"] = 8900
+    # Runtime config only validates the two current prices; overlap must not fail.
+    assert stripe_config.STRIPE_PRICE_ID in stripe_config.STRIPE_LEGACY_PRICE_IDS
+    stripe_billing._validate_runtime_configuration(require_active_price=True)
+
+    practice = _practice()
+    subscription = _subscription(practice, price_id=stripe_config.STRIPE_PRICE_ID)
+    _bind_verified_public_subscription(practice, subscription)
+    remote.subscriptions[subscription["id"]] = subscription
+    stripe_billing.refresh_subscription_state(practice)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert practice.stripe_bound_unit_amount == 8900
+    assert (
+        stripe_billing._allowed_unit_amounts_for_price_id(stripe_config.STRIPE_PRICE_ID)
+        == stripe_billing.PUBLIC_ACCEPTED_PRICE_UNIT_AMOUNTS
+    )
 
 
 def test_price_tier_mismatch_alerts_without_revoking(remote):

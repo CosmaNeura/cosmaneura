@@ -87,12 +87,14 @@ mechanism:
 prices:
   - setting: STRIPE_PRICE_ID
     audience: public (direct and catholic via price_id_for_practice)
-    unit_amount_cents: 9000
-    dollars: 90
+    unit_amount_cents: 8900
+    dollars: 89
     interval: month
     per: clinician seat
     currency: usd
     shape: licensed monthly recurring per_unit
+    # Runtime also accepts 9000 on this id during the secrets-store swap window.
+    accepted_unit_amount_cents: [8900, 9000]
   - setting: STRIPE_MCD_PRICE_ID
     audience: mcd (origin_channel == "mcd" via price_id_for_practice)
     unit_amount_cents: 6000
@@ -107,7 +109,10 @@ prices:
     dollars: 89
     interval: month
     per: clinician seat
-    note: comma-separated legacy price IDs accepted for bound subs; new Checkout uses only the mapped current price
+    accepted_unit_amount_cents: [8900, 9000]
+    note: >-
+      comma-separated legacy price IDs accepted for bound subs at $89 or the
+      former $90; new Checkout uses only the mapped current price
 
 # Setting names that must appear by name only (never as secret values).
 secrets_by_name_only:
@@ -155,7 +160,7 @@ settings:
   - name: STRIPE_PRICE_ID
     status: present
     code: app/configuration/stripe.py
-    role: public $90 per clinician per month price id
+    role: public $89 per clinician per month price id
   - name: STRIPE_MCD_PRICE_ID
     status: present
     code: app/configuration/stripe.py
@@ -163,7 +168,7 @@ settings:
   - name: STRIPE_LEGACY_PRICE_IDS
     status: present
     code: app/configuration/stripe.py
-    role: accepted bound-subscription legacy price ids (today's $89 class)
+    role: accepted bound-subscription legacy price ids ($89 and former $90)
   - name: STRIPE_WEBHOOK_SECRET
     status: present
     code: app/configuration/stripe.py
@@ -228,10 +233,11 @@ preconditions:
   - id: live_prices
     who: cos
     check: >-
-      Live $90 public and $60 MCD prices exist and are the price-id and
-      mcd-price-id fields (CoS verified the prices). The product's default
-      price is still the old $89; that is safe because Checkout and invoices
-      always send an explicit price id and never use the product default.
+      Live $89 public and $60 MCD prices exist and are the price-id and
+      mcd-price-id fields (CoS verified the prices). The former $90 public
+      price id belongs on legacy-price-ids so existing $90 subscribers keep
+      working. Checkout and invoices always send an explicit price id and
+      never use the product default.
   - id: onepassword_item
     who: john
     check: >-

@@ -29,7 +29,7 @@ Production flags are plain lines in .env.production.backend. A Terraform Product
 Preconditions checklist. Items marked John he checks himself in the Stripe dashboard and 1Password; no agent reads them. Items marked Team (CoS) the Chief of Staff checks.
 
 - [ ] **pr_1079_merged_and_deployed** (Team): PR #1079 is merged to master (fee2b56a, 8 Dec 2026); confirm its release is live in production before Stage B
-- [ ] **live_prices** (Team (CoS)): Live $90 public and $60 MCD prices exist and are the price-id and mcd-price-id fields (CoS verified the prices). The product's default price is still the old $89; that is safe because Checkout and invoices always send an explicit price id and never use the product default.
+- [ ] **live_prices** (Team (CoS)): Live $89 public and $60 MCD prices exist and are the price-id and mcd-price-id fields (CoS verified the prices). The former $90 public price id belongs on legacy-price-ids so existing $90 subscribers keep working. Checkout and invoices always send an explicit price id and never use the product default.
 - [ ] **onepassword_item** (John): One production 1Password item holds the fields secret-key, webhook-secret, account-id, price-id, mcd-price-id and legacy-price-ids (values never leave 1Password). The portal id is not a secret and lives in the env file instead
 - [ ] **portal_saved** (John): Step 0. Save the customer portal in the Stripe dashboard at https://dashboard.stripe.com/settings/billing/portal (live mode), with login link off, customer information updates off, switching plans off, pausing off, and cancellation off or at period end only.
 - [ ] **portal_id_checked** (Team (CoS)): Step 0b. CoS reads the live bpc_ id read-only with the Stripe connector and checks it against the settings the code requires (app/services/stripe_billing.py:3185-3272). The Build Lead puts that id in the Stage A flip PR as plain, non-secret config. John never pastes it.
@@ -55,11 +55,11 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 - **Live users:** Existing practices keep access and stay on invoice. Entitled existing practices see no Pay now button and the API refuses their Checkout. Invoice-lane and exempt practices are refused card Checkout. Only new public sign-ups are stamped for Checkout. Lapsed practices may use Checkout to return.
 - **Undo:** Merge a revert of the Stage B PR (billing and public onboarding back to false), then run Plan and Apply again. Keep STRIPE_INTEGRATION_ENABLED true.
 
-## Prices ($60 MCD / $90 public)
+## Prices ($60 MCD / $89 public)
 
-- `STRIPE_PRICE_ID` → **$90** per clinician seat per month (public (direct and catholic via price_id_for_practice); 9000 cents; licensed monthly recurring per_unit)
+- `STRIPE_PRICE_ID` → **$89** per clinician seat per month (public (direct and catholic via price_id_for_practice); 8900 cents list; accepts 8900/9000; licensed monthly recurring per_unit)
 - `STRIPE_MCD_PRICE_ID` → **$60** per clinician seat per month (mcd (origin_channel == "mcd" via price_id_for_practice); 6000 cents; licensed monthly recurring per_unit)
-- `STRIPE_LEGACY_PRICE_IDS` → **$89** per clinician seat per month (already-bound subscriptions only (not new Checkout); 8900 cents; comma-separated legacy price IDs accepted for bound subs; new Checkout uses only the mapped current price)
+- `STRIPE_LEGACY_PRICE_IDS` → **$89** per clinician seat per month (already-bound subscriptions only (not new Checkout); 8900 cents list; accepts 8900/9000; comma-separated legacy price IDs accepted for bound subs at $89 or the former $90; new Checkout uses only the mapped current price)
 
 ## Settings and code names
 
@@ -67,9 +67,9 @@ Preconditions checklist. Items marked John he checks himself in the Stripe dashb
 - `STRIPE_BILLING_ENABLED` (`app/configuration/stripe.py`) — acquisition kill switch; required for stripe_billing_configured() and new Checkout. Production line: `.env.production.backend:109`. Production today: `True`. **Changed in Stage B.**
 - `STRIPE_BILLING_ITEM_ID` (`.env.production.backend`) — id of the production Stripe 1Password item; required when the integration is on. It is an item id, not a secret value. Production line: `.env.production.backend:111`. Production today: `bhwmie2die72oewt57waje4kmy`. **Changed in Stage A.**
 - `PUBLIC_ONBOARDING_ENABLED` (`app/configuration/public_onboarding.py`) — public self-serve lane flag; public_onboarding_configured() also requires stripe_billing_configured(). Production line: `.env.production.backend:110`. Production today: `True`. **Changed in Stage B.** Wired through infra like STRIPE_BILLING_ENABLED and flipped true with it in Stage B. While it is false, create_practice never stamps checkout_required_at and the /public-onboarding/v1 router stays off. Existing managed and invoice practices stay unstamped forever.
-- `STRIPE_PRICE_ID` (`app/configuration/stripe.py`) — public $90 per clinician per month price id.
+- `STRIPE_PRICE_ID` (`app/configuration/stripe.py`) — public $89 per clinician per month price id.
 - `STRIPE_MCD_PRICE_ID` (`app/configuration/stripe.py`) — MCD $60 per clinician per month price id.
-- `STRIPE_LEGACY_PRICE_IDS` (`app/configuration/stripe.py`) — accepted bound-subscription legacy price ids (today's $89 class).
+- `STRIPE_LEGACY_PRICE_IDS` (`app/configuration/stripe.py`) — accepted bound-subscription legacy price ids ($89 and former $90).
 - `STRIPE_WEBHOOK_SECRET` (`app/configuration/stripe.py`) — webhook signing secret setting name only; required for stripe_webhook_configured().
 - `STRIPE_SECRET_KEY` (`app/configuration/stripe.py`) — Stripe API secret key setting name only; never printed.
 - `STRIPE_ACCOUNT_ID` (`app/configuration/stripe.py`) — expected Stripe account id for runtime and preflight verification.
