@@ -105,6 +105,7 @@ class RouteStripe:
                 "subscription": None,
                 "customer": data.get("customer"),
                 "payment_method_collection": data["payment_method_collection"],
+                "allow_promotion_codes": data.get("allow_promotion_codes") == "true",
                 "metadata": {
                     key.removeprefix("metadata[").removesuffix("]"): value
                     for key, value in data.items()

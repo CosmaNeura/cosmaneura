@@ -128,6 +128,7 @@ class FakeStripe:
                 "subscription": None,
                 "customer": data.get("customer"),
                 "payment_method_collection": data["payment_method_collection"],
+                "allow_promotion_codes": data.get("allow_promotion_codes") == "true",
                 "metadata": {
                     key.removeprefix("metadata[").removesuffix("]"): value
                     for key, value in data.items()
@@ -422,9 +423,13 @@ def _frozen_paid_pilot_checkout_request(
     contract: str = stripe_billing.CURRENT_STRIPE_ENTITLEMENT_CONTRACT_VERSION,
     quantity: str = "1",
 ) -> dict[str, str]:
-    return {
+    frozen = {
         "mode": "subscription",
-        "line_items[0][price]": stripe_config.STRIPE_PRICE_ID,
+        "line_items[0][price]": (
+            stripe_config.STRIPE_MCD_PRICE_ID
+            if practice.origin_channel == "mcd"
+            else stripe_config.STRIPE_PRICE_ID
+        ),
         "line_items[0][quantity]": quantity,
         "client_reference_id": str(practice.id),
         "success_url": "https://cosma.localhost/settings?billing=success",
@@ -452,6 +457,9 @@ def _frozen_paid_pilot_checkout_request(
         "[missing_payment_method]": "pause",
         "customer_email": "owner@example.com",
     }
+    if practice.origin_channel != "mcd":
+        frozen["allow_promotion_codes"] = stripe_billing.CHECKOUT_ALLOW_PROMOTION_CODES
+    return frozen
 
 
 def _store_frozen_paid_pilot_checkout_request(
@@ -495,6 +503,7 @@ def _paid_pilot_checkout_session(
         "subscription": None,
         "customer": frozen.get("customer"),
         "payment_method_collection": "always",
+        "allow_promotion_codes": frozen.get("allow_promotion_codes") == "true",
         "metadata": {
             key.removeprefix("metadata[").removesuffix("]"): value
             for key, value in frozen.items()
@@ -794,6 +803,7 @@ def test_frozen_checkout_reader_accepts_supported_contracts_without_io_or_mutati
         ("line_items[0][quantity]", "01"),
         ("success_url", "https://evil.example/?billing=success"),
         ("cancel_url", "https://evil.example/?billing=cancelled"),
+        ("allow_promotion_codes", "false"),
     ],
 )
 def test_frozen_checkout_reader_rejects_tampering_without_provider_io(
@@ -900,7 +910,9 @@ def test_stripe_authority_pins_exact_supported_entitlement_contracts():
     assert stripe_billing.LEGACY_CHECKOUT_IDEMPOTENCY_POLICY_VERSION == (
         "card-required-v1"
     )
-    assert stripe_billing.CHECKOUT_IDEMPOTENCY_POLICY_VERSION == "paid-pilot-v3"
+    assert stripe_billing.CHECKOUT_IDEMPOTENCY_POLICY_VERSION == (
+        "paid-pilot-v3-promo-codes"
+    )
     assert stripe_billing.PAID_PILOT_CHECKOUT_POLICY_VERSION == "paid-pilot-v3"
     assert stripe_billing.CURRENT_STRIPE_ENTITLEMENT_CONTRACT_VERSION == (
         "public-capability-entitlements.v1"
@@ -1280,7 +1292,8 @@ def test_new_checkout_freezes_exact_trial_and_contract_until_card_collection(
     assert data["metadata[trial_clock]"] == (stripe_billing.CHECKOUT_TRIAL_CLOCK_POLICY)
     assert data["metadata[trial_days]"] == "14"
     expected_key = hashlib.sha256(
-        f"cosmas-checkout:paid-pilot-v3:{practice.id}:0".encode()
+        f"cosmas-checkout:{stripe_billing.CHECKOUT_IDEMPOTENCY_POLICY_VERSION}:"
+        f"{practice.id}:0".encode()
     ).hexdigest()
     assert checkout_call[3] == f"cosmas-checkout-{expected_key}"
 
@@ -2579,6 +2592,7 @@ def test_incomplete_subscription_resumes_exact_open_checkout_session(
         "status": "open",
         "subscription": subscription["id"],
         "payment_method_collection": "always",
+        "allow_promotion_codes": True,
     }
 
     assert (
@@ -2617,6 +2631,7 @@ def test_cached_open_checkout_with_empty_metadata_resumes_when_acquisition_is_of
         "status": "open",
         "subscription": None,
         "payment_method_collection": "always",
+        "allow_promotion_codes": True,
         "metadata": {},
     }
     monkeypatch.setattr(stripe_config, "STRIPE_BILLING_ENABLED", False)
@@ -2687,8 +2702,9 @@ def test_legacy_open_checkout_is_expired_and_replaced_under_current_policy(
     )
     assert (
         create_call[2]["metadata[checkout_policy]"]
-        == stripe_billing.CHECKOUT_IDEMPOTENCY_POLICY_VERSION
+        == stripe_billing.PAID_PILOT_CHECKOUT_POLICY_VERSION
     )
+    assert create_call[2]["allow_promotion_codes"] == "true"
     assert create_call[2]["metadata[practice_id]"] == str(practice.id)
     assert create_call[3] == stripe_billing._checkout_idempotency_key(practice)
     legacy_raw = f"cosmas-checkout:{practice.id}:{practice.stripe_checkout_attempt}"
@@ -6113,3 +6129,221 @@ def test_new_binding_must_use_the_practices_current_tier(
     assert practice.stripe_subscription_id is None
     assert practice.stripe_checkout_session_id == "cs_tier"
     assert practice.subscription_status is None
+
+
+def _forever_percent_off_discount() -> dict[str, Any]:
+    """Synthetic 100%-off forever coupon shape; no live Stripe objects."""
+
+    return {
+        "id": "di_test_full_forever",
+        "object": "discount",
+        "coupon": {
+            "id": "cou_test_full_forever",
+            "object": "coupon",
+            "percent_off": 100,
+            "amount_off": None,
+            "duration": "forever",
+            "valid": True,
+        },
+        "promotion_code": "promo_test_synthetic",
+        "start": int(NOW.timestamp()),
+        "end": None,
+    }
+
+
+def test_public_checkout_freezes_allow_promotion_codes_true(
+    remote, monkeypatch: pytest.MonkeyPatch
+):
+    practice = _practice()
+    practice.acquisition_source = PracticeAcquisitionSource.public_self_service.value
+    practice.save()
+    first_post = True
+
+    def lose_first_response(
+        method: str,
+        path: str,
+        data: dict | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        nonlocal first_post
+        response = remote(method, path, data, idempotency_key=idempotency_key)
+        if path == "/checkout/sessions" and first_post:
+            first_post = False
+            raise httpx.ReadTimeout("simulated lost Checkout response")
+        return response
+
+    monkeypatch.setattr(stripe_billing, "_request", lose_first_response)
+    kwargs = {
+        "customer_email": "owner@example.com",
+        "success_url": "https://cosma.localhost/settings?billing=success",
+        "cancel_url": "https://cosma.localhost/settings?billing=cancelled",
+        "now": NOW,
+    }
+    with pytest.raises(httpx.ReadTimeout):
+        stripe_billing.create_checkout_session(practice, **kwargs)
+    practice.refresh()
+    frozen = json.loads(practice.stripe_checkout_request_json or "")
+    assert frozen["allow_promotion_codes"] == "true"
+    assert frozen["payment_method_collection"] == "always"
+    assert stripe_billing.create_checkout_session(practice, **kwargs)
+    request = next(
+        call[2]
+        for call in remote.calls
+        if call[0] == "POST" and call[1] == "/checkout/sessions"
+    )
+    assert request["allow_promotion_codes"] == "true"
+    assert request["payment_method_collection"] == "always"
+    assert remote.sessions["cs_test_idempotent"]["allow_promotion_codes"] is True
+
+
+def test_mcd_checkout_omits_allow_promotion_codes(
+    remote, monkeypatch: pytest.MonkeyPatch
+):
+    practice = _practice()
+    practice.origin_channel = "mcd"
+    practice.acquisition_source = PracticeAcquisitionSource.public_self_service.value
+    practice.save()
+    first_post = True
+
+    def lose_first_response(
+        method: str,
+        path: str,
+        data: dict | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        nonlocal first_post
+        response = remote(method, path, data, idempotency_key=idempotency_key)
+        if path == "/checkout/sessions" and first_post:
+            first_post = False
+            raise httpx.ReadTimeout("simulated lost Checkout response")
+        return response
+
+    monkeypatch.setattr(stripe_billing, "_request", lose_first_response)
+    kwargs = {
+        "customer_email": "owner@example.com",
+        "success_url": "https://cosma.localhost/settings?billing=success",
+        "cancel_url": "https://cosma.localhost/settings?billing=cancelled",
+        "now": NOW,
+    }
+    with pytest.raises(httpx.ReadTimeout):
+        stripe_billing.create_checkout_session(practice, **kwargs)
+    practice.refresh()
+    frozen = json.loads(practice.stripe_checkout_request_json or "")
+    assert "allow_promotion_codes" not in frozen
+    assert frozen["payment_method_collection"] == "always"
+    assert stripe_billing.create_checkout_session(practice, **kwargs)
+    request = next(
+        call[2]
+        for call in remote.calls
+        if call[0] == "POST" and call[1] == "/checkout/sessions"
+    )
+    assert "allow_promotion_codes" not in request
+    assert request["payment_method_collection"] == "always"
+    assert remote.sessions["cs_test_idempotent"]["allow_promotion_codes"] is False
+
+
+def test_frozen_public_checkout_rejects_missing_allow_promotion_codes(remote):
+    practice = _practice()
+    practice.acquisition_source = PracticeAcquisitionSource.public_self_service.value
+    practice.stripe_trial_clock_policy = stripe_billing.CHECKOUT_TRIAL_CLOCK_POLICY
+    practice.stripe_checkout_entitlement_contract = (
+        stripe_billing.CURRENT_STRIPE_ENTITLEMENT_CONTRACT_VERSION
+    )
+    practice.stripe_checkout_request_created_at = NOW
+    frozen = _frozen_paid_pilot_checkout_request(practice)
+    del frozen["allow_promotion_codes"]
+    practice.stripe_checkout_request_json = json.dumps(frozen)
+    practice.save()
+    with pytest.raises(stripe_billing.StripeCheckoutReconciliationRequired):
+        stripe_billing._validated_frozen_checkout_request_snapshot(
+            practice,
+            current=NOW + timedelta(minutes=1),
+        )
+    assert remote.calls == []
+
+
+def test_trialing_subscription_with_100_percent_forever_discount_is_accepted(remote):
+    practice = _practice()
+    trial_end = NOW + timedelta(days=14)
+    subscription = _subscription(practice, status="trialing")
+    subscription["trial_start"] = int(NOW.timestamp())
+    subscription["trial_end"] = int(trial_end.timestamp())
+    subscription["discount"] = _forever_percent_off_discount()
+    subscription["discounts"] = [subscription["discount"]]
+    remote.price["unit_amount"] = 8900
+    remote.subscriptions[subscription["id"]] = subscription
+    _bind_verified_public_subscription(
+        practice, subscription, status="trialing", trial_ends_at=trial_end
+    )
+    stripe_billing.refresh_subscription_state(practice)
+    practice.refresh()
+    assert practice.subscription_status == "trialing"
+    assert practice.entitled(at=NOW)
+    assert practice.stripe_bound_unit_amount == 8900
+
+
+def test_active_100_percent_discount_with_zero_invoice_is_accepted(remote):
+    practice = _practice()
+    subscription = _subscription(practice, status="active")
+    subscription["discount"] = _forever_percent_off_discount()
+    subscription["discounts"] = [subscription["discount"]]
+    remote.price["unit_amount"] = 8900
+    remote.subscriptions[subscription["id"]] = subscription
+    _bind_verified_public_subscription(practice, subscription)
+    invoice_event = _invoice_event(
+        "invoice.paid",
+        subscription,
+        event_id="evt_zero_invoice_paid",
+        created=int(NOW.timestamp()),
+    )
+    invoice_event["data"]["object"]["amount_due"] = 0
+    invoice_event["data"]["object"]["amount_paid"] = 0
+    invoice_event["data"]["object"]["total"] = 0
+    invoice_event["data"]["object"]["subtotal"] = 8900
+    assert stripe_billing.apply_stripe_event(invoice_event)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert practice.stripe_bound_unit_amount == 8900
+
+
+def test_seat_quantity_changes_on_100_percent_discount_subscription_stay_valid(remote):
+    practice = _quantity_sync_practice(
+        remote, status="active", remote_quantity=1, seats=1
+    )
+    assert practice.stripe_subscription_id
+    remote.subscriptions[practice.stripe_subscription_id]["discount"] = (
+        _forever_percent_off_discount()
+    )
+    remote.price["unit_amount"] = 8900
+
+    _add_attested_clinician(practice)
+    assert _sync_seats(practice)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert _remote_item(remote, practice)["quantity"] == 2
+
+    _deactivate_one_clinician(practice)
+    assert _sync_seats(practice)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert _remote_item(remote, practice)["quantity"] == 1
+
+
+def test_non_discounted_subscription_unchanged_after_promo_support(remote):
+    practice = _practice()
+    subscription = _subscription(practice, status="active")
+    remote.price["unit_amount"] = 8900
+    remote.subscriptions[subscription["id"]] = subscription
+    _bind_verified_public_subscription(practice, subscription)
+    assert "discount" not in subscription
+    stripe_billing.refresh_subscription_state(practice)
+    practice.refresh()
+    assert practice.subscription_status == "active"
+    assert practice.entitled(at=NOW)
+    assert practice.stripe_bound_unit_amount == 8900
+    assert stripe_billing.seat_summary_unit_amount(practice) == 8900

@@ -117,6 +117,9 @@ LEGACY_PRICE_UNIT_AMOUNT = 8_900
 EXPECTED_PRICE_UNIT_AMOUNT = PUBLIC_PRICE_UNIT_AMOUNT
 EXPECTED_PRICE_INTERVAL = "month"
 CHECKOUT_PAYMENT_METHOD_COLLECTION = "always"
+# Form-encoded Stripe boolean for public Checkout only. MCD Checkout omits the
+# field entirely so the frozen exact-equality check stays strict per origin.
+CHECKOUT_ALLOW_PROMOTION_CODES = "true"
 # Changing Checkout request parameters while reusing a Stripe idempotency key
 # permanently conflicts with any pre-change request retained by Stripe. Keep an
 # explicit policy generation in the key so a successful old request whose local
@@ -128,9 +131,9 @@ PAID_PILOT_CHECKOUT_POLICY_VERSION = "paid-pilot-v3"
 # generation. Only read at one site, when deciding whether a stored request may
 # be replayed.
 LEGACY_CHECKOUT_IDEMPOTENCY_POLICY_VERSION = "card-required-v1"
-# The active writer and its idempotency key share one immutable generation.
-# This prevents a retry from reusing a legacy key with a different request.
-CHECKOUT_IDEMPOTENCY_POLICY_VERSION = PAID_PILOT_CHECKOUT_POLICY_VERSION
+# Bumped when the frozen Checkout request shape gained allow_promotion_codes for
+# the public path. Subscription metadata still carries paid-pilot-v3.
+CHECKOUT_IDEMPOTENCY_POLICY_VERSION = "paid-pilot-v3-promo-codes"
 CHECKOUT_TRIAL_CLOCK_POLICY = "checkout-fixed-14-day-v2"
 # Retire when: no live subscription carries a trial that began under the
 # BAA-carryover rule ADR 0024 replaced. Those trials are finite, so this expires
@@ -459,6 +462,12 @@ def price_id_for_practice(practice: Practice) -> str:
         if practice.origin_channel == "mcd"
         else stripe_config.STRIPE_PRICE_ID
     )
+
+
+def _checkout_allows_promotion_codes(practice: Practice) -> bool:
+    """Public Checkout may collect a promotion code; MCD Checkout may not."""
+
+    return practice.origin_channel != "mcd"
 
 
 def price_unit_amount_for_practice(practice: Practice) -> int:
@@ -2052,6 +2061,8 @@ def _validate_frozen_checkout_request(
         "subscription_data[metadata][entitlement_contract]": entitlement_contract,
         "subscription_data[metadata][trial_clock]": trial_clock_policy,
     }
+    if _checkout_allows_promotion_codes(practice):
+        expected["allow_promotion_codes"] = CHECKOUT_ALLOW_PROMOTION_CODES
     if not _checkout_redirect_is_safe(expected["success_url"], outcome="success"):
         raise StripeStateInvalid("stored Checkout success URL is invalid")
     if not _checkout_redirect_is_safe(expected["cancel_url"], outcome="cancelled"):
@@ -2363,6 +2374,15 @@ def _validate_checkout_session_binding(
         raise StripeStateInvalid("checkout customer binding changed")
 
 
+def _checkout_session_promotion_codes_match(
+    session: dict[str, Any], practice: Practice
+) -> bool:
+    """Session allow_promotion_codes must match the practice's Checkout policy."""
+
+    allowed = _checkout_allows_promotion_codes(practice)
+    return (session.get("allow_promotion_codes") is True) is allowed
+
+
 def _checkout_session_uses_current_policy(
     session: dict[str, Any],
     practice: Practice,
@@ -2370,6 +2390,8 @@ def _checkout_session_uses_current_policy(
     require_metadata: bool,
 ) -> bool:
     if session.get("payment_method_collection") != CHECKOUT_PAYMENT_METHOD_COLLECTION:
+        return False
+    if not _checkout_session_promotion_codes_match(session, practice):
         return False
     metadata = session.get("metadata")
     expected_contract = practice.stripe_checkout_entitlement_contract
@@ -2734,6 +2756,8 @@ def _checkout_session_matches_frozen_policy(
 
     if session.get("payment_method_collection") != CHECKOUT_PAYMENT_METHOD_COLLECTION:
         return False
+    if not _checkout_session_promotion_codes_match(session, practice):
+        return False
     metadata = session.get("metadata")
     if not isinstance(metadata, dict):
         return False
@@ -3091,6 +3115,9 @@ def create_checkout_session(
         "subscription_data[metadata][entitlement_contract]": entitlement_contract,
         "subscription_data[metadata][trial_clock]": trial_clock_policy,
     }
+    if _checkout_allows_promotion_codes(practice):
+        # Public Checkout only. Card collection stays required even at $0.
+        data["allow_promotion_codes"] = CHECKOUT_ALLOW_PROMOTION_CODES
     if verified_binding is not None:
         data["customer"] = verified_binding[1]
     elif customer_email:
