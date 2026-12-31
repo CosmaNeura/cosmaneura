@@ -168,7 +168,9 @@ variable "python_public_vars" {
     "AUTHORITY_CLERK_ISSUER",
     "DURABLE_WEBHOOK_INBOX_ENABLED",
     # Explicit default-off production input, shared by API/worker/scheduler.
-    "HELD_MEDICATION_WRITES_ENABLED"
+    "HELD_MEDICATION_WRITES_ENABLED",
+    # Self-serve onboarding email rollout (values from .env.production.backend)
+    "ONBOARDING_EMAILS_ENABLED", "ONBOARDING_EMAILS_ELIGIBLE_AFTER"
   ]
 
   validation {

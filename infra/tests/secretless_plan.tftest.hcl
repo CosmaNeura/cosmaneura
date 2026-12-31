@@ -156,6 +156,8 @@ override_data {
       ACCOUNT_SELF_DELETE_ENABLED                = "true"
       INTAKE_CHAT_DOMAIN                         = "example.invalid"
       LOG_LEVEL                                  = "info"
+      ONBOARDING_EMAILS_ELIGIBLE_AFTER           = ""
+      ONBOARDING_EMAILS_ENABLED                  = "true"
       PORT                                       = "80"
       POSTGRES_PASSWORD                          = "not-a-secret"
       POSTGRES_USERNAME                          = "placeholder"
@@ -712,6 +714,8 @@ run "core_cab_api_only_configured_projection" {
         ACCOUNT_SELF_DELETE_ENABLED                = "true"
         INTAKE_CHAT_DOMAIN                         = "example.invalid"
         LOG_LEVEL                                  = "info"
+        ONBOARDING_EMAILS_ELIGIBLE_AFTER           = ""
+        ONBOARDING_EMAILS_ENABLED                  = "true"
         PORT                                       = "80"
         POSTGRES_PASSWORD                          = "not-a-secret"
         POSTGRES_USERNAME                          = "placeholder"
@@ -1215,12 +1219,14 @@ run "production_live_settings_pin_projects_full_env" {
           "MOUNT_CONTEXT_TOKEN_REFRESH_AFTER_SECONDS",
           "MOUNT_CONTEXT_SESSION_MAX_AGE_SECONDS",
           "HELD_MEDICATION_WRITES_ENABLED",
+          "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+          "ONBOARDING_EMAILS_ENABLED",
           "PUBLIC_ONBOARDING_ENABLED",
           "ACCOUNT_SELF_DELETE_ENABLED",
         ])
       )
     )
-    error_message = "app env names must equal the live fixture plus the reviewed 19 adds (18 dark + ACCOUNT_SELF_DELETE_ENABLED, which is not dark) and F1 price references"
+    error_message = "app env names must equal the live fixture plus the reviewed 21 adds (18 dark + ACCOUNT_SELF_DELETE_ENABLED + 2 onboarding rollout keys) and F1 price references"
   }
 
   assert {
@@ -1238,11 +1244,13 @@ run "production_live_settings_pin_projects_full_env" {
           "MOUNT_CONTEXT_TOKEN_REFRESH_AFTER_SECONDS",
           "MOUNT_CONTEXT_SESSION_MAX_AGE_SECONDS",
           "HELD_MEDICATION_WRITES_ENABLED",
+          "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+          "ONBOARDING_EMAILS_ENABLED",
           "PUBLIC_ONBOARDING_ENABLED",
         ])
       )
     )
-    error_message = "worker env names must equal the live fixture plus the reviewed 9 dark adds and F1 price references"
+    error_message = "worker env names must equal the live fixture plus the reviewed 11 dark adds and F1 price references"
   }
 
   assert {
@@ -1254,10 +1262,12 @@ run "production_live_settings_pin_projects_full_env" {
           "ZOOM_DURABLE_CAPTURE_BINDINGS_ENABLED",
           "SESSION_PREP_PROVIDER_ENABLED",
           "HELD_MEDICATION_WRITES_ENABLED",
+          "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+          "ONBOARDING_EMAILS_ENABLED",
         ])
       )
     )
-    error_message = "scheduler env names must equal the live fixture plus the reviewed 3 dark adds"
+    error_message = "scheduler env names must equal the live fixture plus the reviewed 5 dark adds"
   }
 
   assert {
