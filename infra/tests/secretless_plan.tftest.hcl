@@ -311,14 +311,16 @@ run "secretless_static_plan" {
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_CANCELLATION_ENABLED"]) == "false",
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_WORKFLOW_IDENTITY_REUSE_ENABLED"]) == "false",
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_WORKFLOW_HTTP_POOL_ENABLED"]) == "false",
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED"]) == "false",
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_ACTIVATION_PRACTICE_REFS"]) == "",
       ]) && alltrue([
       for workload in [azurerm_container_app.worker, azurerm_container_app.scheduler] :
       alltrue([
-        for name in ["SCRIBE_CANCELLATION_ENABLED", "SCRIBE_WORKFLOW_IDENTITY_REUSE_ENABLED", "SCRIBE_WORKFLOW_HTTP_POOL_ENABLED"] :
+        for name in ["SCRIBE_CANCELLATION_ENABLED", "SCRIBE_WORKFLOW_IDENTITY_REUSE_ENABLED", "SCRIBE_WORKFLOW_HTTP_POOL_ENABLED", "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED", "SCRIBE_ACTIVATION_PRACTICE_REFS"] :
         !contains([for entry in workload.template[0].container[0].env : entry.name], name)
       ])
     ])
-    error_message = "cancellation ledger/intake and workflow-client flags must stay dark by default with intake and client flags API-only"
+    error_message = "cancellation ledger/intake, workflow-client, and automatic activation flags must stay dark by default with intake, client, and activation flags API-only"
   }
 
   assert {
@@ -1264,6 +1266,10 @@ run "production_live_settings_pin_projects_full_env" {
     condition = alltrue([
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_CANCELLATION_LEDGER_READY"]) == local.scribe_cancellation_shared_public_values.SCRIBE_CANCELLATION_LEDGER_READY,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_CANCELLATION_ENABLED"]) == local.scribe_cancellation_api_public_values.SCRIBE_CANCELLATION_ENABLED,
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED"]) == local.scribe_activation_api_public_values.SCRIBE_AUTOMATIC_ACTIVATION_ENABLED,
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_ACTIVATION_PRACTICE_REFS"]) == local.scribe_activation_api_public_values.SCRIBE_ACTIVATION_PRACTICE_REFS,
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED"]) == "true",
+      one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_ACTIVATION_PRACTICE_REFS"]) == "practice_01m0mg457ee8yv9bjcsna486rw,practice_01m0n3ttp2f3qajvy80m2ysd5v,practice_01m0n4s5xve23vx0cn34gebv8j,practice_01m4xph6ykep2syf90mc9xqfs0,practice_01m6f26q7eegeadc5w29cbbphm,practice_01m9v9nsc6fgxrgv0t1sdcv8y1,practice_01m9x3dzrcfd1b96rapebe8vd2,practice_01ma0ceew0e6hvdq6vrjej845n",
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_WORKFLOW_ENABLED"]) == tostring(local.effective_enable_scribe_workflow),
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_NATIVE_WORKLOAD_ENABLED"]) == local.scribe_native_api_public_values.SCRIBE_NATIVE_WORKLOAD_ENABLED,
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "SCRIBE_CAPTURE_ENABLED"]) == local.scribe_native_api_public_values.SCRIBE_CAPTURE_ENABLED,
@@ -1282,6 +1288,17 @@ run "production_live_settings_pin_projects_full_env" {
       one([for entry in azurerm_container_app.app.template[0].container[0].env : entry.value if entry.name == "ZOOM_PROD_EXTRA_EMAIL_DIGESTS"]) == data.external.secrets.result.ZOOM_PROD_EXTRA_EMAIL_DIGESTS,
     ])
     error_message = "pinned app values and dark add-only flags must match live pin / non-secret locals"
+  }
+
+  assert {
+    condition = alltrue([
+      for workload in [azurerm_container_app.worker, azurerm_container_app.scheduler] :
+      alltrue([
+        for name in ["SCRIBE_AUTOMATIC_ACTIVATION_ENABLED", "SCRIBE_ACTIVATION_PRACTICE_REFS"] :
+        !contains([for entry in workload.template[0].container[0].env : entry.name], name)
+      ])
+    ])
+    error_message = "automatic activation capability and practice cohort must remain API-only under the live settings pin"
   }
 
   assert {

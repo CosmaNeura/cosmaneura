@@ -52,6 +52,14 @@ locals {
   production_live_scribe_service_scope           = "api://57264fe1-6a4a-4946-8412-e0be18805977/.default"
   production_live_scribe_service_timeout_seconds = 60
 
+  # 1 Jan 2027 live snapshot: API-only first-time Scribe activation cohort on
+  # cosmaneura-prod-app. Exact order, comma-joined, no spaces. Org practice
+  # TypeIDs only — not PHI and not secrets.
+  production_live_scribe_automatic_activation_production_rollout = {
+    enabled       = true
+    practice_refs = "practice_01m0mg457ee8yv9bjcsna486rw,practice_01m0n3ttp2f3qajvy80m2ysd5v,practice_01m0n4s5xve23vx0cn34gebv8j,practice_01m4xph6ykep2syf90mc9xqfs0,practice_01m6f26q7eegeadc5w29cbbphm,practice_01m9v9nsc6fgxrgv0t1sdcv8y1,practice_01m9x3dzrcfd1b96rapebe8vd2,practice_01ma0ceew0e6hvdq6vrjej845n"
+  }
+
   # Exact live non-secret bundle JSON (schema_version 1). Kept as strings so
   # plan/apply project byte-identical values to the 14:07 ET snapshot.
   production_live_scribe_core_bundle = {
@@ -115,8 +123,13 @@ locals {
     ? local.production_live_scribe_core_bundle
     : var.scribe_core_bundle
   )
+  effective_scribe_automatic_activation_production_rollout = (
+    var.use_production_live_settings_pin
+    ? local.production_live_scribe_automatic_activation_production_rollout
+    : var.scribe_automatic_activation_production_rollout
+  )
 
-  # When the pin is on, the nine source-controlled pin inputs must remain at
+  # When the pin is on, the ten source-controlled pin inputs must remain at
   # their dark defaults so plan/apply cannot mix -var overrides with the live
   # locals. Effective values below are validated independently of the vars.
   production_live_pin_inputs_remain_default = (
@@ -132,6 +145,8 @@ locals {
       var.scribe_cancellation_production_rollout.policy_sha256 == "" &&
       var.scribe_workflow_client_production_rollout.identity_reuse_enabled == false &&
       var.scribe_workflow_client_production_rollout.http_pool_enabled == false &&
+      var.scribe_automatic_activation_production_rollout.enabled == false &&
+      var.scribe_automatic_activation_production_rollout.practice_refs == "" &&
       var.scribe_native_workload_rollout.enabled == false &&
       var.scribe_native_workload_rollout.audience == "" &&
       var.scribe_native_workload_rollout.client_id == "" &&
@@ -168,6 +183,24 @@ locals {
       tostring(local.effective_scribe_cancellation_production_rollout.grace_days) == tostring(floor(local.effective_scribe_cancellation_production_rollout.grace_days)) &&
       local.effective_scribe_cancellation_production_rollout.phi_scope == "core-and-scribe-clinical-records" &&
       can(regex("^[0-9a-f]{64}$", local.effective_scribe_cancellation_production_rollout.policy_sha256))
+    )
+  )
+
+  production_live_effective_activation_valid = (
+    (
+      local.effective_scribe_automatic_activation_production_rollout.enabled ||
+      local.effective_scribe_automatic_activation_production_rollout.practice_refs == ""
+      ) && (
+      !local.effective_scribe_automatic_activation_production_rollout.enabled || (
+        local.effective_scribe_native_workload_rollout.enabled &&
+        local.effective_scribe_automatic_activation_production_rollout.practice_refs != "" &&
+        length(split(",", local.effective_scribe_automatic_activation_production_rollout.practice_refs)) <= 32 &&
+        length(split(",", local.effective_scribe_automatic_activation_production_rollout.practice_refs)) == length(toset(split(",", local.effective_scribe_automatic_activation_production_rollout.practice_refs))) &&
+        alltrue([
+          for ref in split(",", local.effective_scribe_automatic_activation_production_rollout.practice_refs) :
+          can(regex("^practice_[0-7][0-9a-hjkmnp-tv-z]{25}$", ref))
+        ])
+      )
     )
   )
 
@@ -256,6 +289,7 @@ locals {
   production_live_effective_settings_valid = (
     local.production_live_pin_inputs_remain_default &&
     local.production_live_effective_cancellation_valid &&
+    local.production_live_effective_activation_valid &&
     local.production_live_effective_native_valid &&
     local.production_live_effective_bundle_valid
   )
