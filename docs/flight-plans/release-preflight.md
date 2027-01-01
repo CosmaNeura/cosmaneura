@@ -21,7 +21,7 @@ python scripts/release_preflight.py \
   --recall-choice recall_callback_deferred_recall_off
 ```
 
-`--recall-choice` required. `--json` for machine report. Exit 0 only if all PASS;
+`--recall-choice` required. `--json` for machine report. Exit 0 only if all PASS.
 `--expect-terraform-setting-change` always STOP (Plan and Apply first).
 
 ## Checks
@@ -35,8 +35,8 @@ python scripts/release_preflight.py \
    `workflow_dispatch` Apply ancestor of candidate; drift → Plan/Apply first.
    Always print Terraform-delivered settings notice.
 4. Secret **names** only; `AZURE_*` from env/repo var or secret.
-5. `az account show`, subscription match, `get-access-token --query expiresOn` (no
-   `listSecrets`, token not in stdout).
+5. `az account show`, subscription match, `get-access-token --query expiresOn`
+   (token not in stdout).
 6. Staging `STRIPE_BILLING_ENABLED` true (STOP if off).
 
 PASS prints John’s ordered clicks (unquoted values). `release_preflight.py` is not a

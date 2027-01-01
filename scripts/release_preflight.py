@@ -32,7 +32,9 @@ from scripts.verify_release_verified_candidate import (
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RELATIVE = "scripts/release_verified_candidate_gate.py"
-RELEASE_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release_verified_candidate.yml"
+RELEASE_WORKFLOW_PATH = (
+    ROOT / ".github" / "workflows" / "release_verified_candidate.yml"
+)
 
 EXPECTED_SUBSCRIPTION_ID = "bab2a709-1fcb-4c87-a9fc-802f7477ec13"
 PRODUCTION_RESOURCE_GROUP = "cosmaneura-prod"
@@ -138,7 +140,9 @@ def _stop(
     fix: str = "",
     data: dict[str, Any] | None = None,
 ) -> CheckResult:
-    return CheckResult(name=name, status="STOP", detail=detail, fix=fix, data=data or {})
+    return CheckResult(
+        name=name, status="STOP", detail=detail, fix=fix, data=data or {}
+    )
 
 
 def _stop_exc(
@@ -364,7 +368,11 @@ class ReleasePreflight:
                     "Release only the current master tip.",
                     {"master_head": head, "candidate_sha": candidate_sha},
                 )
-            return _pass(name, f"candidate_sha matches origin/master HEAD {head}.", {"master_head": head})
+            return _pass(
+                name,
+                f"candidate_sha matches origin/master HEAD {head}.",
+                {"master_head": head},
+            )
         except (RuntimeError, TypeError, AttributeError, json.JSONDecodeError) as exc:
             return _stop_exc(
                 name,
@@ -374,7 +382,9 @@ class ReleasePreflight:
             )
 
     @staticmethod
-    def _artifact_config_hashes(files: Mapping[str, bytes]) -> tuple[str | None, str | None]:
+    def _artifact_config_hashes(
+        files: Mapping[str, bytes],
+    ) -> tuple[str | None, str | None]:
         if "release.json" not in files:
             return None, None
         try:
@@ -486,7 +496,11 @@ class ReleasePreflight:
                 runner, int(publication_matches[0]["id"])
             )
             digest = (
-                ((json.loads(release_files["release.json"]).get("image") or {}).get("digest"))
+                (
+                    (json.loads(release_files["release.json"]).get("image") or {}).get(
+                        "digest"
+                    )
+                )
                 if "release.json" in release_files
                 else None
             )
@@ -629,7 +643,9 @@ class ReleasePreflight:
             if changed:
                 return _stop(
                     name,
-                    "Preserved staging runtime paths changed: " + ", ".join(changed) + ".",
+                    "Preserved staging runtime paths changed: "
+                    + ", ".join(changed)
+                    + ".",
                     "Use the staging configuration-change path, then re-deploy.",
                     {"changed_paths": changed, "baseline_sha": baseline_sha},
                 )
@@ -823,11 +839,14 @@ class ReleasePreflight:
         rows = payload.get(key) or payload.get("variables") or []
         if not isinstance(rows, list):
             return set()
-        return {
-            item.get("name")
-            for item in rows
-            if isinstance(item, dict) and isinstance(item.get("name"), str)
-        }
+        names: set[str] = set()
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if isinstance(name, str):
+                names.add(name)
+        return names
 
     @staticmethod
     def check_required_secrets(*, runner: CommandRunner) -> CheckResult:
@@ -870,8 +889,7 @@ class ReleasePreflight:
             missing_azure = [
                 secret
                 for secret in AZURE_IDENTITY_NAMES
-                if secret
-                not in env_secrets | env_vars | repo_secrets | repo_vars
+                if secret not in env_secrets | env_vars | repo_secrets | repo_vars
             ]
 
             secret_list = ReleasePreflight.run(
@@ -903,11 +921,13 @@ class ReleasePreflight:
             rows = json.loads(secret_list.stdout or "[]")
             if not isinstance(rows, list):
                 raise TypeError("secret list must be an array")
-            job_names = {
-                row.get("name")
-                for row in rows
-                if isinstance(row, dict) and isinstance(row.get("name"), str)
-            }
+            job_names: set[str] = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                row_name = row.get("name")
+                if isinstance(row_name, str):
+                    job_names.add(row_name)
             for row in rows:
                 if isinstance(row, dict) and row.get("value"):
                     return _stop(
@@ -1065,7 +1085,11 @@ class ReleasePreflight:
                     "Turn staging billing on and redeploy.",
                     {"STRIPE_BILLING_ENABLED": flag},
                 )
-            return _pass(name, "Staging STRIPE_BILLING_ENABLED is true.", {"STRIPE_BILLING_ENABLED": flag})
+            return _pass(
+                name,
+                "Staging STRIPE_BILLING_ENABLED is true.",
+                {"STRIPE_BILLING_ENABLED": flag},
+            )
         except SAFE_EXC:
             return _stop_exc(
                 name,
@@ -1144,7 +1168,13 @@ class ReleasePreflight:
             terraform_apply_run_id, label="terraform_apply_run_id"
         )
         if apply_id is None:
-            return [_stop("0. Inputs", "--terraform-apply-run-id is required.", "Pass successful Apply run id.")], None
+            return [
+                _stop(
+                    "0. Inputs",
+                    "--terraform-apply-run-id is required.",
+                    "Pass successful Apply run id.",
+                )
+            ], None
         if recall_choice not in {
             "provider_signed_recall_callback_verified",
             "recall_callback_deferred_recall_off",
@@ -1244,7 +1274,9 @@ def main(argv: list[str] | None = None, *, runner: CommandRunner | None = None) 
     if args.json:
         print(json.dumps(payload, sort_keys=True, indent=2))
     else:
-        print(ReleasePreflight.render_human(checks, clicks if all_pass else None), end="")
+        print(
+            ReleasePreflight.render_human(checks, clicks if all_pass else None), end=""
+        )
     return 0 if all_pass else 1
 
 

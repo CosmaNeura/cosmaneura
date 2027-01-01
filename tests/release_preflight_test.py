@@ -158,12 +158,8 @@ class FakeRunner:
                 },
             ]
         }
-        self.gh_bytes[
-            f"repos/{preflight.REPOSITORY}/actions/artifacts/7001/zip"
-        ] = _release_artifact()
-        self.gh_bytes[
-            f"repos/{preflight.REPOSITORY}/actions/artifacts/7002/zip"
-        ] = _publication_artifact()
+        self.gh_bytes[f"repos/{preflight.REPOSITORY}/actions/artifacts/7001/zip"] = _release_artifact()
+        self.gh_bytes[f"repos/{preflight.REPOSITORY}/actions/artifacts/7002/zip"] = _publication_artifact()
         self.gh[
             f"repos/{preflight.REPOSITORY}/actions/workflows/deploy_staging_candidate.yml"
             f"/runs?event=workflow_dispatch&status=completed&per_page=20"
@@ -212,63 +208,24 @@ class FakeRunner:
         }
         self.diff_names[("git", "diff", "--name-only", APPLY_SHA, CANDIDATE)] = []
         self.diff_names[("git", "diff", "--name-only", CANDIDATE, CANDIDATE)] = []
-        self.git_show[f"{CANDIDATE}:{preflight.GATE_RELATIVE}"] = GATE.read_text(
-            encoding="utf-8"
-        )
+        self.git_show[f"{CANDIDATE}:{preflight.GATE_RELATIVE}"] = GATE.read_text(encoding="utf-8")
         env_rows: list[dict[str, Any]] = [
             {"name": "STRIPE_BILLING_ENABLED", "value": "true"},
             {"name": "DATABASE_URL", "secretRef": "database-url"},
         ]
         if self.canary_env_value:
             env_rows.append({"name": "CANARY_PUBLIC_ENV", "value": CANARY})
-        self.az[
-            (
-                "az",
-                "containerapp",
-                "show",
-                "-n",
-                preflight.STAGING_APP,
-                "-g",
-                preflight.STAGING_RESOURCE_GROUP,
-            )
-        ] = preflight.CommandResult(
-            returncode=0,
-            stdout=json.dumps(env_rows),
-            stderr=CANARY if self.canary_az_stderr else "",
+        self.az[("az", "containerapp", "show", "-n", preflight.STAGING_APP, "-g", preflight.STAGING_RESOURCE_GROUP)] = preflight.CommandResult(
+            returncode=0, stdout=json.dumps(env_rows), stderr=CANARY if self.canary_az_stderr else ""
         )
-        secret_rows: list[dict[str, Any]] = [
-            {"name": "database-url"},
-            {"name": "database-url-v2"},
-        ]
+        secret_rows: list[dict[str, Any]] = [{"name": "database-url"}, {"name": "database-url-v2"}]
         if self.canary_secret_row:
             secret_rows.append({"name": "canary", "value": CANARY})
-        self.az[
-            (
-                "az",
-                "containerapp",
-                "job",
-                "secret",
-                "list",
-                "-n",
-                preflight.PRODUCTION_MIGRATION_JOB,
-                "-g",
-                preflight.PRODUCTION_RESOURCE_GROUP,
-            )
-        ] = preflight.CommandResult(
-            returncode=0,
-            stdout=json.dumps(secret_rows),
-            stderr=CANARY if self.canary_az_stderr else "",
+        self.az[("az", "containerapp", "job", "secret", "list", "-n", preflight.PRODUCTION_MIGRATION_JOB, "-g", preflight.PRODUCTION_RESOURCE_GROUP)] = preflight.CommandResult(
+            returncode=0, stdout=json.dumps(secret_rows), stderr=CANARY if self.canary_az_stderr else ""
         )
-        self.az[("az", "account", "show")] = preflight.CommandResult(
-            returncode=0,
-            stdout=json.dumps(
-                {"id": preflight.EXPECTED_SUBSCRIPTION_ID, "name": "prod"}
-            ),
-        )
-        self.az[("az", "account", "get-access-token")] = preflight.CommandResult(
-            returncode=0,
-            stdout="2099-01-01T00:00:00+00:00\n",
-        )
+        self.az[("az", "account", "show")] = preflight.CommandResult(returncode=0, stdout=json.dumps({"id": preflight.EXPECTED_SUBSCRIPTION_ID, "name": "prod"}))
+        self.az[("az", "account", "get-access-token")] = preflight.CommandResult(returncode=0, stdout="2099-01-01T00:00:00+00:00\n")
 
     def __call__(self, argv: Sequence[str]) -> preflight.CommandResult:
         preflight.assert_read_only_argv(argv)
