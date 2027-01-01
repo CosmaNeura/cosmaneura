@@ -31,8 +31,15 @@ def _shell_array(source: str, name: str) -> str:
 
 def _shell_function(source: str, name: str) -> str:
     start = source.index(f"{name}() {{")
-    end = source.index("\n}", start)
-    return source[start : end + 2]
+    depth = 0
+    for offset, character in enumerate(source[start:], start=start):
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : offset + 1]
+    raise AssertionError(f"unterminated shell function: {name}")
 
 
 def test_open_tofu_owns_both_database_secrets_and_selected_reference() -> None:
@@ -108,6 +115,7 @@ def test_terraform_plan_uses_only_required_host_package() -> None:
 def test_deploy_adopts_selection_and_never_recreates_migration_job() -> None:
     deploy = _read("infra/deploy.sh")
     migrations = _shell_function(deploy, "run_migrations")
+    cutover = _shell_function(deploy, "reconcile_migration_database_secrets")
 
     assert "DATABASE_URL" not in _shell_array(deploy, "COMMON_SECRET_VARS")
     assert deploy.index("database_url_live_guard.py") < deploy.index("run_migrations()")
@@ -121,10 +129,12 @@ def test_deploy_adopts_selection_and_never_recreates_migration_job() -> None:
     )
     assert "containerapp job create" not in deploy
     assert "containerapp job delete" not in deploy
-    assert "--reconcile-migration-secrets-stdin" in migrations
-    assert '--selected-secret-name "$DATABASE_SECRET_NAME"' in migrations
-    assert '"database-url": .DATABASE_URL' not in migrations
-    assert '"database-url-v2": .DATABASE_URL_V2' in migrations
+    assert "reconcile_migration_database_secrets || return 1" in migrations
+    assert "--reconcile-migration-secrets-stdin" in cutover
+    assert '--selected-secret-name "$DATABASE_SECRET_NAME"' in cutover
+    assert "2>&1 >/dev/null" in cutover
+    assert '"database-url": .DATABASE_URL' not in cutover
+    assert '"database-url-v2": .DATABASE_URL_V2' in cutover
 
     workflow = _read(".github/workflows/build_and_publish_local.yml")
     production_deploy = workflow[workflow.index("  deploy:\n") :]

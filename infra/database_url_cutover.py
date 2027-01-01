@@ -46,6 +46,11 @@ class CutoverReason:
 
     AZ_ACCOUNT_SHOW_FAILED = "az_account_show_failed"
     SUBSCRIPTION_MISMATCH = "subscription_mismatch"
+    SUBSCRIPTION_MISSING = "subscription_missing"
+    SECRET_NAMES_NOT_DISTINCT = "secret_names_not_distinct"
+    TIMEOUT_INVALID = "timeout_invalid"
+    CONFIRMATION_MISMATCH = "confirmation_mismatch"
+    OPERATIONAL_ACKNOWLEDGEMENT_MISSING = "operational_acknowledgement_missing"
     TOKEN_FAILED = "token_failed"
     TOKEN_EMPTY = "token_empty"
     ARM_READ_FAILED = "arm_read_failed"
@@ -90,6 +95,7 @@ class CutoverReason:
     ROLLBACK_INCOMPLETE = "rollback_incomplete"
     MIGRATION_SECRETS_NOT_LOADED = "migration_secrets_not_loaded"
     VERSIONED_URL_NOT_LOADED = "versioned_url_not_loaded"
+    UNCLASSIFIED = "unclassified"
 
     @classmethod
     def all(cls) -> frozenset[str]:
@@ -103,17 +109,29 @@ class CutoverReason:
 class CutoverError(RuntimeError):
     """A sanitized, operator-actionable cutover failure with a fixed reason code."""
 
-    def __init__(self, code: str, message: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str | None = None,
+        *,
+        cause: str | None = None,
+    ) -> None:
         if code not in CutoverReason.all():
             raise ValueError("unknown cutover reason code")
+        if cause is not None and cause not in CutoverReason.all():
+            raise ValueError("unknown cutover cause code")
         self.code = code
+        self.cause = cause
         super().__init__(message if message is not None else code)
 
 
 def emit_cutover_failure(error: CutoverError) -> None:
     """Print exactly one safe failure line naming the fixed reason code."""
 
-    print(f"cutover_failed reason={error.code}", file=sys.stderr)
+    line = f"cutover_failed reason={error.code}"
+    if error.cause is not None:
+        line = f"{line} cause={error.cause}"
+    print(line, file=sys.stderr)
 
 
 @dataclass(frozen=True)
@@ -247,7 +265,15 @@ class ArmClient:
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with self._opener(request, timeout=120) as response:
-                payload = response.read()
+                try:
+                    payload = response.read()
+                except (ConnectionError, TimeoutError, OSError) as error:
+                    # Body-read failures escape URLError; never surface diagnostics.
+                    raise CutoverError(
+                        CutoverReason.ARM_READ_FAILED, "ARM request failed"
+                    ) from error
+        except CutoverError:
+            raise
         except (urllib.error.URLError, TimeoutError) as error:
             # Never surface HTTP/ARM diagnostics; classify only by operation kind.
             if method == "GET" or action == "listSecrets":
@@ -1177,9 +1203,12 @@ class CutoverOperator:
                 raise CutoverError(
                     CutoverReason.CUTOVER_ROLLBACK_INCOMPLETE,
                     "cutover failed and automatic rollback was incomplete",
+                    cause=error.code,
                 ) from error
             raise CutoverError(
-                CutoverReason.CUTOVER_ROLLED_BACK, "cutover failed and was rolled back"
+                CutoverReason.CUTOVER_ROLLED_BACK,
+                "cutover failed and was rolled back",
+                cause=error.code,
             ) from error
 
     def rollback(self) -> None:
@@ -1191,15 +1220,19 @@ class CutoverOperator:
                 "rollback state is incomplete or unexpected",
             )
         rollback_failed = False
+        last_cause: str | None = None
         for workload in reversed(WORKLOADS):
             if by_label[workload.label] == "new":
                 try:
                     self._switch(workload, self.old_secret_name)
-                except CutoverError:
+                except CutoverError as error:
                     rollback_failed = True
+                    last_cause = error.code
         if rollback_failed:
             raise CutoverError(
-                CutoverReason.ROLLBACK_INCOMPLETE, "rollback was incomplete"
+                CutoverReason.ROLLBACK_INCOMPLETE,
+                "rollback was incomplete",
+                cause=last_cause,
             )
 
 
@@ -1274,16 +1307,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.subscription_id:
-        print(json.dumps({"code": "subscription_missing", "result": "failed"}))
+        emit_cutover_failure(CutoverError(CutoverReason.SUBSCRIPTION_MISSING))
         return 2
     if args.old_secret_name == args.new_secret_name:
-        print(json.dumps({"code": "secret_names_not_distinct", "result": "failed"}))
+        emit_cutover_failure(CutoverError(CutoverReason.SECRET_NAMES_NOT_DISTINCT))
         return 2
     if args.timeout_seconds < 30 or args.timeout_seconds > 900:
-        print(json.dumps({"code": "timeout_invalid", "result": "failed"}))
+        emit_cutover_failure(CutoverError(CutoverReason.TIMEOUT_INVALID))
         return 2
 
     mutating = args.apply or args.rollback or args.reconcile_migration_secrets_stdin
@@ -1291,137 +1324,144 @@ def main(argv: list[str] | None = None) -> int:
         args.confirm_subscription != args.subscription_id
         or args.confirm_resource_group != args.resource_group
     ):
-        print(json.dumps({"code": "confirmation_mismatch", "result": "failed"}))
+        emit_cutover_failure(CutoverError(CutoverReason.CONFIRMATION_MISMATCH))
         return 2
     if args.apply and (
         not args.acknowledge_startup_alembic
         or not args.acknowledge_no_infra_apply_window
     ):
-        print(
-            json.dumps(
-                {"code": "operational_acknowledgement_missing", "result": "failed"}
-            )
+        emit_cutover_failure(
+            CutoverError(CutoverReason.OPERATIONAL_ACKNOWLEDGEMENT_MISSING)
         )
         return 2
 
     database_url: str | None = None
     migration_values: dict[str, str] | None = None
-    try:
-        if args.apply:
-            try:
-                database_url = read_database_url(
-                    env_name=args.database_url_env,
-                    from_stdin=args.database_url_stdin,
-                )
-            finally:
-                # Never let the selected secret environment variable reach an az
-                # subprocess, including when a custom variable name was selected.
-                os.environ.pop(args.database_url_env, None)
-            validate_database_url(
-                database_url,
-                expected_database=args.expected_database,
-                expected_login_role=args.expected_login_role,
-                expected_host=PRODUCTION_DATABASE_HOST,
+    if args.apply:
+        try:
+            database_url = read_database_url(
+                env_name=args.database_url_env,
+                from_stdin=args.database_url_stdin,
             )
-            verify_database_login(
-                database_url,
-                expected_database=args.expected_database,
-                expected_login_role=args.expected_login_role,
-                expected_owner_role=args.expected_owner_role,
-                schema=args.schema,
-            )
-        if args.reconcile_migration_secrets_stdin:
-            migration_values = read_migration_secret_bundle(sys.stdin)
-            validate_migration_secret_bundle(
-                migration_values,
-                selected_secret=args.selected_secret_name,
-            )
-    except CutoverError as error:
-        emit_cutover_failure(error)
-        return 1
-
-    try:
-        active_subscription = azure_account_subscription().lower()
-        if active_subscription != args.subscription_id:
-            raise CutoverError(
-                CutoverReason.SUBSCRIPTION_MISMATCH,
-                "active Azure subscription does not match",
-            )
-        arm = ArmClient.from_azure_cli()
-        operator = CutoverOperator(
-            arm=arm,
-            subscription_id=args.subscription_id,
-            resource_group=args.resource_group,
-            old_secret_name=args.old_secret_name,
-            new_secret_name=args.new_secret_name,
-            timeout_seconds=args.timeout_seconds,
+        finally:
+            # Never let the selected secret environment variable reach an az
+            # subprocess, including when a custom variable name was selected.
+            os.environ.pop(args.database_url_env, None)
+        validate_database_url(
+            database_url,
+            expected_database=args.expected_database,
+            expected_login_role=args.expected_login_role,
+            expected_host=PRODUCTION_DATABASE_HOST,
         )
-        if args.reconcile_migration_secrets_stdin:
-            if migration_values is None:
-                raise CutoverError(
-                    CutoverReason.MIGRATION_SECRETS_NOT_LOADED,
-                    "migration database secrets were not loaded",
-                )
-            operator.reconcile_migration_job(
-                migration_values,
-                selected_secret=args.selected_secret_name,
-            )
-            print(
-                json.dumps(
-                    {
-                        "mode": "reconcile-migration-secrets",
-                        "result": "succeeded",
-                        "selected_secret": args.selected_secret_name,
-                    },
-                    sort_keys=True,
-                )
-            )
-            return 0
-        if args.apply:
-            if database_url is None:
-                raise CutoverError(
-                    CutoverReason.VERSIONED_URL_NOT_LOADED,
-                    "versioned URL was not loaded",
-                )
-            operator.apply(database_url)
-            print(
-                json.dumps(
-                    {
-                        "mode": "apply",
-                        "result": "succeeded",
-                        "workloads": [item.label for item in WORKLOADS],
-                    },
-                    sort_keys=True,
-                )
-            )
-            return 0
-        if args.rollback:
-            operator.rollback()
-            print(
-                json.dumps(
-                    {
-                        "mode": "rollback",
-                        "result": "succeeded",
-                        "versioned_secret_retained": True,
-                    },
-                    sort_keys=True,
-                )
-            )
-            return 0
+        verify_database_login(
+            database_url,
+            expected_database=args.expected_database,
+            expected_login_role=args.expected_login_role,
+            expected_owner_role=args.expected_owner_role,
+            schema=args.schema,
+        )
+    if args.reconcile_migration_secrets_stdin:
+        migration_values = read_migration_secret_bundle(sys.stdin)
+        validate_migration_secret_bundle(
+            migration_values,
+            selected_secret=args.selected_secret_name,
+        )
 
+    active_subscription = azure_account_subscription().lower()
+    if active_subscription != args.subscription_id:
+        raise CutoverError(
+            CutoverReason.SUBSCRIPTION_MISMATCH,
+            "active Azure subscription does not match",
+        )
+    arm = ArmClient.from_azure_cli()
+    operator = CutoverOperator(
+        arm=arm,
+        subscription_id=args.subscription_id,
+        resource_group=args.resource_group,
+        old_secret_name=args.old_secret_name,
+        new_secret_name=args.new_secret_name,
+        timeout_seconds=args.timeout_seconds,
+    )
+    if args.reconcile_migration_secrets_stdin:
+        if migration_values is None:
+            raise CutoverError(
+                CutoverReason.MIGRATION_SECRETS_NOT_LOADED,
+                "migration database secrets were not loaded",
+            )
+        operator.reconcile_migration_job(
+            migration_values,
+            selected_secret=args.selected_secret_name,
+        )
         print(
             json.dumps(
                 {
-                    "mode": "dry-run",
-                    "result": "planned",
-                    "sequence": operator.status(),
+                    "mode": "reconcile-migration-secrets",
+                    "result": "succeeded",
+                    "selected_secret": args.selected_secret_name,
                 },
                 sort_keys=True,
             )
         )
         return 0
+    if args.apply:
+        if database_url is None:
+            raise CutoverError(
+                CutoverReason.VERSIONED_URL_NOT_LOADED,
+                "versioned URL was not loaded",
+            )
+        operator.apply(database_url)
+        print(
+            json.dumps(
+                {
+                    "mode": "apply",
+                    "result": "succeeded",
+                    "workloads": [item.label for item in WORKLOADS],
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
+    if args.rollback:
+        operator.rollback()
+        print(
+            json.dumps(
+                {
+                    "mode": "rollback",
+                    "result": "succeeded",
+                    "versioned_secret_retained": True,
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
+
+    print(
+        json.dumps(
+            {
+                "mode": "dry-run",
+                "result": "planned",
+                "sequence": operator.status(),
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
     except CutoverError as error:
         emit_cutover_failure(error)
+        return 1
+    except SystemExit as error:
+        code = error.code
+        if code in (0, None):
+            raise
+        emit_cutover_failure(CutoverError(CutoverReason.UNCLASSIFIED))
+        return code if isinstance(code, int) else 2
+    except Exception:
+        emit_cutover_failure(CutoverError(CutoverReason.UNCLASSIFIED))
         return 1
 
 
