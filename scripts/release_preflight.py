@@ -10,6 +10,7 @@ secrets, never mutates Azure or Stripe, and never prints secret values or raw
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import json
 import subprocess
@@ -20,7 +21,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from scripts.release_verified_candidate_gate import WATCHED_PRODUCTION_PATHS
 from scripts.verify_release_verified_candidate import (
     DIGEST,
     REPOSITORY,
@@ -31,6 +31,7 @@ from scripts.verify_release_verified_candidate import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+GATE_SCRIPT = ROOT / "scripts" / "release_verified_candidate_gate.py"
 
 EXPECTED_SUBSCRIPTION_ID = "bab2a709-1fcb-4c87-a9fc-802f7477ec13"
 PRODUCTION_RESOURCE_GROUP = "cosmaneura-prod"
@@ -519,14 +520,75 @@ class ReleasePreflight:
             )
 
     @staticmethod
+    def load_watched_production_paths(
+        gate_path: Path | None = None,
+    ) -> tuple[str, ...]:
+        """Read the gate's ``paths = [...]`` literal via AST — no import, no edit.
+
+        The gate file is itself on the watched list, so releasing a preflight that
+        edits it would force a fresh production Terraform Plan and Apply. Parse the
+        ``paths`` assignment inside ``main()`` instead of importing a shared constant.
+        """
+        path = gate_path if gate_path is not None else GATE_SCRIPT
+        try:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(path))
+        except (OSError, SyntaxError, UnicodeError, ValueError, TypeError):
+            return ()
+
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef) or node.name != "main":
+                continue
+            for stmt in node.body:
+                if not isinstance(stmt, ast.Assign):
+                    continue
+                if not any(
+                    isinstance(target, ast.Name) and target.id == "paths"
+                    for target in stmt.targets
+                ):
+                    continue
+                value = stmt.value
+                if not isinstance(value, (ast.List, ast.Tuple)):
+                    return ()
+                paths: list[str] = []
+                for element in value.elts:
+                    if isinstance(element, ast.Constant) and isinstance(
+                        element.value, str
+                    ):
+                        paths.append(element.value)
+                    else:
+                        return ()
+                return tuple(paths)
+        return ()
+
+    @staticmethod
     def check_watched_production_paths(
         *,
         runner: CommandRunner,
         candidate_sha: str,
         terraform_apply_run_id: str,
+        gate_path: Path | None = None,
     ) -> CheckResult:
         name = "3. Watched production paths / Terraform-delivered settings"
         try:
+            watched_paths = ReleasePreflight.load_watched_production_paths(gate_path)
+            if not watched_paths:
+                return CheckResult(
+                    name=name,
+                    status="STOP",
+                    detail=(
+                        "Could not read the watched production path list from "
+                        "scripts/release_verified_candidate_gate.py "
+                        "(paths literal inside main() missing or empty)."
+                    ),
+                    fix=(
+                        "Restore the paths = [...] list in "
+                        "scripts/release_verified_candidate_gate.py main() — "
+                        "do not invent a local copy."
+                    ),
+                    data={"reason": "watched_paths_unreadable"},
+                )
+
             apply_run = ReleasePreflight.gh_api_json(
                 runner, f"repos/{REPOSITORY}/actions/runs/{terraform_apply_run_id}"
             )
@@ -555,7 +617,7 @@ class ReleasePreflight:
                 )
 
             changed = ReleasePreflight.git_diff_names(
-                runner, apply_sha, candidate_sha, WATCHED_PRODUCTION_PATHS
+                runner, apply_sha, candidate_sha, watched_paths
             )
             if changed:
                 return CheckResult(

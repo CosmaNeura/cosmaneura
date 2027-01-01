@@ -43,8 +43,9 @@ PASS (WARN is allowed). Exit `1` on any STOP.
    changes staging runtime env/config preservation will refuse, or the config
    hash differs.
 3. Watched production paths — same list as
-   `scripts/release_verified_candidate_gate.py` (`WATCHED_PRODUCTION_PATHS`,
-   imported, no copy drift) — between the Apply run’s commit and the candidate.
+   `scripts/release_verified_candidate_gate.py` (`paths = [...]` inside `main()`,
+   read via `ast` so the gate file itself is never edited) — between the Apply
+   run’s commit and the candidate.
    STOP with **Terraform Plan and Apply needed first** on drift. Also flag
    Terraform-delivered settings such as Stripe price ids (`infra/main.tf` env
    from variables / 1Password); Release only swaps the image.

@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import zipfile
+import ast
+import textwrap
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,6 @@ from typing import Any
 import pytest
 
 from scripts import release_preflight as preflight
-from scripts.release_verified_candidate_gate import WATCHED_PRODUCTION_PATHS
 from scripts.verify_release_verified_candidate import STAGING_WORKFLOW, STAGING_WORKFLOW_NAME
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -219,14 +220,38 @@ class FakeRunner:
         return preflight.CommandResult(returncode=1, stdout="", stderr="unexpected")
 
 
+def _gate_paths_from_source(source: str) -> tuple[str, ...]:
+    tree = ast.parse(source)
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or node.name != "main":
+            continue
+        for stmt in node.body:
+            if not isinstance(stmt, ast.Assign):
+                continue
+            if not any(
+                isinstance(target, ast.Name) and target.id == "paths"
+                for target in stmt.targets
+            ):
+                continue
+            assert isinstance(stmt.value, ast.List)
+            return tuple(
+                element.value
+                for element in stmt.value.elts
+                if isinstance(element, ast.Constant) and isinstance(element.value, str)
+            )
+    raise AssertionError("paths list not found in gate main()")
+
+
 def test_script_is_outside_watched_list_and_docs_exist():
     assert SCRIPT.is_file()
     assert DOC.is_file()
-    assert "scripts/release_preflight.py" not in WATCHED_PRODUCTION_PATHS
-    assert "WATCHED_PRODUCTION_PATHS" in GATE.read_text()
+    watched = preflight.ReleasePreflight.load_watched_production_paths(GATE)
+    assert watched
+    assert "scripts/release_preflight.py" not in watched
     source = SCRIPT.read_text()
-    assert "WATCHED_PRODUCTION_PATHS" in source
-    assert "from scripts.release_verified_candidate_gate import WATCHED_PRODUCTION_PATHS" in source
+    assert "load_watched_production_paths" in source
+    assert "from scripts.release_verified_candidate_gate import" not in source
+    assert "import ast" in source
 
 
 def test_happy_path_prints_clicks_and_exits_zero(capsys):
@@ -462,9 +487,70 @@ def test_each_check_callable_directly():
     assert preflight.ReleasePreflight.check_staging_billing(runner=runner).status == "PASS"
 
 
-def test_gate_still_uses_shared_watched_list():
-    text = GATE.read_text()
-    assert "WATCHED_PRODUCTION_PATHS" in text
-    assert "*WATCHED_PRODUCTION_PATHS" in text or "*WATCHED_PRODUCTION_PATHS)" in text
-    # release_preflight must remain unwatched so adding it never triggers Apply.
-    assert "release_preflight.py" not in WATCHED_PRODUCTION_PATHS
+def test_ast_parsed_watched_list_matches_gate_file():
+    parsed = preflight.ReleasePreflight.load_watched_production_paths(GATE)
+    expected = _gate_paths_from_source(GATE.read_text())
+    assert parsed == expected
+    assert "scripts/release_verified_candidate_gate.py" in parsed
+    assert "scripts/release_preflight.py" not in parsed
+
+
+def test_missing_paths_literal_stops_with_watched_paths_unreadable(
+    tmp_path: Path, capsys
+):
+    broken = tmp_path / "release_verified_candidate_gate.py"
+    broken.write_text(
+        textwrap.dedent(
+            """\
+            def main() -> None:
+                watched = ["infra"]
+                print(watched)
+            """
+        ),
+        encoding="utf-8",
+    )
+    runner = FakeRunner()
+    runner.set_happy_path()
+    result = preflight.ReleasePreflight.check_watched_production_paths(
+        runner=runner,
+        candidate_sha=CANDIDATE,
+        terraform_apply_run_id=APPLY_RUN_ID,
+        gate_path=broken,
+    )
+    assert result.status == "STOP"
+    assert result.data.get("reason") == "watched_paths_unreadable"
+
+    empty = tmp_path / "empty_gate.py"
+    empty.write_text(
+        textwrap.dedent(
+            """\
+            def main() -> None:
+                paths = []
+            """
+        ),
+        encoding="utf-8",
+    )
+    empty_result = preflight.ReleasePreflight.check_watched_production_paths(
+        runner=runner,
+        candidate_sha=CANDIDATE,
+        terraform_apply_run_id=APPLY_RUN_ID,
+        gate_path=empty,
+    )
+    assert empty_result.status == "STOP"
+    assert empty_result.data.get("reason") == "watched_paths_unreadable"
+
+    code = preflight.main(
+        [
+            "--candidate-sha",
+            CANDIDATE,
+            "--staging-run-id",
+            STAGING_RUN_ID,
+            "--terraform-apply-run-id",
+            APPLY_RUN_ID,
+        ],
+        runner=runner,
+    )
+    # Default path uses the real gate; happy path still exits 0.
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "watched_paths_unreadable" not in out
