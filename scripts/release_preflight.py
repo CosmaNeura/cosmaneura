@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Read-only preflight before asking John to click Release verified candidate.
+"""Read-only Release verified candidate preflight: PASS/STOP checks and John's click list.
 
-Prints PASS or STOP per check. When every check PASSes, prints John's ordered
-click list with exact field values. Never dispatches workflows, never writes
-secrets, never mutates Azure or Stripe, and never prints secret values or raw
-``az`` stderr.
+Never dispatches workflows, writes secrets, mutates cloud/billing APIs, or prints secrets/raw az stderr.
 """
 
 from __future__ import annotations
@@ -13,6 +10,7 @@ import argparse
 import ast
 import io
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -45,8 +43,6 @@ RELEASE_WORKFLOW_NAME = "Release verified candidate"
 RELEASE_WORKFLOW_BRANCH = "master"
 ARM_ORIGIN = "https://management.azure.com"
 
-# Paths whose change alters the staging effective-configuration fingerprint
-# that preservation mode (`verify_preserved_runtime`) refuses to rotate.
 STAGING_RUNTIME_PATHS = (
     ".env.staging.backend",
     ".env.staging.frontend",
@@ -66,8 +62,6 @@ REQUIRED_GITHUB_ENVIRONMENT_SECRETS = (
     "RECALL_WEBHOOK_SECRET",
 )
 
-# Matching `vars.X || secrets.X` in release_verified_candidate.yml — accept any of
-# environment var, environment secret, repo var, or repo secret.
 AZURE_IDENTITY_NAMES = (
     "AZURE_CLIENT_ID",
     "AZURE_TENANT_ID",
@@ -76,8 +70,6 @@ AZURE_IDENTITY_NAMES = (
 
 REQUIRED_MIGRATION_SECRET_NAMES = ("database-url",)
 
-# Substrings that must never appear in any subprocess argv this script builds.
-# Built without contiguous write/secret-value API spellings in source text.
 FORBIDDEN_ARGV_SUBSTRINGS = (
     "".join(("list", "Secrets")),
     "".join(("--show", "-values")),
@@ -122,6 +114,46 @@ class CheckResult:
     @property
     def stopped(self) -> bool:
         return self.status != "PASS"
+
+
+SAFE_EXC = (
+    RuntimeError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    json.JSONDecodeError,
+    zipfile.BadZipFile,
+    OSError,
+    KeyError,
+)
+
+
+def _pass(name: str, detail: str, data: dict[str, Any] | None = None) -> CheckResult:
+    return CheckResult(name=name, status="PASS", detail=detail, data=data or {})
+
+
+def _stop(
+    name: str,
+    detail: str,
+    fix: str = "",
+    data: dict[str, Any] | None = None,
+) -> CheckResult:
+    return CheckResult(name=name, status="STOP", detail=detail, fix=fix, data=data or {})
+
+
+def _stop_exc(
+    name: str,
+    detail: str,
+    fix: str,
+    *,
+    reason: str = "preflight_command_or_payload_error",
+    error: str | None = None,
+    **extra: Any,
+) -> CheckResult:
+    data: dict[str, Any] = {"reason": reason, **extra}
+    if error:
+        data["error"] = error
+    return _stop(name, detail, fix, data)
 
 
 def assert_read_only_argv(argv: Sequence[str]) -> None:
@@ -298,42 +330,13 @@ class ReleasePreflight:
     @staticmethod
     def release_workflow_input_names() -> tuple[str, ...]:
         text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
-        # Minimal parse: names under on.workflow_dispatch.inputs (indent 6 spaces).
-        names: list[str] = []
-        in_inputs = False
-        for line in text.splitlines():
-            if line.startswith("    inputs:"):
-                in_inputs = True
-                continue
-            if in_inputs:
-                if line and not line.startswith(" "):
-                    break
-                if line.startswith("  ") and not line.startswith("      "):
-                    # left the inputs block (e.g. concurrency:)
-                    if not line.startswith("    "):
-                        break
-                    if line[4:5] != " " and line.strip().endswith(":"):
-                        # job-level or other top under on — stop at non-input keys
-                        key = line.strip().rstrip(":")
-                        if key not in {
-                            "github_hosted_fallback_authorized",
-                            "candidate_sha",
-                            "staging_run_id",
-                            "staging_image_digest",
-                            "terraform_apply_run_id",
-                            "provider_signed_recall_callback_verified",
-                            "recall_callback_deferred_recall_off",
-                        } and not line.startswith("      "):
-                            break
-                stripped = line.strip()
-                if (
-                    line.startswith("      ")
-                    and not line.startswith("        ")
-                    and stripped.endswith(":")
-                    and " " not in stripped[:-1]
-                ):
-                    names.append(stripped[:-1])
-        return tuple(names)
+        start = text.find("    inputs:")
+        if start < 0:
+            return ()
+        tail = text[start:]
+        stop = tail.find("\nconcurrency:")
+        section = tail if stop < 0 else tail[:stop]
+        return tuple(re.findall(r"^      ([a-z_]+):", section, re.MULTILINE))
 
     @staticmethod
     def check_candidate_is_current_master(
@@ -348,40 +351,26 @@ class ReleasePreflight:
             )
             head = str(((ref.get("object") or {}).get("sha") or "")).lower()
             if not SHA.fullmatch(head):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Could not read a valid origin/master HEAD SHA.",
-                    fix="Confirm gh can read repos/.../git/ref/heads/master, then retry.",
-                    data={"reason": "master_head_unreadable"},
+                return _stop(
+                    name,
+                    "origin/master HEAD unreadable.",
+                    "Confirm gh read access to refs/heads/master.",
+                    {"reason": "master_head_unreadable"},
                 )
             if head != candidate_sha:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        f"candidate_sha {candidate_sha} is not current origin/master "
-                        f"HEAD {head}."
-                    ),
-                    fix=(
-                        "Release only the current master tip. Update --candidate-sha "
-                        "to origin/master HEAD after the candidate lands on master."
-                    ),
-                    data={"master_head": head, "candidate_sha": candidate_sha},
+                return _stop(
+                    name,
+                    f"candidate_sha {candidate_sha} != origin/master HEAD {head}.",
+                    "Release only the current master tip.",
+                    {"master_head": head, "candidate_sha": candidate_sha},
                 )
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail=f"candidate_sha matches origin/master HEAD {head}.",
-                data={"master_head": head},
-            )
+            return _pass(name, f"candidate_sha matches origin/master HEAD {head}.", {"master_head": head})
         except (RuntimeError, TypeError, AttributeError, json.JSONDecodeError) as exc:
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Could not verify candidate against origin/master HEAD.",
-                fix="Confirm read-only gh access to the master tip, then retry.",
-                data={"reason": "preflight_command_or_payload_error", "error": type(exc).__name__},
+            return _stop_exc(
+                name,
+                "Could not verify candidate against origin/master HEAD.",
+                "Confirm read-only gh access to the master tip.",
+                error=type(exc).__name__,
             )
 
     @staticmethod
@@ -429,17 +418,10 @@ class ReleasePreflight:
                     and item.get("head_branch") == "master"
                 ]
                 if not runs:
-                    return CheckResult(
-                        name=name,
-                        status="STOP",
-                        detail=(
-                            "No successful Deploy Staging Candidate run exists "
-                            f"for candidate {candidate_sha}."
-                        ),
-                        fix=(
-                            "Dispatch Deploy Staging Candidate on master for this "
-                            "SHA and wait for conclusion=success before Release."
-                        ),
+                    return _stop(
+                        name,
+                        f"No successful Deploy Staging Candidate for {candidate_sha}.",
+                        "Dispatch on master and wait for success before Release.",
                     )
                 run_id = str(
                     sorted(runs, key=lambda item: int(item["id"]), reverse=True)[0][
@@ -459,18 +441,11 @@ class ReleasePreflight:
                 or run.get("conclusion") != "success"
                 or run.get("status") != "completed"
             ):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        f"Staging run {run_id} is not a successful "
-                        f"Deploy Staging Candidate for {candidate_sha}."
-                    ),
-                    fix=(
-                        "Pass --staging-run-id of a successful run whose head_sha "
-                        "equals --candidate-sha."
-                    ),
-                    data={"staging_run_id": run_id},
+                return _stop(
+                    name,
+                    f"Staging run {run_id} not successful dispatch for {candidate_sha}.",
+                    "Pass --staging-run-id whose head_sha equals --candidate-sha.",
+                    {"staging_run_id": run_id},
                 )
             jobs = ReleasePreflight.gh_api_json(
                 runner,
@@ -498,12 +473,11 @@ class ReleasePreflight:
                 if item.get("name") == publication_name and item.get("expired") is False
             ]
             if len(release_matches) != 1 or len(publication_matches) != 1:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Staging publication/release artifacts missing or ambiguous.",
-                    fix="Re-run Deploy Staging Candidate so both canonical artifacts exist.",
-                    data={"staging_run_id": run_id},
+                return _stop(
+                    name,
+                    "Staging publication/release artifacts missing or ambiguous.",
+                    "Re-run Deploy Staging Candidate for both canonical artifacts.",
+                    {"staging_run_id": run_id},
                 )
             release_files = ReleasePreflight.download_artifact_files(
                 runner, int(release_matches[0]["id"])
@@ -517,16 +491,13 @@ class ReleasePreflight:
                 else None
             )
             if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Staging release artifact has no valid image digest.",
-                    fix="Re-run Deploy Staging Candidate and confirm release.json image.digest.",
+                return _stop(
+                    name,
+                    "Staging release artifact lacks valid image digest.",
+                    "Re-run staging deploy; confirm release.json image.digest.",
                 )
 
-            # Reuse the watched verifier's read-only admission checks (no edits).
-            # Omit github_sha so ancestry stays on our injectable runner path;
-            # head_sha already equals candidate_sha above.
+            # Reuse verify_release_verified_candidate admission (no edits here).
             verify_staging_run(
                 run,
                 artifacts,
@@ -536,7 +507,6 @@ class ReleasePreflight:
                 release_files=release_files,
                 publication_files=publication_files,
             )
-            # Explicitly exercise publication/release contract helpers too.
             verify_release_and_publication(
                 release_files=release_files,
                 publication_files=publication_files,
@@ -548,51 +518,35 @@ class ReleasePreflight:
             expected_hash, observed_hash = ReleasePreflight._artifact_config_hashes(
                 release_files
             )
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail=(
-                    f"Successful staging run {run_id} matches candidate "
-                    f"{candidate_sha}; image digest {digest}."
-                ),
-                data={
+            src = (
+                json.loads(release_files["release.json"]).get("source_sha")
+                if "release.json" in release_files
+                else None
+            )
+            return _pass(
+                name,
+                f"Staging run {run_id} OK for {candidate_sha}; digest {digest}.",
+                {
                     "staging_run_id": str(run_id),
                     "staging_image_digest": digest,
                     "staging_effective_configuration_expected_sha256": expected_hash,
                     "staging_effective_configuration_observed_sha256": observed_hash,
                     "staging_head_sha": run.get("head_sha"),
-                    "staging_source_sha": (
-                        json.loads(release_files["release.json"]).get("source_sha")
-                        if "release.json" in release_files
-                        else None
-                    ),
+                    "staging_source_sha": src,
                 },
             )
         except ValueError as exc:
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail=f"Staging verifier refused admission: {exc}.",
-                fix="Fix staging provenance (JohnClem actors, required jobs, artifacts, smoke) then retry.",
+            return _stop(
+                name,
+                f"Staging verifier refused admission: {exc}.",
+                "Fix JohnClem actors, required jobs, artifacts, smoke.",
             )
-        except (
-            RuntimeError,
-            KeyError,
-            TypeError,
-            AttributeError,
-            json.JSONDecodeError,
-            zipfile.BadZipFile,
-            OSError,
-        ) as exc:
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Could not verify staging deploy.",
-                fix="Re-run with a successful staging run id and readable release artifacts.",
-                data={
-                    "reason": "preflight_command_or_payload_error",
-                    "error": type(exc).__name__,
-                },
+        except SAFE_EXC as exc:
+            return _stop_exc(
+                name,
+                "Could not verify staging deploy.",
+                "Use a successful staging run and readable release artifacts.",
+                error=type(exc).__name__,
             )
 
     @staticmethod
@@ -632,7 +586,6 @@ class ReleasePreflight:
             if item.get("name") == release_name and item.get("expired") is False
         ]
         if len(matches) != 1:
-            # Fall back to any non-expired release artifact on that run.
             matches = [
                 item
                 for item in artifacts.get("artifacts", [])
@@ -661,26 +614,12 @@ class ReleasePreflight:
             baseline_sha, expected_hash, observed_hash = (
                 ReleasePreflight.latest_successful_staging_baseline(runner=runner)
             )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            KeyError,
-            json.JSONDecodeError,
-            zipfile.BadZipFile,
-            OSError,
-        ):
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Staging baseline/config fingerprint is unverifiable.",
-                fix=(
-                    "Confirm the latest successful Deploy Staging Candidate run "
-                    "exposes release.json staging_effective_configuration."
-                    "expected_sha256 and observed_sha256, then retry."
-                ),
-                data={"reason": "config_hash_unverifiable"},
+        except SAFE_EXC:
+            return _stop(
+                name,
+                "Staging baseline/config fingerprint unverifiable.",
+                "Latest successful staging deploy must record expected/observed hashes.",
+                {"reason": "config_hash_unverifiable"},
             )
 
         try:
@@ -688,22 +627,11 @@ class ReleasePreflight:
                 runner, baseline_sha, candidate_sha, STAGING_RUNTIME_PATHS
             )
             if changed:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Candidate changes staging runtime env/config paths that "
-                        "preservation mode refuses to rotate: "
-                        + ", ".join(changed)
-                        + "."
-                    ),
-                    fix=(
-                        "Do not Release a candidate that mutates preserved staging "
-                        "runtime under STAGING_PRESERVE_EFFECTIVE_CONFIGURATION. "
-                        "Use the intentional staging configuration-change path, "
-                        "then re-deploy staging."
-                    ),
-                    data={"changed_paths": changed, "baseline_sha": baseline_sha},
+                return _stop(
+                    name,
+                    "Preserved staging runtime paths changed: " + ", ".join(changed) + ".",
+                    "Use the staging configuration-change path, then re-deploy.",
+                    {"changed_paths": changed, "baseline_sha": baseline_sha},
                 )
 
             show = ReleasePreflight.run(
@@ -722,106 +650,69 @@ class ReleasePreflight:
                     "json",
                 ],
             )
+            unver = {"reason": "config_hash_unverifiable"}
             if show.returncode != 0 or not (show.stdout or "").strip():
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Staging config hash is unverifiable (empty or failed az stdout).",
-                    fix=(
-                        "Sign in with az (read-only) against the staging subscription "
-                        "and confirm cosmaneura-staging-app returns public env JSON."
-                    ),
-                    data={"reason": "config_hash_unverifiable"},
+                return _stop(
+                    name,
+                    "Config hash unverifiable (az show failed or empty stdout).",
+                    "az containerapp show must return public env JSON.",
+                    unver,
                 )
-            # Public env is probed for readiness only — hash comes from the
-            # staging deploy's recorded fingerprint, not an unset app env var.
             try:
                 env_rows = json.loads(show.stdout)
             except (json.JSONDecodeError, TypeError):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Staging config hash is unverifiable (az stdout not JSON).",
-                    fix="Repair az containerapp show output and retry.",
-                    data={"reason": "config_hash_unverifiable"},
+                return _stop(
+                    name,
+                    "Config hash unverifiable (az stdout not JSON).",
+                    "Repair az output and retry.",
+                    unver,
                 )
             if not isinstance(env_rows, list):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Staging config hash is unverifiable (unexpected env shape).",
-                    fix="Confirm az --query returns the container env array.",
-                    data={"reason": "config_hash_unverifiable"},
+                return _stop(
+                    name,
+                    "Config hash unverifiable (unexpected env shape).",
+                    "Confirm --query returns the container env array.",
+                    unver,
                 )
-
             if not expected_hash or not observed_hash:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Staging config hash is unverifiable (missing recorded fingerprint).",
-                    fix=(
-                        "Ensure the latest successful staging deploy recorded both "
-                        "staging_effective_configuration.expected_sha256 and "
-                        "observed_sha256 in release.json (see infra-staging/deploy.sh "
-                        "verify_effective_configuration_fingerprint)."
-                    ),
-                    data={
-                        "reason": "config_hash_unverifiable",
+                return _stop(
+                    name,
+                    "Config hash unverifiable (missing recorded fingerprint).",
+                    "Staging deploy must record expected_sha256 and observed_sha256.",
+                    {
+                        **unver,
                         "expected_sha256": expected_hash,
                         "observed_sha256": observed_hash,
                         "baseline_sha": baseline_sha,
                     },
                 )
             if expected_hash != observed_hash:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Staging effective configuration hash mismatch "
-                        f"(expected {expected_hash}, observed {observed_hash})."
-                    ),
-                    fix=(
-                        "Re-run Deploy Staging Candidate under preservation mode so "
-                        "expected and observed fingerprints match before Release."
-                    ),
-                    data={
+                return _stop(
+                    name,
+                    f"Config hash mismatch (expected {expected_hash}, observed {observed_hash}).",
+                    "Re-run staging deploy until fingerprints match.",
+                    {
                         "expected_sha256": expected_hash,
                         "observed_sha256": observed_hash,
                         "baseline_sha": baseline_sha,
                     },
                 )
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail=(
-                    "Staging deploy recorded matching effective-configuration "
-                    f"fingerprint {expected_hash}; runtime paths unchanged versus "
-                    f"baseline {baseline_sha}."
-                ),
-                data={
+            return _pass(
+                name,
+                f"Fingerprint {expected_hash} matches; runtime paths unchanged vs {baseline_sha}.",
+                {
                     "expected_sha256": expected_hash,
                     "observed_sha256": observed_hash,
                     "baseline_sha": baseline_sha,
                     "public_env_count": len(env_rows),
                 },
             )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            json.JSONDecodeError,
-            OSError,
-        ):
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Staging config hash is unverifiable.",
-                fix=(
-                    "Fix git/az read access and confirm staging release.json records "
-                    "matching expected/observed effective-configuration hashes."
-                ),
-                data={"reason": "config_hash_unverifiable"},
+        except SAFE_EXC:
+            return _stop(
+                name,
+                "Staging config hash unverifiable.",
+                "Fix git/az access and staging release.json fingerprints.",
+                {"reason": "config_hash_unverifiable"},
             )
 
     @staticmethod
@@ -835,37 +726,27 @@ class ReleasePreflight:
         name = "3. Watched production paths / Terraform-delivered settings"
         try:
             if expect_terraform_setting_change:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Plan and Apply first",
-                    fix="Plan and Apply first",
-                    data={"reason": "expect_terraform_setting_change"},
+                return _stop(
+                    name,
+                    "Plan and Apply first",
+                    "Plan and Apply first",
+                    {"reason": "expect_terraform_setting_change"},
                 )
 
             watched_paths = ReleasePreflight.load_watched_production_paths(
                 runner=runner, candidate_sha=candidate_sha
             )
             if not watched_paths:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Could not read the watched production path list from the "
-                        f"candidate's {GATE_RELATIVE}."
-                    ),
-                    fix=(
-                        "Ensure git can show "
-                        f"{candidate_sha}:{GATE_RELATIVE} with paths = [...] "
-                        "inside main()."
-                    ),
-                    data={"reason": "watched_paths_unreadable"},
+                return _stop(
+                    name,
+                    f"Watched paths unreadable from {candidate_sha}:{GATE_RELATIVE}.",
+                    "git show must expose paths = [...] in gate main().",
+                    {"reason": "watched_paths_unreadable"},
                 )
 
             apply_run = ReleasePreflight.gh_api_json(
                 runner, f"repos/{REPOSITORY}/actions/runs/{terraform_apply_run_id}"
             )
-            # Mirror scripts/release_verified_candidate_gate.py:28-32.
             if (
                 apply_run.get("name") != "Terraform Apply"
                 or apply_run.get("path") != ".github/workflows/infra_apply_local.yml"
@@ -874,22 +755,17 @@ class ReleasePreflight:
                 or apply_run.get("event") != "workflow_dispatch"
                 or apply_run.get("status") != "completed"
             ):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        f"Run {terraform_apply_run_id} is not a successful "
-                        "workflow_dispatch Terraform Apply on master."
-                    ),
-                    fix="Supply --terraform-apply-run-id of a successful master Apply.",
+                return _stop(
+                    name,
+                    f"Run {terraform_apply_run_id} is not successful workflow_dispatch Apply on master.",
+                    "Supply --terraform-apply-run-id of a successful master Apply.",
                 )
             apply_sha = str(apply_run.get("head_sha") or "")
             if not SHA.fullmatch(apply_sha):
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Terraform Apply run is missing a valid head SHA.",
-                    fix="Re-run Terraform Apply on master and pass the new run id.",
+                return _stop(
+                    name,
+                    "Terraform Apply run lacks valid head SHA.",
+                    "Re-run Terraform Apply on master.",
                 )
 
             ancestor = ReleasePreflight.run(
@@ -897,72 +773,47 @@ class ReleasePreflight:
                 ["git", "merge-base", "--is-ancestor", apply_sha, candidate_sha],
             )
             if ancestor.returncode != 0:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        f"Terraform Apply commit {apply_sha} is not an ancestor of "
-                        f"candidate {candidate_sha}."
-                    ),
-                    fix="Terraform Plan and Apply needed first",
-                    data={
+                return _stop(
+                    name,
+                    f"Apply commit {apply_sha} not ancestor of candidate {candidate_sha}.",
+                    "Terraform Plan and Apply needed first",
+                    {
                         "terraform_apply_run_id": terraform_apply_run_id,
                         "apply_sha": apply_sha,
                     },
                 )
-
             changed = ReleasePreflight.git_diff_names(
                 runner, apply_sha, candidate_sha, watched_paths
             )
             if changed:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Watched production paths changed after Terraform Apply "
-                        f"{terraform_apply_run_id} ({apply_sha}): "
-                        + ", ".join(changed)
-                        + "."
-                    ),
-                    fix="Terraform Plan and Apply needed first",
-                    data={
+                return _stop(
+                    name,
+                    f"Watched paths changed after Apply {terraform_apply_run_id}: "
+                    + ", ".join(changed)
+                    + ".",
+                    "Terraform Plan and Apply needed first",
+                    {
                         "terraform_apply_run_id": terraform_apply_run_id,
                         "apply_sha": apply_sha,
                         "changed_paths": changed,
                     },
                 )
-
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail=(
-                    f"No watched-path drift since Terraform Apply "
-                    f"{terraform_apply_run_id} ({apply_sha}). "
-                    + TERRAFORM_SETTINGS_NOTICE
-                ),
-                data={
+            return _pass(
+                name,
+                f"No watched-path drift since Apply {terraform_apply_run_id} ({apply_sha}). "
+                + TERRAFORM_SETTINGS_NOTICE,
+                {
                     "terraform_apply_run_id": terraform_apply_run_id,
                     "apply_sha": apply_sha,
                     "terraform_settings_notice": TERRAFORM_SETTINGS_NOTICE,
                 },
             )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            json.JSONDecodeError,
-            OSError,
-        ) as exc:
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Watched-path check failed.",
-                fix="Terraform Plan and Apply needed first",
-                data={
-                    "reason": "preflight_command_or_payload_error",
-                    "error": type(exc).__name__,
-                },
+        except SAFE_EXC as exc:
+            return _stop_exc(
+                name,
+                "Watched-path check failed.",
+                "Terraform Plan and Apply needed first",
+                error=type(exc).__name__,
             )
 
     @staticmethod
@@ -1040,18 +891,11 @@ class ReleasePreflight:
                 ],
             )
             if secret_list.returncode != 0:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Could not list production migration job secret names "
-                        "(read-only)."
-                    ),
-                    fix=(
-                        "Ensure az can list secret names on cosmaneura-prod-migrate "
-                        "without values, then retry."
-                    ),
-                    data={
+                return _stop(
+                    name,
+                    "Could not list migration job secret names (read-only).",
+                    "az secret list on cosmaneura-prod-migrate must succeed without values.",
+                    {
                         "missing_github_secrets": missing_github,
                         "missing_azure_identity_names": missing_azure,
                     },
@@ -1066,14 +910,10 @@ class ReleasePreflight:
             }
             for row in rows:
                 if isinstance(row, dict) and row.get("value"):
-                    return CheckResult(
-                        name=name,
-                        status="STOP",
-                        detail=(
-                            "Secret list unexpectedly included values; refusing to "
-                            "continue rather than risk printing them."
-                        ),
-                        fix="Re-run secret listing without value projection.",
+                    return _stop(
+                        name,
+                        "Secret list included values; refusing to risk printing them.",
+                        "Re-run secret listing without value projection.",
                     )
             missing_job = [
                 secret
@@ -1096,43 +936,25 @@ class ReleasePreflight:
                     parts.append(
                         "migration job secret names missing: " + ", ".join(missing_job)
                     )
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="; ".join(parts) + ".",
-                    fix=(
-                        "Add the missing names (values never pasted here). Azure "
-                        "identity may live as vars.X or secrets.X."
-                    ),
-                    data={
+                return _stop(
+                    name,
+                    "; ".join(parts) + ".",
+                    "Add missing names (values never pasted). Azure identity: vars or secrets.",
+                    {
                         "missing_github_secrets": missing_github,
                         "missing_azure_identity_names": missing_azure,
                         "missing_migration_secret_names": missing_job,
                     },
                 )
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail=(
-                    "Required GitHub secret names and Azure identity names "
-                    "(vars|secrets) plus migration job secret names are present "
-                    "(values not read)."
-                ),
+            return _pass(
+                name,
+                "Required GitHub/Azure identity names and migration secret names present.",
             )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            json.JSONDecodeError,
-            OSError,
-        ):
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Secret name presence check failed.",
-                fix="Fix gh/az read access to secret/variable name listings and retry.",
-                data={"reason": "preflight_command_or_payload_error"},
+        except SAFE_EXC:
+            return _stop_exc(
+                name,
+                "Secret name presence check failed.",
+                "Fix gh/az read access to name listings.",
             )
 
     @staticmethod
@@ -1143,43 +965,29 @@ class ReleasePreflight:
                 runner, ["az", "account", "show", "-o", "json"]
             )
             if account.returncode != 0:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="az account show failed; Azure CLI is not ready for reconcile.",
-                    fix=(
-                        "Run az login (or restore the release identity) so "
-                        "`az account show` succeeds, then retry."
-                    ),
+                return _stop(
+                    name,
+                    "az account show failed.",
+                    "Run az login so account show succeeds.",
                 )
             try:
                 payload = json.loads(account.stdout or "{}")
             except json.JSONDecodeError:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="az account show returned unreadable JSON.",
-                    fix="Repair the Azure CLI account context and retry.",
+                return _stop(
+                    name,
+                    "az account show returned unreadable JSON.",
+                    "Repair Azure CLI account context.",
                 )
             if not isinstance(payload, dict):
                 raise TypeError("account show payload")
             subscription = str(payload.get("id") or "")
             if subscription != EXPECTED_SUBSCRIPTION_ID:
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Azure CLI subscription does not match the expected production "
-                        f"subscription ({EXPECTED_SUBSCRIPTION_ID})."
-                    ),
-                    fix=(
-                        f"az account set --subscription {EXPECTED_SUBSCRIPTION_ID} "
-                        "and retry before Release."
-                    ),
-                    data={"observed_subscription": subscription},
+                return _stop(
+                    name,
+                    f"Subscription {subscription!r} != expected {EXPECTED_SUBSCRIPTION_ID}.",
+                    f"az account set --subscription {EXPECTED_SUBSCRIPTION_ID} and retry.",
+                    {"observed_subscription": subscription},
                 )
-
-            # Query expiresOn only — access token never enters stdout.
             token = ReleasePreflight.run(
                 runner,
                 [
@@ -1195,42 +1003,22 @@ class ReleasePreflight:
                 ],
             )
             if token.returncode != 0 or not (token.stdout or "").strip():
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "az account get-access-token failed; cannot obtain an ARM token "
-                        "for database_url_cutover reconcile."
-                    ),
-                    fix=(
-                        "Restore credentials so get-access-token succeeds (do not paste "
-                        "tokens). Then retry the preflight."
-                    ),
+                return _stop(
+                    name,
+                    "az get-access-token failed for ARM reconcile probe.",
+                    "Restore credentials (do not paste tokens) and retry.",
                 )
             expires_on = (token.stdout or "").strip()
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail=(
-                    "Azure account, subscription, and access-token expiry probe "
-                    f"succeeded (expiresOn={expires_on}); token value not read."
-                ),
-                data={"expiresOn": expires_on},
+            return _pass(
+                name,
+                f"Azure ready; expiresOn={expires_on} (token value not read).",
+                {"expiresOn": expires_on},
             )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            json.JSONDecodeError,
-            OSError,
-        ):
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Azure identity check failed.",
-                fix="Repair az login / subscription context and retry.",
-                data={"reason": "preflight_command_or_payload_error"},
+        except SAFE_EXC:
+            return _stop_exc(
+                name,
+                "Azure identity check failed.",
+                "Repair az login / subscription context.",
             )
 
     @staticmethod
@@ -1254,11 +1042,10 @@ class ReleasePreflight:
                 ],
             )
             if show.returncode != 0 or not (show.stdout or "").strip():
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail="Could not read staging public env for STRIPE_BILLING_ENABLED.",
-                    fix="Confirm az can show cosmaneura-staging-app public env, then retry.",
+                return _stop(
+                    name,
+                    "Could not read staging public env for STRIPE_BILLING_ENABLED.",
+                    "Confirm az can show cosmaneura-staging-app env.",
                 )
             rows = json.loads(show.stdout)
             if not isinstance(rows, list):
@@ -1272,39 +1059,18 @@ class ReleasePreflight:
             }
             flag = public.get("STRIPE_BILLING_ENABLED")
             if str(flag).lower() != "true":
-                return CheckResult(
-                    name=name,
-                    status="STOP",
-                    detail=(
-                        "Staging STRIPE_BILLING_ENABLED is not true; live checkout "
-                        "cannot be validated on staging."
-                    ),
-                    fix=(
-                        "Turn staging billing on through the staging configuration "
-                        "path, redeploy staging, then retry."
-                    ),
-                    data={"STRIPE_BILLING_ENABLED": flag},
+                return _stop(
+                    name,
+                    "STRIPE_BILLING_ENABLED is not true on staging.",
+                    "Turn staging billing on and redeploy.",
+                    {"STRIPE_BILLING_ENABLED": flag},
                 )
-            return CheckResult(
-                name=name,
-                status="PASS",
-                detail="Staging STRIPE_BILLING_ENABLED is true.",
-                data={"STRIPE_BILLING_ENABLED": flag},
-            )
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            json.JSONDecodeError,
-            OSError,
-        ):
-            return CheckResult(
-                name=name,
-                status="STOP",
-                detail="Staging billing check failed.",
-                fix="Fix az read access to staging public env and retry.",
-                data={"reason": "preflight_command_or_payload_error"},
+            return _pass(name, "Staging STRIPE_BILLING_ENABLED is true.", {"STRIPE_BILLING_ENABLED": flag})
+        except SAFE_EXC:
+            return _stop_exc(
+                name,
+                "Staging billing check failed.",
+                "Fix az read access to staging public env.",
             )
 
     @staticmethod
@@ -1349,7 +1115,6 @@ class ReleasePreflight:
             if check.status == "STOP" and check.fix:
                 suffix += f" Fix: {check.fix}."
             lines.append(f"[{check.status}] {check.name}{suffix}")
-        # Always print the Terraform-delivered settings notice explicitly.
         lines.append(f"NOTE: {TERRAFORM_SETTINGS_NOTICE}")
         lines.append("")
         if any(check.stopped for check in checks):
@@ -1357,7 +1122,6 @@ class ReleasePreflight:
         else:
             lines.append("RESULT: PASS (exit 0). John's ordered clicks:")
             for index, item in enumerate(list(clicks or ()), start=1):
-                # Unquoted values (L2).
                 lines.append(f"  {index}. {item['field']} = {item['value']}")
         return "\n".join(lines) + "\n"
 
@@ -1380,27 +1144,16 @@ class ReleasePreflight:
             terraform_apply_run_id, label="terraform_apply_run_id"
         )
         if apply_id is None:
-            return [
-                CheckResult(
-                    name="0. Inputs",
-                    status="STOP",
-                    detail="--terraform-apply-run-id is required.",
-                    fix="Pass the successful Terraform Apply run id.",
-                )
-            ], None
+            return [_stop("0. Inputs", "--terraform-apply-run-id is required.", "Pass successful Apply run id.")], None
         if recall_choice not in {
             "provider_signed_recall_callback_verified",
             "recall_callback_deferred_recall_off",
         }:
             return [
-                CheckResult(
-                    name="0. Inputs",
-                    status="STOP",
-                    detail="--recall-choice is required.",
-                    fix=(
-                        "Pass exactly one of provider_signed_recall_callback_verified "
-                        "or recall_callback_deferred_recall_off."
-                    ),
+                _stop(
+                    "0. Inputs",
+                    "--recall-choice is required.",
+                    "Pass provider_signed_recall_callback_verified or recall_callback_deferred_recall_off.",
                 )
             ], None
 

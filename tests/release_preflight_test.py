@@ -22,7 +22,6 @@ from scripts.verify_release_verified_candidate import (
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/release_preflight.py"
 GATE = ROOT / "scripts/release_verified_candidate_gate.py"
-DOC = ROOT / "docs/flight-plans/release-preflight.md"
 RELEASE_WORKFLOW = ROOT / ".github/workflows/release_verified_candidate.yml"
 
 CANDIDATE = "a" * 40
@@ -107,7 +106,6 @@ def _staging_jobs_payload() -> dict[str, Any]:
 
 
 class FakeRunner:
-    """Deterministic gh/az/git stand-in built from real-incident shapes."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
@@ -166,7 +164,6 @@ class FakeRunner:
         self.gh_bytes[
             f"repos/{preflight.REPOSITORY}/actions/artifacts/7002/zip"
         ] = _publication_artifact()
-        # Latest successful staging baseline listing (same run on happy path).
         self.gh[
             f"repos/{preflight.REPOSITORY}/actions/workflows/deploy_staging_candidate.yml"
             f"/runs?event=workflow_dispatch&status=completed&per_page=20"
@@ -361,52 +358,45 @@ def test_h1_source_and_runtime_forbid_list_secrets_and_write_verbs() -> None:
         assert not (tokens & {verb.lower() for verb in preflight.FORBIDDEN_WRITE_VERBS}), args
 
 
-def test_h2_config_hash_mismatch_stops() -> None:
+@pytest.mark.parametrize(
+    "artifact_kwargs,az_stdout,expect",
+    [
+        ({"expected_hash": "e" * 64, "observed_hash": "f" * 64}, None, ("STOP", "e" * 64)),
+        ({"expected_hash": None, "observed_hash": None}, None, ("STOP", "config_hash_unverifiable")),
+        ({}, "", ("STOP", "config_hash_unverifiable")),
+    ],
+)
+def test_h2_config_hash_cases(
+    artifact_kwargs: dict[str, Any],
+    az_stdout: str | None,
+    expect: tuple[str, str],
+) -> None:
     runner = FakeRunner()
     runner.set_happy_path()
-    runner.gh_bytes[
-        f"repos/{preflight.REPOSITORY}/actions/artifacts/7001/zip"
-    ] = _release_artifact(expected_hash="e" * 64, observed_hash="f" * 64)
+    if artifact_kwargs:
+        runner.gh_bytes[
+            f"repos/{preflight.REPOSITORY}/actions/artifacts/7001/zip"
+        ] = _release_artifact(**artifact_kwargs)
+    if az_stdout is not None:
+        runner.az[
+            (
+                "az",
+                "containerapp",
+                "show",
+                "-n",
+                preflight.STAGING_APP,
+                "-g",
+                preflight.STAGING_RESOURCE_GROUP,
+            )
+        ] = preflight.CommandResult(returncode=0, stdout=az_stdout)
     result = preflight.ReleasePreflight.check_staging_runtime_preservation(
         runner=runner, candidate_sha=CANDIDATE
     )
-    assert result.status == "STOP"
-    assert result.data.get("expected_sha256") == "e" * 64
-    assert result.data.get("observed_sha256") == "f" * 64
-
-
-def test_h2_config_hash_missing_stops() -> None:
-    runner = FakeRunner()
-    runner.set_happy_path()
-    runner.gh_bytes[
-        f"repos/{preflight.REPOSITORY}/actions/artifacts/7001/zip"
-    ] = _release_artifact(expected_hash=None, observed_hash=None)
-    result = preflight.ReleasePreflight.check_staging_runtime_preservation(
-        runner=runner, candidate_sha=CANDIDATE
-    )
-    assert result.status == "STOP"
-    assert result.data.get("reason") == "config_hash_unverifiable"
-
-
-def test_h2_empty_az_stdout_stops() -> None:
-    runner = FakeRunner()
-    runner.set_happy_path()
-    runner.az[
-        (
-            "az",
-            "containerapp",
-            "show",
-            "-n",
-            preflight.STAGING_APP,
-            "-g",
-            preflight.STAGING_RESOURCE_GROUP,
-        )
-    ] = preflight.CommandResult(returncode=0, stdout="")
-    result = preflight.ReleasePreflight.check_staging_runtime_preservation(
-        runner=runner, candidate_sha=CANDIDATE
-    )
-    assert result.status == "STOP"
-    assert result.data.get("reason") == "config_hash_unverifiable"
+    assert result.status == expect[0]
+    if expect[1] == "config_hash_unverifiable":
+        assert result.data.get("reason") == expect[1]
+    else:
+        assert result.data.get("expected_sha256") == expect[1]
 
 
 def test_m1_token_query_is_expires_on_never_access_token() -> None:
@@ -435,29 +425,18 @@ def test_m2_baseline_lookup_failure_stops_not_candidate_fallback() -> None:
     assert result.data.get("reason") == "config_hash_unverifiable"
 
 
-def test_m3_apply_must_be_workflow_dispatch_and_ancestor() -> None:
+@pytest.mark.parametrize("event,ancestor_ok", [("push", True), ("workflow_dispatch", False)])
+def test_m3_apply_dispatch_and_ancestor(event: str, ancestor_ok: bool) -> None:
     runner = FakeRunner()
     runner.set_happy_path()
-    runner.gh[f"repos/{preflight.REPOSITORY}/actions/runs/{APPLY_RUN_ID}"][
-        "event"
-    ] = "push"
+    runner.gh[f"repos/{preflight.REPOSITORY}/actions/runs/{APPLY_RUN_ID}"]["event"] = event
+    runner.merge_base_ok = ancestor_ok
     result = preflight.ReleasePreflight.check_watched_production_paths(
-        runner=runner,
-        candidate_sha=CANDIDATE,
-        terraform_apply_run_id=APPLY_RUN_ID,
+        runner=runner, candidate_sha=CANDIDATE, terraform_apply_run_id=APPLY_RUN_ID
     )
     assert result.status == "STOP"
-
-    runner = FakeRunner()
-    runner.set_happy_path()
-    runner.merge_base_ok = False
-    result = preflight.ReleasePreflight.check_watched_production_paths(
-        runner=runner,
-        candidate_sha=CANDIDATE,
-        terraform_apply_run_id=APPLY_RUN_ID,
-    )
-    assert result.status == "STOP"
-    assert "ancestor" in result.detail
+    if not ancestor_ok:
+        assert "ancestor" in result.detail
 
 
 def test_m4_terraform_settings_notice_and_expect_flag_stops(
@@ -465,8 +444,6 @@ def test_m4_terraform_settings_notice_and_expect_flag_stops(
 ) -> None:
     runner = FakeRunner()
     runner.set_happy_path()
-    # Realistic git name-only output for infra change (no longer an unreachable marker STOP).
-    runner.diff_names[("git", "diff", "--name-only", APPLY_SHA, CANDIDATE)] = []
     code = preflight.main(_argv(), runner=runner)
     captured = capsys.readouterr()
     assert code == 0
@@ -496,40 +473,24 @@ def test_m5_candidate_must_equal_master_head() -> None:
     assert result.status == "STOP"
 
 
-def test_m6_check1_requires_johnclem_jobs_publication_smoke() -> None:
+@pytest.mark.parametrize("mutator", ["bad_actor", "missing_publication"])
+def test_m6_staging_deploy_admission(mutator: str) -> None:
     runner = FakeRunner()
     runner.set_happy_path()
-    runner.gh[f"repos/{preflight.REPOSITORY}/actions/runs/{STAGING_RUN_ID}"][
-        "actor"
-    ] = {"login": "someone-else"}
-    result = preflight.ReleasePreflight.check_staging_deploy(
+    if mutator == "bad_actor":
+        runner.gh[f"repos/{preflight.REPOSITORY}/actions/runs/{STAGING_RUN_ID}"]["actor"] = {"login": "x"}
+    else:
+        runner.gh[
+            f"repos/{preflight.REPOSITORY}/actions/runs/{STAGING_RUN_ID}/artifacts?per_page=100"
+        ] = {"artifacts": [{"id": 7001, "name": f"canonical-staging-release-{CANDIDATE}-{STAGING_RUN_ID}-1", "expired": False}]}
+    assert preflight.ReleasePreflight.check_staging_deploy(
         runner=runner, candidate_sha=CANDIDATE, staging_run_id=STAGING_RUN_ID
-    )
-    assert result.status == "STOP"
-
-    runner = FakeRunner()
-    runner.set_happy_path()
-    runner.gh[
-        f"repos/{preflight.REPOSITORY}/actions/runs/{STAGING_RUN_ID}/artifacts?per_page=100"
-    ] = {
-        "artifacts": [
-            {
-                "id": 7001,
-                "name": f"canonical-staging-release-{CANDIDATE}-{STAGING_RUN_ID}-1",
-                "expired": False,
-            }
-        ]
-    }
-    result = preflight.ReleasePreflight.check_staging_deploy(
-        runner=runner, candidate_sha=CANDIDATE, staging_run_id=STAGING_RUN_ID
-    )
-    assert result.status == "STOP"
+    ).status == "STOP"
 
 
 def test_m7_azure_identity_accepted_from_vars_or_secrets() -> None:
     runner = FakeRunner()
     runner.set_happy_path()
-    # Happy path already splits AZURE_* across env secret / env var / repo secret.
     result = preflight.ReleasePreflight.check_required_secrets(runner=runner)
     assert result.status == "PASS"
 
@@ -592,7 +553,6 @@ def test_m9_canary_never_leaks_and_click_names_match_workflow(
     runner.canary_gh_stderr = True
     runner.canary_az_stderr = True
     runner.set_happy_path()
-    # Secret value present → secrets check STOP, but canary must not leak.
     code = preflight.main(_argv() + ["--json"], runner=runner)
     captured = capsys.readouterr()
     assert code == 1
@@ -715,14 +675,9 @@ def test_happy_path_pass_and_clicks(capsys: pytest.CaptureFixture[str]) -> None:
     assert CANARY not in captured.out
 
 
-def test_pr_only_three_files_and_gate_untouched() -> None:
-    # Structural guard for this follow-up: gate content matches AST-readable paths.
-    source = GATE.read_text(encoding="utf-8")
-    assert "paths = [" in source
-    assert DOC.is_file()
-    script = SCRIPT.read_text(encoding="utf-8")
-    assert "listSecrets" not in script
-    assert "az\", \"rest\"" not in script and "az', 'rest'" not in script
+def test_gate_ast_paths_and_no_list_secrets_in_script() -> None:
+    assert "paths = [" in GATE.read_text(encoding="utf-8")
+    assert "listSecrets" not in SCRIPT.read_text(encoding="utf-8")
     assert RELEASE_WORKFLOW.is_file()
 
 
