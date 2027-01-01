@@ -275,8 +275,7 @@ def test_automatic_activation_pin_matches_live_api_only_cohort() -> None:
     )
     assert _assignment_value(live, "enabled") == "true"
     assert (
-        _assignment_value(live, "practice_refs")
-        == f'"{LIVE_ACTIVATION_PRACTICE_REFS}"'
+        _assignment_value(live, "practice_refs") == f'"{LIVE_ACTIVATION_PRACTICE_REFS}"'
     )
     assert len(LIVE_ACTIVATION_PRACTICE_REFS.split(",")) == 8
     assert " " not in LIVE_ACTIVATION_PRACTICE_REFS
@@ -302,8 +301,7 @@ def test_automatic_activation_pin_matches_live_api_only_cohort() -> None:
     assert "scribe_activation_api_public_values" not in scheduler
 
     assert (
-        'entry.name == "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED"]) == "false"'
-        in secretless
+        'entry.name == "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED"]) == "false"' in secretless
     )
     assert 'entry.name == "SCRIBE_ACTIVATION_PRACTICE_REFS"]) == ""' in secretless
     assert LIVE_ACTIVATION_PRACTICE_REFS in secretless
