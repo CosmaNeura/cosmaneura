@@ -795,10 +795,6 @@ def test_apply_requires_operational_acknowledgements(
     )
 
 
-def _raise_os_error(*args: Any, **kwargs: Any) -> Any:
-    raise OSError("synthetic az missing")
-
-
 def _failed_az_result(*args: Any, **kwargs: Any) -> Any:
     class Result:
         returncode = 1
@@ -1152,7 +1148,6 @@ def test_deploy_sh_cutover_block_behaviour(tmp_path: Path, mode: str) -> None:
     jq_stub.chmod(0o755)
 
     if mode == "reversed_redirect_guard":
-        # Prove the behavioural harness fails closed when capture order is reversed.
         function = function.replace("2>&1 >/dev/null", ">/dev/null 2>&1", 1)
 
     script = textwrap.dedent(
@@ -1192,7 +1187,6 @@ def test_deploy_sh_cutover_block_behaviour(tmp_path: Path, mode: str) -> None:
     elif mode == "no_reason":
         assert "cutover_failed reason=unclassified exit=2" in result.stdout.splitlines()
     else:
-        # Reversed redirect discards stderr; fallback must appear and reason must not.
         assert "cutover_failed reason=unclassified exit=2" in result.stdout.splitlines()
         assert "cutover_failed reason=bundle_invalid" not in result.stdout
         assert ">/dev/null 2>&1" in function
@@ -1206,7 +1200,6 @@ def test_every_closed_reason_code_is_reachable(
     def record(code: str) -> None:
         observed[code] = code
 
-    # Direct raises / helpers covering the closed set.
     triggers: list[tuple[str, Callable[[], object]]] = []
 
     def add(code: str, fn: Callable[[], object]) -> None:
@@ -1499,7 +1492,6 @@ def test_every_closed_reason_code_is_reachable(
 
     add(cutover.CutoverReason.WORKLOAD_VERIFY_TIMEOUT, workload_verify_timeout)
 
-    # ARM shape codes
     def etag_missing() -> None:
         arm = cutover.ArmClient(
             "t", opener=lambda *a, **k: FakeResponse({"etag": None})
@@ -1789,7 +1781,6 @@ def test_every_closed_reason_code_is_reachable(
         finally:
             monkeypatch.undo()
 
-    # Main-emitted codes (including guards and unclassified).
     monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
     assert cutover.main([]) == 2
     assert (
