@@ -326,7 +326,13 @@ def _native_access_purpose(data: NativeCaptureRequest) -> Literal["process", "re
         data.action == "workflow_notes"
         and data.note_request is not None
         and data.note_request.action
-        in {"read", "templates", "template_preference", "save_status"}
+        in {
+            "read",
+            "templates",
+            "template_preference",
+            "save_status",
+            "source_refs",
+        }
     ):
         return "read"
     return "process"
@@ -759,6 +765,32 @@ async def execute_native_capture(
         if not capture_settings.notes_enabled:
             raise notes.CaptureNoteDisabled
         current()
+        if note.action == "source_refs":
+            assert note.note_id is not None
+            payload = notes.read_capture_note_source_refs(
+                caller=caller,
+                binding_ref=binding,
+                workspace_id=data.workspace_id,
+                expected_session_id=note.expected_session_id,
+                note_id=note.note_id,
+            )
+            check_async_capture_deadline()
+            current()
+            return {
+                "version": "1",
+                "action": data.action,
+                "actor_ref": data.expected_actor_ref,
+                "tenant_ref": data.expected_tenant_ref,
+                "result": {
+                    "contract_version": "1",
+                    "workspace_id": str(data.workspace_id),
+                    "binding_ref": binding,
+                    "request_nonce": str(data.request_nonce),
+                    "checked_at": datetime.now(UTC).isoformat(),
+                    "action": note.action,
+                    "source_refs": payload,
+                },
+            }
         if note.action == "templates":
             receipt = await notes.capture_note_templates(
                 caller=caller,

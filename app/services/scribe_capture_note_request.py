@@ -34,20 +34,29 @@ class NoteRequest(NoteScopeRequest):
         "save",
         "resolve",
         "save_status",
+        "source_refs",
     ]
+    note_id: str | None = Field(
+        default=None, pattern=r"^visit_note_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    )
     edit: note_edits.NoteEdit | None = None
     scratch_notes: ScratchNotes | None = None
 
     @model_validator(mode="after")
     def template_selection(self) -> NoteRequest:
-        if (self.action in {"templates", "template_preference"}) != (
-            self.schema_ref is None
-        ):
+        schema_free = self.action in {
+            "templates",
+            "template_preference",
+            "source_refs",
+        }
+        if schema_free != (self.schema_ref is None):
             raise ValueError("invalid_template_selection")
         if (self.action in {"save", "resolve", "save_status"}) != (
             self.edit is not None
         ):
             raise ValueError("invalid_note_edit_selection")
+        if (self.action == "source_refs") != (self.note_id is not None):
+            raise ValueError("invalid_source_refs_selection")
         if self.scratch_notes is not None and (
             self.action not in {"read", "prepare"}
             or self.scratch_notes.workspace_id != self.workspace_id
