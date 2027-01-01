@@ -7,6 +7,7 @@ import os
 import subprocess
 import textwrap
 import urllib.error
+from email.message import Message
 from pathlib import Path
 from typing import Any, Callable
 
@@ -368,8 +369,12 @@ def test_all_workload_cli_calls_pin_the_confirmed_subscription(
 
 
 class FakeResponse:
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self.payload = json.dumps(payload).encode()
+    def __init__(self, payload: dict[str, Any] | str) -> None:
+        self.payload = (
+            payload.encode()
+            if isinstance(payload, str)
+            else json.dumps(payload).encode()
+        )
 
     def __enter__(self) -> FakeResponse:
         return self
@@ -803,7 +808,6 @@ def _failed_az_result(*args: Any, **kwargs: Any) -> Any:
     return Result()
 
 
-
 def _subscription() -> str:
     return "00000000-0000-0000-0000-000000000000"
 
@@ -840,9 +844,7 @@ def test_arm_read_connection_reset_maps_to_arm_read_failed() -> None:
         def read(self) -> bytes:
             raise ConnectionResetError("synthetic connection reset")
 
-    arm = cutover.ArmClient(
-        "opaque-token", opener=lambda *a, **k: ResetResponse()
-    )
+    arm = cutover.ArmClient("opaque-token", opener=lambda *a, **k: ResetResponse())
     with pytest.raises(cutover.CutoverError) as caught:
         arm.request(
             "PATCH",
@@ -908,9 +910,7 @@ def test_main_token_failed_and_bundle_invalid(
     assert "SYNTHETIC-SECRET-canary-123" not in captured.err
 
     monkeypatch.setattr(cutover.sys, "stdin", io.StringIO("{not-json"))
-    assert (
-        cutover.main([*_confirm_args(), "--reconcile-migration-secrets-stdin"]) == 1
-    )
+    assert cutover.main([*_confirm_args(), "--reconcile-migration-secrets-stdin"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.strip() == (
@@ -1001,7 +1001,7 @@ def test_arm_httperror_canary_never_leaks(
             url="https://management.azure.com/synthetic",
             code=500,
             msg="server error",
-            hdrs=None,
+            hdrs=Message(),
             fp=body,
         )
 
@@ -1054,10 +1054,10 @@ def test_list_secrets_canary_payload_never_leaks(
 def test_stdin_bundle_canary_url_never_leaks(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cutover.sys, "stdin", io.StringIO(json.dumps({"database-url-v2": CANARY_URL})))
-    assert (
-        cutover.main([*_confirm_args(), "--reconcile-migration-secrets-stdin"]) == 1
+    monkeypatch.setattr(
+        cutover.sys, "stdin", io.StringIO(json.dumps({"database-url-v2": CANARY_URL}))
     )
+    assert cutover.main([*_confirm_args(), "--reconcile-migration-secrets-stdin"]) == 1
     captured = capsys.readouterr()
     combined = captured.out + captured.err
     assert captured.err.strip() == (
@@ -1151,11 +1151,9 @@ def test_deploy_sh_cutover_block_behaviour(tmp_path: Path, mode: str) -> None:
     jq_stub.write_text("#!/bin/bash\ncat >/dev/null\necho '{{}}'\n", encoding="utf-8")
     jq_stub.chmod(0o755)
 
-    redirect = "2>&1 >/dev/null"
     if mode == "reversed_redirect_guard":
         # Prove the behavioural harness fails closed when capture order is reversed.
         function = function.replace("2>&1 >/dev/null", ">/dev/null 2>&1", 1)
-        redirect = ">/dev/null 2>&1"
 
     script = textwrap.dedent(
         f"""\
@@ -1197,7 +1195,7 @@ def test_deploy_sh_cutover_block_behaviour(tmp_path: Path, mode: str) -> None:
         # Reversed redirect discards stderr; fallback must appear and reason must not.
         assert "cutover_failed reason=unclassified exit=2" in result.stdout.splitlines()
         assert "cutover_failed reason=bundle_invalid" not in result.stdout
-        assert redirect == ">/dev/null 2>&1"
+        assert ">/dev/null 2>&1" in function
 
 
 def test_every_closed_reason_code_is_reachable(
@@ -1209,9 +1207,9 @@ def test_every_closed_reason_code_is_reachable(
         observed[code] = code
 
     # Direct raises / helpers covering the closed set.
-    triggers: list[tuple[str, Callable[[], None]]] = []
+    triggers: list[tuple[str, Callable[[], object]]] = []
 
-    def add(code: str, fn: Callable[[], None]) -> None:
+    def add(code: str, fn: Callable[[], object]) -> None:
         triggers.append((code, fn))
 
     add(
@@ -1244,7 +1242,7 @@ def test_every_closed_reason_code_is_reachable(
     add(
         cutover.CutoverReason.ARM_RESPONSE_INVALID,
         lambda: cutover.ArmClient(
-            "t", opener=lambda *a, **k: FakeResponse("not-json")  # type: ignore[arg-type]
+            "t", opener=lambda *a, **k: FakeResponse("not-json")
         ).request("GET", "/subscriptions/x"),
     )
     add(
@@ -1274,6 +1272,7 @@ def test_every_closed_reason_code_is_reachable(
         cutover.CutoverReason.VERSIONED_URL_MISSING,
         lambda: cutover.read_database_url(env_name="MISSING_URL", from_stdin=False),
     )
+
     def source_invalid() -> None:
         monkeypatch.setenv("BOTH_URL", "x")
         cutover.read_database_url(env_name="BOTH_URL", from_stdin=True)
@@ -1320,12 +1319,12 @@ def test_every_closed_reason_code_is_reachable(
         class PsycopgError(Exception):
             pass
 
-        fake.Error = PsycopgError  # type: ignore[attr-defined]
+        setattr(fake, "Error", PsycopgError)
 
         def connect(*a: Any, **k: Any) -> Any:
             raise PsycopgError("synthetic")
 
-        fake.connect = connect  # type: ignore[attr-defined]
+        setattr(fake, "connect", connect)
         monkeypatch.setitem(__import__("sys").modules, "psycopg", fake)
         cutover.verify_database_login(
             "postgresql://x",
@@ -1463,7 +1462,12 @@ def test_every_closed_reason_code_is_reachable(
             cutover.subprocess,
             "run",
             lambda *a, **k: _az_json_result(
-                {"properties": {"provisioningState": "Failed", "runningState": "Failed"}}
+                {
+                    "properties": {
+                        "provisioningState": "Failed",
+                        "runningState": "Failed",
+                    }
+                }
             ),
         )
         monkeypatch.setattr(cutover.time, "monotonic", lambda: 0.0)
@@ -1600,19 +1604,23 @@ def test_every_closed_reason_code_is_reachable(
 
     add(
         cutover.CutoverReason.RECONCILE_EMPTY,
-        lambda: cutover.ArmClient("t", opener=lambda *a, **k: FakeResponse({})).reconcile_secret_values(
-            "/x", replacements={}, required_names=set()
-        ),
+        lambda: cutover.ArmClient(
+            "t", opener=lambda *a, **k: FakeResponse({})
+        ).reconcile_secret_values("/x", replacements={}, required_names=set()),
     )
     add(
         cutover.CutoverReason.RECONCILE_INVALID,
-        lambda: cutover.ArmClient("t", opener=lambda *a, **k: FakeResponse({})).reconcile_secret_values(
+        lambda: cutover.ArmClient(
+            "t", opener=lambda *a, **k: FakeResponse({})
+        ).reconcile_secret_values(
             "/x", replacements={"BAD NAME": "x"}, required_names={"database-url"}
         ),
     )
     add(
         cutover.CutoverReason.ROLLBACK_SECRET_PROTECTED,
-        lambda: cutover.ArmClient("t", opener=lambda *a, **k: FakeResponse({})).reconcile_secret_values(
+        lambda: cutover.ArmClient(
+            "t", opener=lambda *a, **k: FakeResponse({})
+        ).reconcile_secret_values(
             "/x", replacements={"database-url": "x"}, required_names={"database-url"}
         ),
     )
@@ -1784,7 +1792,9 @@ def test_every_closed_reason_code_is_reachable(
     # Main-emitted codes (including guards and unclassified).
     monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
     assert cutover.main([]) == 2
-    assert capsys.readouterr().err.strip() == "cutover_failed reason=subscription_missing"
+    assert (
+        capsys.readouterr().err.strip() == "cutover_failed reason=subscription_missing"
+    )
     record(cutover.CutoverReason.SUBSCRIPTION_MISSING)
 
     assert (
@@ -1806,7 +1816,10 @@ def test_every_closed_reason_code_is_reachable(
     )
     record(cutover.CutoverReason.SECRET_NAMES_NOT_DISTINCT)
 
-    assert cutover.main(["--subscription-id", _subscription(), "--timeout-seconds", "1"]) == 2
+    assert (
+        cutover.main(["--subscription-id", _subscription(), "--timeout-seconds", "1"])
+        == 2
+    )
     assert capsys.readouterr().err.strip() == "cutover_failed reason=timeout_invalid"
     record(cutover.CutoverReason.TIMEOUT_INVALID)
 
@@ -1844,27 +1857,28 @@ def test_every_closed_reason_code_is_reachable(
     record(cutover.CutoverReason.UNCLASSIFIED)
 
     monkeypatch.setattr(cutover, "azure_account_subscription", lambda: _subscription())
-    monkeypatch.setattr(
-        cutover, "read_migration_secret_bundle", lambda stream: None  # type: ignore[arg-type, return-value]
-    )
+
+    def missing_bundle(stream: Any) -> dict[str, str] | None:
+        return None
+
+    monkeypatch.setattr(cutover, "read_migration_secret_bundle", missing_bundle)
     monkeypatch.setattr(
         cutover, "validate_migration_secret_bundle", lambda *a, **k: None
     )
     monkeypatch.setattr(
         cutover.ArmClient, "from_azure_cli", classmethod(lambda cls: FakeArm())
     )
-    assert (
-        cutover.main([*_confirm_args(), "--reconcile-migration-secrets-stdin"]) == 1
-    )
+    assert cutover.main([*_confirm_args(), "--reconcile-migration-secrets-stdin"]) == 1
     assert (
         capsys.readouterr().err.strip()
         == "cutover_failed reason=migration_secrets_not_loaded"
     )
     record(cutover.CutoverReason.MIGRATION_SECRETS_NOT_LOADED)
 
-    monkeypatch.setattr(
-        cutover, "read_database_url", lambda **k: None  # type: ignore[return-value]
-    )
+    def missing_url(**kwargs: Any) -> str | None:
+        return None
+
+    monkeypatch.setattr(cutover, "read_database_url", missing_url)
     monkeypatch.setattr(cutover, "validate_database_url", lambda *a, **k: None)
     monkeypatch.setattr(cutover, "verify_database_login", lambda *a, **k: None)
     assert (
@@ -1951,4 +1965,3 @@ def test_docs_mention_stderr_reason_line() -> None:
     )
     assert "cutover_failed reason=<code>" in docs
     assert "stderr" in docs
-
