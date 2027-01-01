@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -168,7 +169,7 @@ class FakeRunner:
             stdout=json.dumps({"value": [{"name": "database-url"}, {"name": "database-url-v2"}]}),
         )
 
-    def __call__(self, argv: list[str] | tuple[str, ...]) -> preflight.CommandResult:
+    def __call__(self, argv: Sequence[str]) -> preflight.CommandResult:
         args = tuple(argv)
         self.calls.append(args)
         if args and args[0] == "gh" and args[1] == "api":

@@ -116,11 +116,17 @@ def _default_runner(argv: Sequence[str]) -> CommandResult:
     )
     if binary:
         raw = completed.stdout or b""
+        stdout_bytes = bytes(raw) if isinstance(raw, (bytes, bytearray)) else None
+        stderr_raw = completed.stderr or b""
         return CommandResult(
             returncode=completed.returncode,
             stdout="",
-            stderr=(completed.stderr or b"").decode("utf-8", errors="replace"),
-            stdout_bytes=raw if isinstance(raw, (bytes, bytearray)) else None,
+            stderr=(
+                stderr_raw.decode("utf-8", errors="replace")
+                if isinstance(stderr_raw, (bytes, bytearray))
+                else str(stderr_raw)
+            ),
+            stdout_bytes=stdout_bytes,
         )
     return CommandResult(
         returncode=completed.returncode,
@@ -1010,8 +1016,8 @@ class ReleasePreflight:
             lines.append("RESULT: STOP (exit 1). Do not ask John to Release yet.")
         else:
             lines.append("RESULT: PASS (exit 0). John's ordered clicks:")
-            assert clicks is not None
-            for index, item in enumerate(clicks, start=1):
+            ordered = list(clicks or ())
+            for index, item in enumerate(ordered, start=1):
                 lines.append(f"  {index}. {item['field']} = {item['value']!r}")
         return "\n".join(lines) + "\n"
 
