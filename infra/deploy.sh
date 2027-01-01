@@ -285,21 +285,31 @@ run_migrations() {
 	# JSON subset is passed on stdin to the ARM reconciler.  The known-good
 	# database-url value is not read from ENV_JSON or replaced; the reconciler
 	# requires that rollback secret to remain present.
-	if ! printf '%s' "$ENV_JSON" |
-		jq -c '
-			if .DATABASE_URL_V2_ENABLED == "true"
-			 then {"database-url-v2": .DATABASE_URL_V2}
-			 else {}
-			 end
-		' |
-		python "$SCRIPT_DIR/database_url_cutover.py" \
-			--subscription-id "$AZURE_SUBSCRIPTION_ID" \
-			--resource-group "$RESOURCE_GROUP" \
-			--confirm-subscription "$AZURE_SUBSCRIPTION_ID" \
-			--confirm-resource-group "$RESOURCE_GROUP" \
-			--selected-secret-name "$DATABASE_SECRET_NAME" \
-			--reconcile-migration-secrets-stdin; then
+	# Capture only stderr from the cutover operator so a fixed reason code can
+	# be re-echoed without ever printing secret values or raw az/ARM output.
+	local cutover_rc=0
+	local cutover_stderr
+	cutover_stderr="$(
+		printf '%s' "$ENV_JSON" |
+			jq -c '
+				if .DATABASE_URL_V2_ENABLED == "true"
+				 then {"database-url-v2": .DATABASE_URL_V2}
+				 else {}
+				 end
+			' |
+			python "$SCRIPT_DIR/database_url_cutover.py" \
+				--subscription-id "$AZURE_SUBSCRIPTION_ID" \
+				--resource-group "$RESOURCE_GROUP" \
+				--confirm-subscription "$AZURE_SUBSCRIPTION_ID" \
+				--confirm-resource-group "$RESOURCE_GROUP" \
+				--selected-secret-name "$DATABASE_SECRET_NAME" \
+				--reconcile-migration-secrets-stdin 2>&1 >/dev/null
+	)" || cutover_rc=$?
+	if [[ "$cutover_rc" -ne 0 ]]; then
 		echo "Failed to reconcile migration database secrets."
+		if [[ "$cutover_stderr" =~ ^cutover_failed\ reason=[a-z0-9_]+$ ]]; then
+			echo "$cutover_stderr"
+		fi
 		return 1
 	fi
 

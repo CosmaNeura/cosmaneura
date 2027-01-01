@@ -41,8 +41,79 @@ SUBSCRIPTION_RE = re.compile(
 )
 
 
+class CutoverReason:
+    """Closed set of fixed, safe cutover failure reason codes."""
+
+    AZ_ACCOUNT_SHOW_FAILED = "az_account_show_failed"
+    SUBSCRIPTION_MISMATCH = "subscription_mismatch"
+    TOKEN_FAILED = "token_failed"
+    TOKEN_EMPTY = "token_empty"
+    ARM_READ_FAILED = "arm_read_failed"
+    ARM_RESPONSE_INVALID = "arm_response_invalid"
+    ARM_WRITE_FAILED = "arm_write_failed"
+    ETAG_MISSING = "etag_missing"
+    DUPLICATE_SECRET_NAMES = "duplicate_secret_names"
+    ROLLBACK_SECRET_MISSING = "rollback_secret_missing"
+    VERSIONED_SECRET_CONFLICT = "versioned_secret_conflict"
+    UPSERT_VERIFY_TIMEOUT = "upsert_verify_timeout"
+    RECONCILE_EMPTY = "reconcile_empty"
+    RECONCILE_INVALID = "reconcile_invalid"
+    ROLLBACK_SECRET_PROTECTED = "rollback_secret_protected"
+    NON_VALUE_SECRET = "non_value_secret"
+    RECONCILE_TIMEOUT = "reconcile_timeout"
+    BUNDLE_INVALID = "bundle_invalid"
+    SELECTED_SECRET_INVALID = "selected_secret_invalid"
+    SELECTED_SECRET_UNAVAILABLE = "selected_secret_unavailable"
+    VERSIONED_URL_INVALID = "versioned_url_invalid"
+    VERSIONED_URL_MISSING = "versioned_url_missing"
+    VERSIONED_URL_SOURCE_INVALID = "versioned_url_source_invalid"
+    DATABASE_VERIFY_TARGET_INVALID = "database_verify_target_invalid"
+    PSYCOPG_UNAVAILABLE = "psycopg_unavailable"
+    DATABASE_VERIFY_FAILED = "database_verify_failed"
+    WORKLOAD_SHOW_FAILED = "workload_show_failed"
+    WORKLOAD_JSON_INVALID = "workload_json_invalid"
+    WORKLOAD_TEMPLATE_INVALID = "workload_template_invalid"
+    WORKLOAD_SECRET_CONFIG_INVALID = "workload_secret_config_invalid"
+    SELECTED_SECRET_MISSING = "selected_secret_missing"
+    WORKLOAD_UPDATE_FAILED = "workload_update_failed"
+    REVISION_MISSING = "revision_missing"
+    REVISION_SHOW_FAILED = "revision_show_failed"
+    REVISION_JSON_INVALID = "revision_json_invalid"
+    REVISION_FAILED = "revision_failed"
+    WORKLOAD_VERIFY_TIMEOUT = "workload_verify_timeout"
+    PREFLIGHT_STATE_INVALID = "preflight_state_invalid"
+    MIGRATION_WORKLOAD_INVALID = "migration_workload_invalid"
+    UNKNOWN_SECRET = "unknown_secret"
+    CUTOVER_ROLLED_BACK = "cutover_rolled_back"
+    CUTOVER_ROLLBACK_INCOMPLETE = "cutover_rollback_incomplete"
+    ROLLBACK_STATE_INVALID = "rollback_state_invalid"
+    ROLLBACK_INCOMPLETE = "rollback_incomplete"
+    MIGRATION_SECRETS_NOT_LOADED = "migration_secrets_not_loaded"
+    VERSIONED_URL_NOT_LOADED = "versioned_url_not_loaded"
+
+    @classmethod
+    def all(cls) -> frozenset[str]:
+        return frozenset(
+            value
+            for name, value in vars(cls).items()
+            if name.isupper() and isinstance(value, str)
+        )
+
+
 class CutoverError(RuntimeError):
-    """A sanitized, operator-actionable cutover failure."""
+    """A sanitized, operator-actionable cutover failure with a fixed reason code."""
+
+    def __init__(self, code: str, message: str | None = None) -> None:
+        if code not in CutoverReason.all():
+            raise ValueError("unknown cutover reason code")
+        self.code = code
+        super().__init__(message if message is not None else code)
+
+
+def emit_cutover_failure(error: CutoverError) -> None:
+    """Print exactly one safe failure line naming the fixed reason code."""
+
+    print(f"cutover_failed reason={error.code}", file=sys.stderr)
 
 
 @dataclass(frozen=True)
@@ -92,7 +163,7 @@ WORKLOADS = (
 )
 
 
-def _run_az(arguments: Sequence[str]) -> str:
+def _run_az(arguments: Sequence[str], *, failure_code: str) -> str:
     command = ["az", *arguments, "--only-show-errors"]
     subprocess_environment = os.environ.copy()
     # An operator may have just run database_role.py in the same shell, where
@@ -112,11 +183,12 @@ def _run_az(arguments: Sequence[str]) -> str:
             env=subprocess_environment,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        raise CutoverError("Azure CLI invocation failed") from error
+        # Never surface subprocess text; only the fixed caller-supplied code.
+        raise CutoverError(failure_code, "Azure CLI invocation failed") from error
     if result.returncode != 0:
         # Azure diagnostics can include resource configuration.  Do not echo
         # raw stdout/stderr from a credential rotation command.
-        raise CutoverError("Azure CLI returned a failure")
+        raise CutoverError(failure_code, "Azure CLI returned a failure")
     return result.stdout.strip()
 
 
@@ -130,7 +202,7 @@ class ArmClient:
         opener: Callable[..., Any] = urllib.request.urlopen,
     ) -> None:
         if not token:
-            raise CutoverError("Azure access token is empty")
+            raise CutoverError(CutoverReason.TOKEN_EMPTY, "Azure access token is empty")
         self._token = token
         self._opener = opener
 
@@ -146,7 +218,8 @@ class ArmClient:
                 "accessToken",
                 "--output",
                 "tsv",
-            )
+            ),
+            failure_code=CutoverReason.TOKEN_FAILED,
         )
         return cls(token)
 
@@ -176,15 +249,28 @@ class ArmClient:
             with self._opener(request, timeout=120) as response:
                 payload = response.read()
         except (urllib.error.URLError, TimeoutError) as error:
-            raise CutoverError("ARM request failed") from error
+            # Never surface HTTP/ARM diagnostics; classify only by operation kind.
+            if method == "GET" or action == "listSecrets":
+                raise CutoverError(
+                    CutoverReason.ARM_READ_FAILED, "ARM request failed"
+                ) from error
+            raise CutoverError(
+                CutoverReason.ARM_WRITE_FAILED, "ARM request failed"
+            ) from error
         if not payload:
             return {}
         try:
             parsed = json.loads(payload)
         except json.JSONDecodeError as error:
-            raise CutoverError("ARM returned an invalid response") from error
+            raise CutoverError(
+                CutoverReason.ARM_RESPONSE_INVALID,
+                "ARM returned an invalid response",
+            ) from error
         if not isinstance(parsed, dict):
-            raise CutoverError("ARM returned an unexpected response")
+            raise CutoverError(
+                CutoverReason.ARM_RESPONSE_INVALID,
+                "ARM returned an unexpected response",
+            )
         return parsed
 
     def get_resource(self, resource_id: str) -> dict[str, Any]:
@@ -194,11 +280,17 @@ class ArmClient:
         response = self.request("POST", resource_id, action="listSecrets")
         values = response.get("value")
         if not isinstance(values, list):
-            raise CutoverError("ARM secret response is missing its value list")
+            raise CutoverError(
+                CutoverReason.ARM_RESPONSE_INVALID,
+                "ARM secret response is missing its value list",
+            )
         secrets: list[dict[str, Any]] = []
         for value in values:
             if not isinstance(value, dict) or not isinstance(value.get("name"), str):
-                raise CutoverError("ARM returned an invalid secret entry")
+                raise CutoverError(
+                    CutoverReason.ARM_RESPONSE_INVALID,
+                    "ARM returned an invalid secret entry",
+                )
             secrets.append(value)
         return secrets
 
@@ -213,13 +305,18 @@ class ArmClient:
         resource = self.get_resource(resource_id)
         etag = resource.get("etag")
         if not isinstance(etag, str) or not etag:
-            raise CutoverError("resource ETag is missing")
+            raise CutoverError(CutoverReason.ETAG_MISSING, "resource ETag is missing")
         secrets = self.list_secrets(resource_id)
         by_name = {entry["name"]: entry for entry in secrets}
         if len(by_name) != len(secrets):
-            raise CutoverError("resource has duplicate secret names")
+            raise CutoverError(
+                CutoverReason.DUPLICATE_SECRET_NAMES,
+                "resource has duplicate secret names",
+            )
         if old_name not in by_name:
-            raise CutoverError("old rollback secret is missing")
+            raise CutoverError(
+                CutoverReason.ROLLBACK_SECRET_MISSING, "old rollback secret is missing"
+            )
         existing = by_name.get(new_name)
         if existing is not None:
             existing_value = existing.get("value")
@@ -227,7 +324,8 @@ class ArmClient:
                 existing_value, new_value
             ):
                 raise CutoverError(
-                    "versioned secret already exists with a different value"
+                    CutoverReason.VERSIONED_SECRET_CONFLICT,
+                    "versioned secret already exists with a different value",
                 )
             return
         secrets.append({"name": new_name, "value": new_value})
@@ -249,7 +347,9 @@ class ArmClient:
                 ):
                     return
             time.sleep(2)
-        raise CutoverError("secret upsert verification timed out")
+        raise CutoverError(
+            CutoverReason.UPSERT_VERIFY_TIMEOUT, "secret upsert verification timed out"
+        )
 
     def reconcile_secret_values(
         self,
@@ -268,27 +368,43 @@ class ArmClient:
 
         required = required_names or set()
         if not replacements and not required:
-            raise CutoverError("database secret reconciliation is empty")
+            raise CutoverError(
+                CutoverReason.RECONCILE_EMPTY, "database secret reconciliation is empty"
+            )
         if any(
             not SECRET_NAME_RE.fullmatch(name) or not value
             for name, value in replacements.items()
         ) or any(not SECRET_NAME_RE.fullmatch(name) for name in required):
-            raise CutoverError("database secret reconciliation is invalid")
+            raise CutoverError(
+                CutoverReason.RECONCILE_INVALID,
+                "database secret reconciliation is invalid",
+            )
         if required.intersection(replacements):
-            raise CutoverError("refusing to replace a required rollback secret")
+            raise CutoverError(
+                CutoverReason.ROLLBACK_SECRET_PROTECTED,
+                "refusing to replace a required rollback secret",
+            )
         etag: str | None = None
         if replacements:
             resource = self.get_resource(resource_id)
             resource_etag = resource.get("etag")
             if not isinstance(resource_etag, str) or not resource_etag:
-                raise CutoverError("resource ETag is missing")
+                raise CutoverError(
+                    CutoverReason.ETAG_MISSING, "resource ETag is missing"
+                )
             etag = resource_etag
         current = self.list_secrets(resource_id)
         by_name = {entry["name"]: entry for entry in current}
         if len(by_name) != len(current):
-            raise CutoverError("resource has duplicate secret names")
+            raise CutoverError(
+                CutoverReason.DUPLICATE_SECRET_NAMES,
+                "resource has duplicate secret names",
+            )
         if not required.issubset(by_name):
-            raise CutoverError("required rollback secret is missing")
+            raise CutoverError(
+                CutoverReason.ROLLBACK_SECRET_MISSING,
+                "required rollback secret is missing",
+            )
 
         changed = False
         updated: list[dict[str, Any]] = []
@@ -299,7 +415,10 @@ class ArmClient:
                 continue
             existing_value = entry.get("value")
             if not isinstance(existing_value, str):
-                raise CutoverError("refusing to replace a non-value database secret")
+                raise CutoverError(
+                    CutoverReason.NON_VALUE_SECRET,
+                    "refusing to replace a non-value database secret",
+                )
             replacement = replacements[name]
             if hmac.compare_digest(existing_value, replacement):
                 updated.append(entry)
@@ -313,7 +432,7 @@ class ArmClient:
         if not changed:
             return
         if etag is None:
-            raise CutoverError("resource ETag is missing")
+            raise CutoverError(CutoverReason.ETAG_MISSING, "resource ETag is missing")
 
         expected_names = {entry["name"] for entry in updated}
         self.request(
@@ -337,7 +456,9 @@ class ArmClient:
                 ):
                     return
             time.sleep(2)
-        raise CutoverError("database secret reconciliation timed out")
+        raise CutoverError(
+            CutoverReason.RECONCILE_TIMEOUT, "database secret reconciliation timed out"
+        )
 
 
 def validate_secret_name(value: str) -> str:
@@ -372,8 +493,9 @@ def read_database_url(*, env_name: str, from_stdin: bool) -> str:
     env_value = os.environ.get(env_name)
     if env_value is not None and from_stdin:
         raise CutoverError(
+            CutoverReason.VERSIONED_URL_SOURCE_INVALID,
             "provide the versioned URL through either the selected environment "
-            "variable or stdin, not both"
+            "variable or stdin, not both",
         )
     if env_value is not None:
         value = env_value
@@ -381,23 +503,32 @@ def read_database_url(*, env_name: str, from_stdin: bool) -> str:
         value = sys.stdin.readline().removesuffix("\n")
     else:
         raise CutoverError(
-            f"versioned URL is missing; set {env_name} or use --database-url-stdin"
+            CutoverReason.VERSIONED_URL_MISSING,
+            f"versioned URL is missing; set {env_name} or use --database-url-stdin",
         )
     if not value or "\x00" in value or "\n" in value or "\r" in value:
-        raise CutoverError("versioned URL has an invalid format")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL has an invalid format"
+        )
     return value
 
 
 def read_migration_secret_bundle(stream: Any) -> dict[str, str]:
     payload = stream.read(65537)
     if len(payload) > 65536:
-        raise CutoverError("migration database secret input is too large")
+        raise CutoverError(
+            CutoverReason.BUNDLE_INVALID, "migration database secret input is too large"
+        )
     try:
         parsed = json.loads(payload)
     except (json.JSONDecodeError, UnicodeError) as error:
-        raise CutoverError("migration database secret input is invalid") from error
+        raise CutoverError(
+            CutoverReason.BUNDLE_INVALID, "migration database secret input is invalid"
+        ) from error
     if not isinstance(parsed, dict) or not set(parsed).issubset({"database-url-v2"}):
-        raise CutoverError("migration database secret fields are invalid")
+        raise CutoverError(
+            CutoverReason.BUNDLE_INVALID, "migration database secret fields are invalid"
+        )
     result: dict[str, str] = {}
     for name, value in parsed.items():
         if (
@@ -406,7 +537,10 @@ def read_migration_secret_bundle(stream: Any) -> dict[str, str]:
             or not value
             or any(character in value for character in ("\x00", "\n", "\r"))
         ):
-            raise CutoverError("migration database secret value is invalid")
+            raise CutoverError(
+                CutoverReason.BUNDLE_INVALID,
+                "migration database secret value is invalid",
+            )
         result[name] = value
     return result
 
@@ -415,9 +549,15 @@ def validate_migration_secret_bundle(
     values: dict[str, str], *, selected_secret: str
 ) -> None:
     if selected_secret not in {"database-url", "database-url-v2"}:
-        raise CutoverError("selected migration database secret is invalid")
+        raise CutoverError(
+            CutoverReason.SELECTED_SECRET_INVALID,
+            "selected migration database secret is invalid",
+        )
     if selected_secret == "database-url-v2" and selected_secret not in values:
-        raise CutoverError("selected migration database secret is unavailable")
+        raise CutoverError(
+            CutoverReason.SELECTED_SECRET_UNAVAILABLE,
+            "selected migration database secret is unavailable",
+        )
     versioned = values.get("database-url-v2")
     if versioned is not None:
         validate_database_url(
@@ -440,39 +580,67 @@ def validate_database_url(
         or expected_login_role != APPLICATION_LOGIN_ROLE
         or expected_host.rstrip(".").lower() != PRODUCTION_DATABASE_HOST
     ):
-        raise CutoverError("versioned URL validation target is unexpected")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL validation target is unexpected",
+        )
     try:
         parsed = urllib.parse.urlsplit(database_url)
     except ValueError as error:
-        raise CutoverError("versioned URL is invalid") from error
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL is invalid"
+        ) from error
     if parsed.scheme not in {"postgres", "postgresql"}:
-        raise CutoverError("versioned URL must use PostgreSQL")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL must use PostgreSQL"
+        )
     if (
         parsed.username != expected_login_role
         or not parsed.password
         or parsed.netloc.count("@") != 1
     ):
-        raise CutoverError("versioned URL uses an unexpected login")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL uses an unexpected login",
+        )
     if re.search(r"%(?![0-9A-Fa-f]{2})", parsed.password):
-        raise CutoverError("versioned URL password encoding is invalid")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL password encoding is invalid",
+        )
     decoded_password = urllib.parse.unquote(parsed.password)
     if len(decoded_password) < 32 or len(decoded_password) > 256:
-        raise CutoverError("versioned URL password length is invalid")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL password length is invalid",
+        )
     if any(
         ord(character) < 33 or ord(character) > 126 for character in decoded_password
     ):
-        raise CutoverError("versioned URL password format is invalid")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL password format is invalid",
+        )
     try:
         canonical_host = (parsed.hostname or "").rstrip(".").lower()
         port = parsed.port
     except ValueError as error:
-        raise CutoverError("versioned URL is invalid") from error
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL is invalid"
+        ) from error
     if canonical_host != expected_host.rstrip(".").lower():
-        raise CutoverError("versioned URL uses an unexpected host")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL uses an unexpected host"
+        )
     if port not in {None, 5432}:
-        raise CutoverError("versioned URL uses an unexpected port")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL uses an unexpected port"
+        )
     if parsed.path != f"/{expected_database}":
-        raise CutoverError("versioned URL uses an unexpected database")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL uses an unexpected database",
+        )
     try:
         pairs = urllib.parse.parse_qsl(
             parsed.query,
@@ -480,15 +648,23 @@ def validate_database_url(
             strict_parsing=True,
         )
     except ValueError as error:
-        raise CutoverError("versioned URL options are invalid") from error
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID, "versioned URL options are invalid"
+        ) from error
     query = dict(pairs)
     if len(pairs) != len(query) or query != {
         "sslmode": "verify-full",
         "sslrootcert": LINUX_CA_BUNDLE,
     }:
-        raise CutoverError("versioned URL options must use canonical verified TLS")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL options must use canonical verified TLS",
+        )
     if parsed.fragment:
-        raise CutoverError("versioned URL must not contain a fragment")
+        raise CutoverError(
+            CutoverReason.VERSIONED_URL_INVALID,
+            "versioned URL must not contain a fragment",
+        )
 
 
 def verify_database_login(
@@ -505,11 +681,17 @@ def verify_database_login(
         or expected_owner_role != APPLICATION_OWNER_ROLE
         or schema != PRODUCTION_SCHEMA_NAME
     ):
-        raise CutoverError("application database verification target is unexpected")
+        raise CutoverError(
+            CutoverReason.DATABASE_VERIFY_TARGET_INVALID,
+            "application database verification target is unexpected",
+        )
     try:
         import psycopg
     except ImportError as error:
-        raise CutoverError("PostgreSQL client dependency is unavailable") from error
+        raise CutoverError(
+            CutoverReason.PSYCOPG_UNAVAILABLE,
+            "PostgreSQL client dependency is unavailable",
+        ) from error
     try:
         with psycopg.connect(database_url, connect_timeout=15) as connection:
             with connection.cursor() as cursor:
@@ -520,7 +702,10 @@ def verify_database_login(
                     expected_owner_role,
                     expected_database,
                 ):
-                    raise CutoverError("application database identity is unexpected")
+                    raise CutoverError(
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "application database identity is unexpected",
+                    )
                 cursor.execute(
                     """
                     SELECT rolname, rolsuper, rolcreatedb, rolcreaterole,
@@ -541,7 +726,8 @@ def verify_database_login(
                     True,
                 ):
                     raise CutoverError(
-                        "application login is not configured least-privilege"
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "application login is not configured least-privilege",
                     )
                 if roles.get(expected_owner_role) != (
                     False,
@@ -553,7 +739,8 @@ def verify_database_login(
                     False,
                 ):
                     raise CutoverError(
-                        "application owner is not configured least-privilege"
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "application owner is not configured least-privilege",
                     )
                 cursor.execute(
                     """
@@ -578,7 +765,10 @@ def verify_database_login(
                     or membership[:3] != (False, True, True)
                     or membership[3] in {expected_login_role, expected_owner_role}
                 ):
-                    raise CutoverError("application role membership is unexpected")
+                    raise CutoverError(
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "application role membership is unexpected",
+                    )
                 cursor.execute(
                     """
                     SELECT schema_owner.rolname,
@@ -597,19 +787,34 @@ def verify_database_login(
                 )
                 ownership = cursor.fetchone()
                 if ownership is None or ownership[0] != expected_owner_role:
-                    raise CutoverError("application schema owner is unexpected")
+                    raise CutoverError(
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "application schema owner is unexpected",
+                    )
                 if ownership[1] in {expected_owner_role, expected_login_role}:
-                    raise CutoverError("database is owned by an application role")
+                    raise CutoverError(
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "database is owned by an application role",
+                    )
                 if ownership[2] is not True:
-                    raise CutoverError("Alembic version table is unavailable")
+                    raise CutoverError(
+                        CutoverReason.DATABASE_VERIFY_FAILED,
+                        "Alembic version table is unavailable",
+                    )
     except CutoverError:
         raise
     except psycopg.Error as error:
-        raise CutoverError("application database verification failed") from error
+        raise CutoverError(
+            CutoverReason.DATABASE_VERIFY_FAILED,
+            "application database verification failed",
+        ) from error
 
 
 def azure_account_subscription() -> str:
-    return _run_az(("account", "show", "--query", "id", "--output", "tsv"))
+    return _run_az(
+        ("account", "show", "--query", "id", "--output", "tsv"),
+        failure_code=CutoverReason.AZ_ACCOUNT_SHOW_FAILED,
+    )
 
 
 def show_workload(
@@ -627,14 +832,21 @@ def show_workload(
             subscription_id,
             "--output",
             "json",
-        )
+        ),
+        failure_code=CutoverReason.WORKLOAD_SHOW_FAILED,
     )
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as error:
-        raise CutoverError("Azure CLI returned invalid workload JSON") from error
+        raise CutoverError(
+            CutoverReason.WORKLOAD_JSON_INVALID,
+            "Azure CLI returned invalid workload JSON",
+        ) from error
     if not isinstance(value, dict):
-        raise CutoverError("Azure CLI returned unexpected workload JSON")
+        raise CutoverError(
+            CutoverReason.WORKLOAD_JSON_INVALID,
+            "Azure CLI returned unexpected workload JSON",
+        )
     return value
 
 
@@ -642,18 +854,30 @@ def database_secret_reference(resource: dict[str, Any]) -> tuple[str, str]:
     try:
         containers = resource["properties"]["template"]["containers"]
     except (KeyError, TypeError) as error:
-        raise CutoverError("workload has no container template") from error
+        raise CutoverError(
+            CutoverReason.WORKLOAD_TEMPLATE_INVALID,
+            "workload has no container template",
+        ) from error
     if not isinstance(containers, list) or len(containers) != 1:
-        raise CutoverError("workload must have exactly one container")
+        raise CutoverError(
+            CutoverReason.WORKLOAD_TEMPLATE_INVALID,
+            "workload must have exactly one container",
+        )
     container = containers[0]
     env_values = container.get("env", [])
     matches = [entry for entry in env_values if entry.get("name") == "DATABASE_URL"]
     if len(matches) != 1:
-        raise CutoverError("workload must have one DATABASE_URL setting")
+        raise CutoverError(
+            CutoverReason.WORKLOAD_TEMPLATE_INVALID,
+            "workload must have one DATABASE_URL setting",
+        )
     secret_ref = matches[0].get("secretRef")
     container_name = container.get("name")
     if not isinstance(secret_ref, str) or not isinstance(container_name, str):
-        raise CutoverError("DATABASE_URL must reference a named secret")
+        raise CutoverError(
+            CutoverReason.WORKLOAD_TEMPLATE_INVALID,
+            "DATABASE_URL must reference a named secret",
+        )
     return secret_ref, container_name
 
 
@@ -661,13 +885,22 @@ def configured_secret_names(resource: dict[str, Any]) -> set[str]:
     try:
         secrets = resource["properties"]["configuration"]["secrets"]
     except (KeyError, TypeError) as error:
-        raise CutoverError("workload secret configuration is missing") from error
+        raise CutoverError(
+            CutoverReason.WORKLOAD_SECRET_CONFIG_INVALID,
+            "workload secret configuration is missing",
+        ) from error
     if not isinstance(secrets, list):
-        raise CutoverError("workload secret configuration is invalid")
+        raise CutoverError(
+            CutoverReason.WORKLOAD_SECRET_CONFIG_INVALID,
+            "workload secret configuration is invalid",
+        )
     names: set[str] = set()
     for secret in secrets:
         if not isinstance(secret, dict) or not isinstance(secret.get("name"), str):
-            raise CutoverError("workload has an invalid secret entry")
+            raise CutoverError(
+                CutoverReason.WORKLOAD_SECRET_CONFIG_INVALID,
+                "workload has an invalid secret entry",
+            )
         names.add(secret["name"])
     return names
 
@@ -688,12 +921,17 @@ def update_database_reference(
     current_secret, container_name = database_secret_reference(current)
     if current_secret == secret_name:
         if secret_name not in configured_secret_names(current):
-            raise CutoverError("selected database secret is missing")
+            raise CutoverError(
+                CutoverReason.SELECTED_SECRET_MISSING,
+                "selected database secret is missing",
+            )
         if not workload.revisioned:
             return None
         latest_revision = current.get("properties", {}).get("latestRevisionName")
         if not isinstance(latest_revision, str) or not latest_revision:
-            raise CutoverError("workload latest revision is missing")
+            raise CutoverError(
+                CutoverReason.REVISION_MISSING, "workload latest revision is missing"
+            )
         return latest_revision
     arguments = [
         *workload.cli_group,
@@ -713,7 +951,7 @@ def update_database_reference(
     ]
     if workload.revisioned:
         arguments.extend(("--revision-suffix", revision_suffix))
-    _run_az(arguments)
+    _run_az(arguments, failure_code=CutoverReason.WORKLOAD_UPDATE_FAILED)
     if workload.revisioned:
         return f"{workload.name}--{revision_suffix}"
     return None
@@ -760,18 +998,24 @@ def verify_revision(
                 revision_name,
                 "--output",
                 "json",
-            )
+            ),
+            failure_code=CutoverReason.REVISION_SHOW_FAILED,
         )
         try:
             revision = json.loads(raw)
             properties = revision["properties"]
         except (json.JSONDecodeError, KeyError, TypeError) as error:
-            raise CutoverError("Azure CLI returned invalid revision JSON") from error
+            raise CutoverError(
+                CutoverReason.REVISION_JSON_INVALID,
+                "Azure CLI returned invalid revision JSON",
+            ) from error
         provisioning = properties.get("provisioningState")
         running = properties.get("runningState")
         health = properties.get("healthState")
         if provisioning == "Failed" or running == "Failed":
-            raise CutoverError("workload revision failed")
+            raise CutoverError(
+                CutoverReason.REVISION_FAILED, "workload revision failed"
+            )
         if (
             provisioning == "Provisioned"
             and health == "Healthy"
@@ -779,7 +1023,9 @@ def verify_revision(
         ):
             return
         time.sleep(5)
-    raise CutoverError("workload verification timed out")
+    raise CutoverError(
+        CutoverReason.WORKLOAD_VERIFY_TIMEOUT, "workload verification timed out"
+    )
 
 
 class CutoverOperator:
@@ -832,7 +1078,8 @@ class CutoverOperator:
         states = self.status()
         if any(item["state"] != "old" for item in states):
             raise CutoverError(
-                "all workloads must reference the old rollback secret before apply"
+                CutoverReason.PREFLIGHT_STATE_INVALID,
+                "all workloads must reference the old rollback secret before apply",
             )
 
     def install_versioned_secret(self, database_url: str) -> None:
@@ -849,9 +1096,15 @@ class CutoverOperator:
     ) -> None:
         migration = WORKLOADS[-1]
         if migration.label != "migration" or migration.revisioned:
-            raise CutoverError("migration workload definition is invalid")
+            raise CutoverError(
+                CutoverReason.MIGRATION_WORKLOAD_INVALID,
+                "migration workload definition is invalid",
+            )
         if self.old_secret_name in values:
-            raise CutoverError("refusing to replace the migration rollback secret")
+            raise CutoverError(
+                CutoverReason.ROLLBACK_SECRET_PROTECTED,
+                "refusing to replace the migration rollback secret",
+            )
         self.arm.reconcile_secret_values(
             self.resource_id(migration),
             replacements=values,
@@ -879,7 +1132,10 @@ class CutoverOperator:
         elif secret_name == self.old_secret_name:
             direction = "o"
         else:
-            raise CutoverError("refusing to select an unknown database secret")
+            raise CutoverError(
+                CutoverReason.UNKNOWN_SECRET,
+                "refusing to select an unknown database secret",
+            )
         label_code = {
             "api": "ap",
             "scheduler": "sc",
@@ -919,15 +1175,21 @@ class CutoverOperator:
                     rollback_failed = True
             if rollback_failed:
                 raise CutoverError(
-                    "cutover failed and automatic rollback was incomplete"
+                    CutoverReason.CUTOVER_ROLLBACK_INCOMPLETE,
+                    "cutover failed and automatic rollback was incomplete",
                 ) from error
-            raise CutoverError("cutover failed and was rolled back") from error
+            raise CutoverError(
+                CutoverReason.CUTOVER_ROLLED_BACK, "cutover failed and was rolled back"
+            ) from error
 
     def rollback(self) -> None:
         states = self.status()
         by_label = {item["workload"]: item["state"] for item in states}
         if any(state not in {"old", "new"} for state in by_label.values()):
-            raise CutoverError("rollback state is incomplete or unexpected")
+            raise CutoverError(
+                CutoverReason.ROLLBACK_STATE_INVALID,
+                "rollback state is incomplete or unexpected",
+            )
         rollback_failed = False
         for workload in reversed(WORKLOADS):
             if by_label[workload.label] == "new":
@@ -936,7 +1198,9 @@ class CutoverOperator:
                 except CutoverError:
                     rollback_failed = True
         if rollback_failed:
-            raise CutoverError("rollback was incomplete")
+            raise CutoverError(
+                CutoverReason.ROLLBACK_INCOMPLETE, "rollback was incomplete"
+            )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1072,14 +1336,17 @@ def main(argv: list[str] | None = None) -> int:
                 migration_values,
                 selected_secret=args.selected_secret_name,
             )
-    except CutoverError:
-        print(json.dumps({"code": "cutover_failed", "result": "failed"}))
+    except CutoverError as error:
+        emit_cutover_failure(error)
         return 1
 
     try:
         active_subscription = azure_account_subscription().lower()
         if active_subscription != args.subscription_id:
-            raise CutoverError("active Azure subscription does not match")
+            raise CutoverError(
+                CutoverReason.SUBSCRIPTION_MISMATCH,
+                "active Azure subscription does not match",
+            )
         arm = ArmClient.from_azure_cli()
         operator = CutoverOperator(
             arm=arm,
@@ -1091,7 +1358,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.reconcile_migration_secrets_stdin:
             if migration_values is None:
-                raise CutoverError("migration database secrets were not loaded")
+                raise CutoverError(
+                    CutoverReason.MIGRATION_SECRETS_NOT_LOADED,
+                    "migration database secrets were not loaded",
+                )
             operator.reconcile_migration_job(
                 migration_values,
                 selected_secret=args.selected_secret_name,
@@ -1109,7 +1379,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.apply:
             if database_url is None:
-                raise CutoverError("versioned URL was not loaded")
+                raise CutoverError(
+                    CutoverReason.VERSIONED_URL_NOT_LOADED,
+                    "versioned URL was not loaded",
+                )
             operator.apply(database_url)
             print(
                 json.dumps(
@@ -1147,8 +1420,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
-    except CutoverError:
-        print(json.dumps({"code": "cutover_failed", "result": "failed"}))
+    except CutoverError as error:
+        emit_cutover_failure(error)
         return 1
 
 
