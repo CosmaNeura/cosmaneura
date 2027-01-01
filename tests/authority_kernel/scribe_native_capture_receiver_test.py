@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import time
+from threading import Event
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
@@ -19,6 +22,8 @@ from app.routes.embed_context import (
     authenticate_embed_platform_session,
 )
 from app.services.scribe_workflow import DisabledScribeWorkflowClient
+
+from tests.authority_kernel.capture_deadline_clock import coordinated_deadline
 
 PATH = "/service/v1/agent" + route.PATH
 ACTOR = "authority_actor_00000000000000000000000001"
@@ -216,22 +221,39 @@ def test_view_as_and_disabled_cohort_cannot_reach_service(monkeypatch):
     assert calls == ["agent", "capture"]
 
 
-def test_new_route_is_inside_existing_owned_deadline(monkeypatch):
+@pytest.mark.asyncio
+async def test_new_route_is_inside_existing_owned_deadline(monkeypatch):
     connection, _ = client(monkeypatch)
     assert PATH in boundary.CAPTURE_PATHS
+    clock = coordinated_deadline(monkeypatch, seconds=0.08)
     monkeypatch.setattr(boundary, "CAPTURE_REQUEST_SECONDS", 0.08)
-    finished = []
+    entered, finished = Event(), Event()
 
     async def stalled(**kwargs):
+        entered.set()
         try:
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()
         finally:
-            finished.append(True)
+            finished.set()
 
     monkeypatch.setattr(route, "execute_native_capture", stalled)
-    result = connection.post(PATH, json=body(), headers=headers())
-    assert result.status_code == 504
-    assert finished == [True]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=connection.app),
+        base_url="http://testserver",
+    ) as http:
+        request = asyncio.create_task(http.post(PATH, json=body(), headers=headers()))
+        expires = time.monotonic() + 2
+        while not entered.is_set():
+            assert time.monotonic() < expires, "stalled worker did not enter"
+            await asyncio.sleep(0.002)
+        await asyncio.wait_for(clock.waiting.wait(), timeout=2)
+        clock.expire()
+        result = await asyncio.wait_for(request, timeout=2)
+        assert result.status_code == 504
+        expires = time.monotonic() + 2
+        while not finished.is_set():
+            assert time.monotonic() < expires, "cancelled worker did not settle"
+            await asyncio.sleep(0.002)
 
 
 def test_clerk_authenticator_keeps_primary_header(monkeypatch):
