@@ -16,56 +16,61 @@ release workflows.
   this note.
 - Explicit non-goals: dispatching workflows, writing secrets, mutating Azure or
   Stripe, printing secret values or raw `az` stderr, changing the Release
-  workflow, touching `LIVE_USERS`.
+  workflow, touching `LIVE_USERS`, editing watched paths such as
+  `scripts/release_verified_candidate_gate.py`.
 - Affected users/services: none at runtime. Operators run the script locally or
-  from an approved read-only shell against staging/production control planes.
+  from an approved read-only shell against staging/production control planes
+  only after review.
 
 ## How to run
 
 ```bash
 python scripts/release_preflight.py \
-  --candidate-sha <40-hex master SHA> \
+  --candidate-sha <40-hex current origin/master HEAD> \
   --staging-run-id <optional successful Deploy Staging Candidate run id> \
   --terraform-apply-run-id <successful Terraform Apply run id> \
   --recall-choice recall_callback_deferred_recall_off
 ```
 
-Add `--json` for a machine-readable report. Exit `0` only when every check is
-PASS (WARN is allowed). Exit `1` on any STOP.
+`--recall-choice` is required. Add `--json` for a machine-readable report.
+Exit `0` only when every check is PASS. Exit `1` on any STOP. Passing
+`--expect-terraform-setting-change` always STOPs with Plan and Apply first.
 
 ## Checks
 
-1. Successful `Deploy Staging Candidate` for the **same** candidate SHA; report
-   run id and image digest from release artifacts.
-2. Staging effective-configuration / preserved runtime still agree with the
-   candidate (`docs/flight-plans/staging-runtime-preservation.md`,
-   `infra-staging/deploy.sh` `verify_preserved_runtime`). STOP if the candidate
-   changes staging runtime env/config preservation will refuse, or the config
-   hash differs.
-3. Watched production paths — same list as
-   `scripts/release_verified_candidate_gate.py` (`paths = [...]` inside `main()`,
-   read via `ast` so the gate file itself is never edited) — between the Apply
-   run’s commit and the candidate.
-   STOP with **Terraform Plan and Apply needed first** on drift. Also flag
-   Terraform-delivered settings such as Stripe price ids (`infra/main.tf` env
-   from variables / 1Password); Release only swaps the image.
-4. Required secrets present **by name only** (GitHub `production` environment
-   secrets and migration job secret names). Values are never read or printed.
-5. Azure identity readiness for `infra/database_url_cutover.py` migration
-   secret reconcile: `az account show`, subscription match, access-token
-   success (token discarded), ARM secret-name read success.
-6. Staging `STRIPE_BILLING_ENABLED` (public env only). WARN when off: live
-   checkout cannot be tested on staging.
+0. `candidate_sha` equals current `origin/master` HEAD (read-only).
+1. Successful `Deploy Staging Candidate` for the same candidate SHA; reuse
+   `scripts/verify_release_verified_candidate.py` admission checks (JohnClem
+   actors, required jobs, publication/release artifacts + SHA256SUMS,
+   `source_sha`, `release_contract_result`, smoke healthcheck,
+   `deployment_outcome`). Report run id and image digest.
+2. Staging effective-configuration fingerprint from the **latest successful**
+   staging deploy's `release.json` (`expected_sha256` vs `observed_sha256`).
+   Missing/empty/unverifiable sources STOP with `config_hash_unverifiable`.
+   Baseline for runtime path drift is that staging run's `source_sha`, not the
+   Apply commit. Never PASS without a real comparison; do not rely on an unset
+   app env var.
+3. Watched production paths — same list as the **candidate's**
+   `scripts/release_verified_candidate_gate.py` (`git show <candidate>:…`,
+   `paths = [...]` via AST). Apply must be a successful `workflow_dispatch` on
+   master whose commit is an ancestor of the candidate. STOP with Terraform
+   Plan and Apply needed first on drift. Always note that Stripe price ids and
+   other Terraform-delivered settings reach production only via Terraform
+   Plan/Apply, never via Release.
+4. Required secrets present **by name only**. `AZURE_CLIENT_ID`,
+   `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` may be an environment var,
+   environment secret, repo var, or repo secret (`vars.X || secrets.X`).
+5. Azure identity readiness: `az account show`, subscription match, and
+   `get-access-token --query expiresOn` (token value never enters stdout).
+   No ARM `listSecrets`.
+6. Staging `STRIPE_BILLING_ENABLED` (public env only). Off is STOP (never WARN).
 
-When all PASS, the script prints John’s ordered clicks: workflow name, branch
-`master`, and each input value
-(`github_hosted_fallback_authorized`, `candidate_sha`, `staging_run_id`,
-`staging_image_digest`, `terraform_apply_run_id`, and exactly one Recall
-attestation true).
+When all PASS, the script prints John’s ordered clicks with unquoted values.
 
 ## Safety
 
 - Path `scripts/release_preflight.py` is intentionally **not** on the watched
   production path list, so landing this script never forces a Terraform
   re-Apply by itself.
-- Synthetic fixtures only. No PHI.
+- Synthetic fixtures only. No PHI. Nobody runs this script until it passes
+  review; LIVE_USERS unchanged.
