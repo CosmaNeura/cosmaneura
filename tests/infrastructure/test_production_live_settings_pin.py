@@ -15,15 +15,31 @@ ROOT = Path(__file__).resolve().parents[2]
 INFRA = ROOT / "infra"
 PIN_TF = INFRA / "production_live_settings.tf"
 MAIN_TF = INFRA / "main.tf"
+ACTIVATION_TF = INFRA / "scribe_activation_rollout.tf"
 CANCELLATION_TF = INFRA / "scribe_cancellation_rollout.tf"
 NATIVE_TF = INFRA / "scribe_native_rollout.tf"
 BUNDLE_TF = INFRA / "scribe_core_bundle.tf"
 SESSION_PREP_TF = INFRA / "session_prep_rollout.tf"
 CORE_CAB_TF = INFRA / "core_cab_runtime.tf"
 VARIABLES_TF = INFRA / "variables.tf"
+SESSION_PREP_TFVARS = INFRA / "session-prep.production.tfvars"
+PRODUCTION_PLAN_WORKFLOW = (
+    ROOT / ".github" / "workflows" / "infra_production_plan_local.yml"
+)
 SECRETLESS = INFRA / "tests" / "secretless_plan.tftest.hcl"
 NAMES_FIXTURE = (
     Path(__file__).resolve().parent / "fixtures" / "production_live_env_names.json"
+)
+
+LIVE_ACTIVATION_PRACTICE_REFS = (
+    "practice_01m0mg457ee8yv9bjcsna486rw,"
+    "practice_01m0n3ttp2f3qajvy80m2ysd5v,"
+    "practice_01m0n4s5xve23vx0cn34gebv8j,"
+    "practice_01m4xph6ykep2syf90mc9xqfs0,"
+    "practice_01m6f26q7eegeadc5w29cbbphm,"
+    "practice_01m9v9nsc6fgxrgv0t1sdcv8y1,"
+    "practice_01m9x3dzrcfd1b96rapebe8vd2,"
+    "practice_01ma0ceew0e6hvdq6vrjej845n"
 )
 
 FALSE_NATIVE_FLAGS = (
@@ -123,6 +139,7 @@ def _projected_names(container: str) -> set[str]:
         "scribe_bundle_api_values": BUNDLE_TF,
         "scribe_bundle_worker_values": BUNDLE_TF,
         "scribe_bundle_scheduler_values": BUNDLE_TF,
+        "scribe_activation_api_public_values": ACTIVATION_TF,
         "scribe_cancellation_api_public_values": CANCELLATION_TF,
         "scribe_cancellation_shared_public_values": CANCELLATION_TF,
         "scribe_workflow_client_api_public_values": CANCELLATION_TF,
@@ -244,3 +261,64 @@ def test_staging_untouched() -> None:
     assert "use_production_live_settings_pin" not in _read(
         ROOT / "infra-staging" / "variables.tf"
     )
+
+
+def test_automatic_activation_pin_matches_live_api_only_cohort() -> None:
+    pin = _read(PIN_TF)
+    activation = _read(ACTIVATION_TF)
+    main = _read(MAIN_TF)
+    secretless = _read(SECRETLESS)
+    fixture = _names_fixture()
+
+    live = _hcl_object_block(
+        pin, "production_live_scribe_automatic_activation_production_rollout"
+    )
+    assert _assignment_value(live, "enabled") == "true"
+    assert (
+        _assignment_value(live, "practice_refs") == f'"{LIVE_ACTIVATION_PRACTICE_REFS}"'
+    )
+    assert len(LIVE_ACTIVATION_PRACTICE_REFS.split(",")) == 8
+    assert " " not in LIVE_ACTIVATION_PRACTICE_REFS
+
+    assert re.search(
+        r"default\s*=\s*\{\s*enabled\s*=\s*false\s*practice_refs\s*=\s*\"\"\s*\}",
+        activation,
+        flags=re.S,
+    )
+    assert "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED" in activation
+    assert "SCRIBE_ACTIVATION_PRACTICE_REFS" in activation
+    assert "scribe_activation_api_public_values" in main
+
+    assert "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED" in fixture["app"]
+    assert "SCRIBE_ACTIVATION_PRACTICE_REFS" in fixture["app"]
+    for container in ("worker", "scheduler"):
+        assert "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED" not in fixture[container]
+        assert "SCRIBE_ACTIVATION_PRACTICE_REFS" not in fixture[container]
+
+    worker = _container_blocks()["worker"]
+    scheduler = _container_blocks()["scheduler"]
+    assert "scribe_activation_api_public_values" not in worker
+    assert "scribe_activation_api_public_values" not in scheduler
+
+    assert (
+        'entry.name == "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED"]) == "false"' in secretless
+    )
+    assert 'entry.name == "SCRIBE_ACTIVATION_PRACTICE_REFS"]) == ""' in secretless
+    assert LIVE_ACTIVATION_PRACTICE_REFS in secretless
+
+
+def test_production_plan_reads_pin_not_tfvars_for_activation() -> None:
+    """Terraform Production Plan only -var-files Session Prep; activation is pin-owned."""
+    workflow = _read(PRODUCTION_PLAN_WORKFLOW)
+    tfvars = _read(SESSION_PREP_TFVARS)
+    pin = _read(PIN_TF)
+
+    assert 'TF_CLI_ARGS_plan: "-var-file=session-prep.production.tfvars"' in workflow
+    assert "session_prep_production_rollout" in tfvars
+    assert "SCRIBE_AUTOMATIC_ACTIVATION_ENABLED" not in tfvars
+    assert "SCRIBE_ACTIVATION_PRACTICE_REFS" not in tfvars
+    assert "scribe_automatic_activation_production_rollout" not in tfvars
+    assert "use_production_live_settings_pin" in pin
+    assert "default     = true" in pin
+    assert "production_live_scribe_automatic_activation_production_rollout" in pin
+    assert f'practice_refs = "{LIVE_ACTIVATION_PRACTICE_REFS}"' in pin

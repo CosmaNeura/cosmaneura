@@ -747,6 +747,7 @@ resource "azurerm_container_app" "app" {
         for_each = merge(
           local.scribe_cancellation_api_public_values,
           local.scribe_workflow_client_api_public_values,
+          local.scribe_activation_api_public_values,
         )
         content {
           name  = env.key
@@ -882,8 +883,13 @@ resource "azurerm_container_app" "app" {
     }
 
     precondition {
+      condition     = length(local.scribe_activation_api_env_name_collisions) == 0
+      error_message = "Scribe automatic activation settings cannot also be supplied through generic API environment-name sets"
+    }
+
+    precondition {
       condition     = local.production_live_effective_settings_valid
-      error_message = "production live settings pin requires default pin inputs plus valid effective cancellation, native/workflow, and bundle JSON/digest contracts"
+      error_message = "production live settings pin requires default pin inputs plus valid effective cancellation, activation, native/workflow, and bundle JSON/digest contracts"
     }
 
     precondition {
