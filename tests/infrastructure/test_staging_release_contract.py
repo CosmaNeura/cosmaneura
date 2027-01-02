@@ -98,6 +98,30 @@ def test_runtime_rejects_unbounded_or_wrong_target_values(key, value):
         m["validate_runtime"](candidate)
 
 
+def test_runtime_accepts_optional_onboarding_keys_and_rejects_unknowns():
+    assert m["OPTIONAL_ONBOARDING_PUBLIC_KEYS"] == frozenset(
+        {
+            "ONBOARDING_EMAILS_ENABLED",
+            "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+        }
+    )
+    baseline = runtime()
+    m["validate_runtime"](baseline)
+    with_keys = dict(
+        baseline,
+        ONBOARDING_EMAILS_ENABLED="true",
+        ONBOARDING_EMAILS_ELIGIBLE_AFTER="2026-12-31T17:00:00Z",
+    )
+    m["validate_runtime"](with_keys)
+    m["validate_runtime"](dict(baseline, ONBOARDING_EMAILS_ENABLED="false"))
+    with pytest.raises(ValueError):
+        m["validate_runtime"](dict(baseline, ONBOARDING_EMAILS_ENABLED="yes"))
+    with pytest.raises(ValueError):
+        m["validate_runtime"](dict(baseline, ONBOARDING_EMAILS_ENABLED=""))
+    with pytest.raises(ValueError):
+        m["validate_runtime"](dict(baseline, UNREVIEWED_NEW_PUBLIC_KEY="true"))
+
+
 @pytest.mark.parametrize(
     "change",
     [
