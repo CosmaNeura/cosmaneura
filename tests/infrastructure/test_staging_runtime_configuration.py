@@ -844,9 +844,7 @@ def test_additive_route_refuses_allowed_name_as_secret_ref(
 
 
 @pytest.mark.parametrize("workload", APPS)
-def test_additive_route_refuses_secret_value_drift(
-    configuration, contracts, workload
-):
+def test_additive_route_refuses_secret_value_drift(configuration, contracts, workload):
     contract = _onboarding_contract(
         next(item for item in contracts if item["name"] == workload)
     )
