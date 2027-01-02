@@ -723,7 +723,7 @@ def test_workflow_and_shell_are_manual_bounded_and_do_not_weaken_deploy() -> Non
     # values. Founder-user, readiness/traffic, runtime preservation and job
     # cleanup guards remain; hosted selectors require canonical candidate
     # reverification. This pin does not remove or loosen any gate.
-    assert hashlib.sha256(deploy).hexdigest() == "e8bebade9d703e3b14d7928802c259c37ed37e772258811193ee3e412f18fcc8"
+    assert hashlib.sha256(deploy).hexdigest() == "cf7cb533b419eddf1eb9e578cd99daadb03f636e3578f107f00aac70f0031cb6"
     assert 'STAGING_IMAGE_REFERENCE="$STAGING_IMAGE@$STAGING_IMAGE_DIGEST"' in deploy.decode()
     assert "ACCOUNT_SELF_DELETE_API_ONLY_PUBLIC_VARS=(ACCOUNT_SELF_DELETE_ENABLED)" in deploy.decode()
     assert (

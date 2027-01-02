@@ -93,6 +93,15 @@ NATIVE_BINDING_FIELDS = {
     "MOUNT_CONTEXT_TOKEN_REFRESH_AFTER_SECONDS",
     "MOUNT_CONTEXT_SESSION_MAX_AGE_SECONDS",
 }
+# Reviewed staging-only optional runtime-public keys (ONB-STG-ROUTE). Same two
+# names as the preservation additive allow-list. Absent keys keep historical
+# runtime_public contracts valid; present keys must be non-empty plain strings.
+OPTIONAL_ONBOARDING_PUBLIC_KEYS = frozenset(
+    {
+        "ONBOARDING_EMAILS_ENABLED",
+        "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+    }
+)
 
 
 def canonical_uuid(value: str) -> bool:
@@ -258,8 +267,13 @@ def validate_runtime(runtime: dict[str, str]) -> None:
         if remaining & group:
             require(group <= remaining)
             remaining -= group
+    onboarding = remaining & OPTIONAL_ONBOARDING_PUBLIC_KEYS
+    remaining -= onboarding
     require(not remaining)
     require(all(type(value) is str and len(value) < 2048 for value in runtime.values()))
+    require(all(runtime[key] for key in onboarding))
+    if "ONBOARDING_EMAILS_ENABLED" in runtime:
+        require(runtime["ONBOARDING_EMAILS_ENABLED"] in {"true", "false"})
     require(all(runtime[key] in {"true", "false"} for key in FLAGS))
     validate_native_groups(runtime)
     if PRESERVED_WORKFLOW_FLAGS <= runtime.keys():

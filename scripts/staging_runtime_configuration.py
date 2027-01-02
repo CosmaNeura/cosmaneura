@@ -22,6 +22,17 @@ APPS = {
 
 BILLING_PRICE_ID_VARS = frozenset({"STRIPE_MCD_PRICE_ID", "STRIPE_LEGACY_PRICE_IDS"})
 
+# Reviewed staging-only additive route (ONB-STG-ROUTE): these plain public keys
+# may be absent from the live workload and present in desired settings. Every
+# other key still requires exact equality, including later changes/removals of
+# these two once present. Not configurable from inputs or env.
+ALLOWED_ADDITIVE_PUBLIC_KEYS = frozenset(
+    {
+        "ONBOARDING_EMAILS_ENABLED",
+        "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+    }
+)
+
 
 def require(value: object) -> None:
     if not value:
@@ -124,8 +135,28 @@ def check_workload(payload: dict[str, Any]) -> dict[str, Any]:
         value = values.get(reference)
         require(type(value) is str and value)
         actual[key] = value
-    require(actual == target["environment"])
-    return {"name": name, "preserved": True, "runtime_sha256": digest(target)}
+    target_environment = cast(dict[str, str], target["environment"])
+    actual_keys = set(actual)
+    target_keys = set(target_environment)
+    require(actual_keys <= target_keys)
+    for key in actual_keys:
+        require(actual[key] == target_environment[key])
+    additive_public_keys: list[str] = []
+    public_names = set(cast(list[str], contract["public_names"]))
+    secret_names = set(cast(list[str], contract["secret_names"]))
+    for key in sorted(target_keys - actual_keys):
+        require(key in ALLOWED_ADDITIVE_PUBLIC_KEYS)
+        require(key in public_names)
+        require(key not in secret_names)
+        require(key not in refs)
+        require(type(target_environment[key]) is str and target_environment[key])
+        additive_public_keys.append(key)
+    return {
+        "name": name,
+        "preserved": True,
+        "runtime_sha256": digest(target),
+        "additive_public_keys": additive_public_keys,
+    }
 
 
 def main(argv: list[str]) -> None:

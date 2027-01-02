@@ -46,6 +46,10 @@ PRESERVED_FLAG_SCOPES = {
 }
 ACCOUNT_SELF_DELETE_FLAG = "ACCOUNT_SELF_DELETE_ENABLED"
 REFUSAL = "staging_runtime_configuration_refused\n"
+ALLOWED_ADDITIVE_PUBLIC_KEYS = (
+    "ONBOARDING_EMAILS_ENABLED",
+    "ONBOARDING_EMAILS_ELIGIBLE_AFTER",
+)
 
 
 @pytest.mark.parametrize(
@@ -692,10 +696,480 @@ def test_exact_workload_values_produce_only_value_free_evidence(
     result = _cli("--check-workload", _workload_payload(configuration, contract))
     assert result.returncode == 0, result.stderr
     evidence = json.loads(result.stdout)
-    assert evidence.keys() == {"name", "preserved", "runtime_sha256"}
+    assert evidence.keys() == {
+        "name",
+        "preserved",
+        "runtime_sha256",
+        "additive_public_keys",
+    }
     assert evidence["name"] == workload and evidence["preserved"] is True
+    assert evidence["additive_public_keys"] == []
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", evidence["runtime_sha256"])
     _no_secret_output(result, configuration)
+
+
+def _onboarding_contract(contract: dict, *, as_secret: bool = False) -> dict:
+    contract = copy.deepcopy(contract)
+    names = contract["secret_names" if as_secret else "public_names"]
+    for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+        if key not in names:
+            names.append(key)
+    return contract
+
+
+def _onboarding_values() -> dict[str, str]:
+    return {
+        "ONBOARDING_EMAILS_ENABLED": "true",
+        "ONBOARDING_EMAILS_ELIGIBLE_AFTER": "2026-12-31T17:00:00Z",
+    }
+
+
+def test_allowed_additive_public_keys_are_the_reviewed_constant():
+    module = runpy.run_path(str(SCRIPT))
+    assert module["ALLOWED_ADDITIVE_PUBLIC_KEYS"] == frozenset(
+        ALLOWED_ADDITIVE_PUBLIC_KEYS
+    )
+
+
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_passes_when_both_allowed_keys_are_absent(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(configuration, **_onboarding_values())
+    payload = _workload_payload(configuration, contract)
+    for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+        payload["state"]["publicConfig"].pop(key, None)
+    result = _cli("--check-workload", payload)
+    assert result.returncode == 0, result.stderr
+    evidence = json.loads(result.stdout)
+    assert evidence["additive_public_keys"] == sorted(ALLOWED_ADDITIVE_PUBLIC_KEYS)
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("key", ALLOWED_ADDITIVE_PUBLIC_KEYS)
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_passes_when_only_one_allowed_key_is_added(
+    configuration, contracts, key, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(configuration, **{key: _onboarding_values()[key]})
+    payload = _workload_payload(configuration, contract)
+    payload["state"]["publicConfig"].pop(key, None)
+    result = _cli("--check-workload", payload)
+    assert result.returncode == 0, result.stderr
+    evidence = json.loads(result.stdout)
+    assert evidence["additive_public_keys"] == [key]
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_refuses_other_new_keys_even_with_allowed_adds(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    contract["public_names"] = [*contract["public_names"], "UNREVIEWED_NEW_PUBLIC_KEY"]
+    configuration = dict(
+        configuration,
+        **_onboarding_values(),
+        UNREVIEWED_NEW_PUBLIC_KEY="synthetic-public-unreviewed",
+    )
+    payload = _workload_payload(configuration, contract)
+    for key in (*ALLOWED_ADDITIVE_PUBLIC_KEYS, "UNREVIEWED_NEW_PUBLIC_KEY"):
+        payload["state"]["publicConfig"].pop(key, None)
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_refuses_removal_of_existing_keys(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(configuration, **_onboarding_values())
+    payload = _workload_payload(configuration, contract)
+    payload["configuration"].pop("ONBOARDING_EMAILS_ENABLED")
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_refuses_value_change_once_present(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(
+        configuration,
+        ONBOARDING_EMAILS_ENABLED="true",
+        ONBOARDING_EMAILS_ELIGIBLE_AFTER="2026-12-31T17:00:00Z",
+    )
+    payload = _workload_payload(configuration, contract)
+    payload["configuration"]["ONBOARDING_EMAILS_ENABLED"] = "false"
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_refuses_allowed_name_as_secret_ref(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload), as_secret=True
+    )
+    configuration = dict(configuration, **_onboarding_values())
+    payload = _workload_payload(configuration, contract)
+    for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+        payload["state"]["secretRefs"].pop(key, None)
+        payload["secrets"] = [
+            item
+            for item in payload["secrets"]
+            if item["name"] != key.lower().replace("_", "-")
+        ]
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", APPS)
+def test_additive_route_refuses_secret_value_drift(configuration, contracts, workload):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(configuration, **_onboarding_values())
+    payload = _workload_payload(configuration, contract)
+    for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+        payload["state"]["publicConfig"].pop(key, None)
+    secret = next(
+        item for item in payload["secrets"] if item["name"] == "encryption-key"
+    )
+    secret["value"] += "-changed"
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+def test_preserved_runtime_logs_allowed_additive_keys(
+    tmp_path, configuration, contracts
+):
+    contracts = [_onboarding_contract(item) for item in contracts]
+    configuration = dict(configuration, **_onboarding_values())
+    fixture, _ = _azure_fixture(configuration, contracts)
+    for workload in fixture.values():
+        environment = workload["revision"]["containers"][0]["env"]
+        workload["revision"]["containers"][0]["env"] = [
+            item
+            for item in environment
+            if item["name"] not in ALLOWED_ADDITIVE_PUBLIC_KEYS
+        ]
+    result, calls = _shell_harness(
+        tmp_path, configuration, contracts, fixture=fixture, action="initiate"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        f"Preservation additive route will add plain public keys for {WORKER}: "
+        "ONBOARDING_EMAILS_ELIGIBLE_AFTER ONBOARDING_EMAILS_ENABLED"
+    ) in result.stdout
+    assert (
+        result.stdout.count("Preservation additive route will add plain public keys")
+        == 1
+    )
+    assert any(
+        call[:2] == ["containerapp", "update"] and WORKER in call for call in calls
+    )
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", (API, WORKER))
+def test_additive_route_refuses_empty_live_value_for_allowed_key(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(configuration, **_onboarding_values())
+    payload = _workload_payload(configuration, contract)
+    payload["state"]["publicConfig"]["ONBOARDING_EMAILS_ENABLED"] = ""
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+@pytest.mark.parametrize("workload", (API, WORKER))
+def test_additive_route_refuses_live_secret_ref_while_listed_as_public(
+    configuration, contracts, workload
+):
+    contract = _onboarding_contract(
+        next(item for item in contracts if item["name"] == workload)
+    )
+    configuration = dict(configuration, **_onboarding_values())
+    payload = _workload_payload(configuration, contract)
+    for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+        payload["state"]["publicConfig"].pop(key, None)
+        payload["state"]["secretRefs"][key] = key.lower().replace("_", "-")
+        payload["secrets"].append(
+            {
+                "name": key.lower().replace("_", "-"),
+                "value": configuration[key],
+            }
+        )
+    result = _cli("--check-workload", payload)
+    assert (result.returncode, result.stdout, result.stderr) == (1, "", REFUSAL)
+    _no_secret_output(result, configuration)
+
+
+def test_preserved_runtime_fails_closed_when_additive_evidence_is_unparseable(
+    tmp_path, configuration, contracts
+):
+    source = DEPLOY.read_text()
+    baseline_fixture, states = _azure_fixture(configuration, contracts)
+    fixture_path = tmp_path / "azure.json"
+    log_path = tmp_path / "azure-calls.jsonl"
+    fixture_path.write_text(json.dumps(baseline_fixture))
+    fake_azure = tmp_path / "fake_azure.py"
+    fake_azure.write_text(FAKE_AZURE)
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    real_helper = ROOT / "scripts/staging_runtime_configuration.py"
+    # Fingerprint delegates to the real helper; check-workload omits
+    # additive_public_keys so the deployer's jq parse branch fails closed.
+    (scripts_dir / "staging_runtime_configuration.py").write_text(
+        "import json, subprocess, sys\n"
+        f"REAL = {str(real_helper)!r}\n"
+        "argv = sys.argv[1:]\n"
+        "raw = sys.stdin.buffer.read()\n"
+        "if argv == ['--fingerprint']:\n"
+        "    result = subprocess.run(\n"
+        "        [sys.executable, '-I', '-S', '-B', REAL, *argv],\n"
+        "        input=raw,\n"
+        "        capture_output=True,\n"
+        "    )\n"
+        "    sys.stdout.buffer.write(result.stdout)\n"
+        "    sys.stderr.buffer.write(result.stderr)\n"
+        "    raise SystemExit(result.returncode)\n"
+        "print(json.dumps({\n"
+        "    'name': 'cosmaneura-staging-worker',\n"
+        "    'preserved': True,\n"
+        f"    'runtime_sha256': 'sha256:{'a' * 64}',\n"
+        "}))\n"
+    )
+    fingerprint = _fingerprint(configuration, contracts)
+    names = (
+        "verify_effective_configuration_fingerprint",
+        "collect_workload_state",
+        "verify_workload_state_ready",
+        "verify_preserved_runtime",
+    )
+    script = (
+        _contract_shell() + "\n" + "\n".join(_function(source, name) for name in names)
+    )
+    script += f"""
+PYTHON_BIN={shlex.quote(sys.executable)}
+REPOSITORY_ROOT={shlex.quote(str(tmp_path))}
+ENV_JSON={shlex.quote(json.dumps(configuration))}
+RUNTIME_CONTRACTS_JSON={shlex.quote(json.dumps(contracts))}
+WORKLOADS_BEFORE_JSON={shlex.quote(json.dumps(states))}
+EXPECTED_STAGING_EFFECTIVE_CONFIGURATION_SHA256={shlex.quote(fingerprint)}
+STAGING_PRESERVE_EFFECTIVE_CONFIGURATION=true
+RESOURCE_GROUP=synthetic-group
+az() {{
+    "$PYTHON_BIN" -I -S -B {shlex.quote(str(fake_azure))} {shlex.quote(str(fixture_path))} {shlex.quote(str(log_path))} "$@"
+}}
+verify_preserved_runtime {shlex.quote(WORKER)} || exit $?
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=40,
+    )
+    assert result.returncode != 0
+    assert f"Staging runtime preservation failed for {WORKER}" in result.stderr
+    _no_secret_output(result, configuration)
+
+
+def test_optional_onboarding_keys_end_to_end_from_real_contract_building(
+    tmp_path, configuration, contracts
+):
+    baseline = dict(configuration)
+    with_keys = dict(configuration, **_onboarding_values())
+    # (ii) Absent values: real contracts + fingerprint match today's baseline.
+    program = (
+        _contract_shell()
+        + "\nENV_JSON="
+        + shlex.quote(json.dumps(baseline))
+        + "\nprintf '%s\\n' \"$(runtime_contracts_json)\"\n"
+    )
+    absent = subprocess.run(
+        ["bash", "-c", program],
+        env=_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert absent.returncode == 0, absent.stderr
+    absent_contracts = json.loads(absent.stdout)
+    assert absent_contracts == contracts
+    for contract in absent_contracts:
+        for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+            assert key not in contract["public_names"]
+    assert _fingerprint(baseline, absent_contracts) == _fingerprint(baseline, contracts)
+
+    # (iii) Unknown runtime-public keys are still refused.
+    unknown = dict(_public_runtime_fixture(), UNREVIEWED_NEW_PUBLIC_KEY="true")
+    refused = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            str(ROOT / "scripts/staging_release_contract.py"),
+            "--validate-runtime-public",
+        ],
+        input=json.dumps(unknown),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+        env={},
+    )
+    assert refused.returncode == 1
+    assert refused.stdout == ""
+    assert refused.stderr == "staging_release_contract_refused\n"
+
+    accepted = dict(_public_runtime_fixture(), **_onboarding_values())
+    ok = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            str(ROOT / "scripts/staging_release_contract.py"),
+            "--validate-runtime-public",
+        ],
+        input=json.dumps(accepted),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+        env={},
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert json.loads(ok.stdout) == accepted
+
+    # (i) Present values: harness builds contracts via runtime_contracts_json.
+    source = DEPLOY.read_text()
+    present_contracts_program = (
+        _contract_shell()
+        + "\nENV_JSON="
+        + shlex.quote(json.dumps(with_keys))
+        + "\nprintf '%s\\n' \"$(runtime_contracts_json)\"\n"
+    )
+    present = subprocess.run(
+        ["bash", "-c", present_contracts_program],
+        env=_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert present.returncode == 0, present.stderr
+    present_contracts = json.loads(present.stdout)
+    by_name = {item["name"]: item for item in present_contracts}
+    for workload in (API, WORKER):
+        for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+            assert key in by_name[workload]["public_names"]
+    for key in ALLOWED_ADDITIVE_PUBLIC_KEYS:
+        assert key not in by_name[SCHEDULER]["public_names"]
+
+    live_fixture, live_states = _azure_fixture(baseline, present_contracts)
+    fingerprint = _fingerprint(with_keys, present_contracts)
+    fixture_path = tmp_path / "azure.json"
+    log_path = tmp_path / "azure-calls.jsonl"
+    fixture_path.write_text(json.dumps(live_fixture))
+    fake_azure = tmp_path / "fake_azure.py"
+    fake_azure.write_text(FAKE_AZURE)
+    names = (
+        "verify_effective_configuration_fingerprint",
+        "collect_workload_state",
+        "verify_workload_state_ready",
+        "verify_preserved_runtime",
+        "initiate_deployment",
+        "remove_unowned_billing_secrets",
+        "remove_disabled_record_grant_secret",
+        "remove_disallowed_recall_secret",
+    )
+    script = (
+        _contract_shell()
+        + "\n"
+        + "\n".join(_function(source, name) for name in names)
+        + f"""
+PYTHON_BIN={shlex.quote(sys.executable)}
+REPOSITORY_ROOT={shlex.quote(str(ROOT))}
+ENV_JSON={shlex.quote(json.dumps(with_keys))}
+RUNTIME_CONTRACTS_JSON=$(runtime_contracts_json)
+WORKLOADS_BEFORE_JSON={shlex.quote(json.dumps(live_states))}
+EXPECTED_STAGING_EFFECTIVE_CONFIGURATION_SHA256={shlex.quote(fingerprint)}
+STAGING_PRESERVE_EFFECTIVE_CONFIGURATION=true
+RESOURCE_GROUP=synthetic-group
+STAGING_IMAGE_REFERENCE=registry.invalid/synthetic@sha256:{"b" * 64}
+REVISION_STRING=synthetic-next
+GIT_SHA={"a" * 40}
+GRANT_SECRET_ENV_NAME=SOVEREIGN_RECORD_GRANT_SECRET
+GRANT_SECRET_RESOURCE_NAME=sovereign-record-grant-secret
+RECALL_SECRET_ENV_NAME=RECALL_WEBHOOK_SECRET
+RECALL_SECRET_RESOURCE_NAME=recall-webhook-secret
+az() {{
+    "$PYTHON_BIN" -I -S -B {shlex.quote(str(fake_azure))} {shlex.quote(str(fixture_path))} {shlex.quote(str(log_path))} "$@"
+}}
+for container in $CRITICAL_CONTAINERS; do
+  initiate_deployment "$container" "$GIT_SHA" || exit $?
+done
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=40,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in log_path.read_text().splitlines()]
+    updates = [call for call in calls if call[:2] == ["containerapp", "update"]]
+    assert [call[call.index("-n") + 1] for call in updates] == list(APPS)
+    for call in updates:
+        name = call[call.index("-n") + 1]
+        for key, value in _onboarding_values().items():
+            plain = f"{key}={value}"
+            assert (plain in call) == (name != SCHEDULER)
+            assert f"{key}=secretref:" not in call
+    assert (
+        result.stdout.count("Preservation additive route will add plain public keys")
+        == 2
+    )
+    for workload in (API, WORKER):
+        assert (
+            f"Preservation additive route will add plain public keys for {workload}: "
+            "ONBOARDING_EMAILS_ELIGIBLE_AFTER ONBOARDING_EMAILS_ENABLED"
+        ) in result.stdout
+    _no_secret_output(result, with_keys)
 
 
 @pytest.mark.parametrize(

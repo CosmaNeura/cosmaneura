@@ -667,6 +667,11 @@ SCRIBE_API_ONLY_PUBLIC_VARS=(
 # API-only: DELETE /v1/me/account latch. Staging sets true via .env.staging.backend.
 ACCOUNT_SELF_DELETE_API_ONLY_PUBLIC_VARS=(ACCOUNT_SELF_DELETE_ENABLED)
 API_WORKER_PUBLIC_VARS=(ZOOM_DURABLE_CAPTURE_BINDINGS_ENABLED)
+# Optional: API queues signup emails; worker performs/sends and first-note enqueue.
+# Absent values stay out of the contract so today's deploy is unchanged.
+ONBOARDING_API_WORKER_OPTIONAL_PUBLIC_VARS=(
+	ONBOARDING_EMAILS_ENABLED ONBOARDING_EMAILS_ELIGIBLE_AFTER
+)
 WORKER_ONLY_PUBLIC_VARS=(SESSION_PREP_HEALTH_ALERTS_ENABLED)
 BILLING_SECRET_VARS=(STRIPE_SECRET_KEY)
 BILLING_API_ONLY_SECRET_VARS=(STRIPE_WEBHOOK_SECRET)
@@ -741,6 +746,18 @@ configure_workload_contract() {
 	fi
 	if [[ "$container_name" == "$API_CONTAINER" || "$container_name" == "$WORKER_CONTAINER" ]]; then
 		container_public_vars+=("${API_WORKER_PUBLIC_VARS[@]}")
+		local onboarding_var onboarding_value onboarding_env_json
+		onboarding_env_json=${ENV_JSON:-}
+		if [[ -z "$onboarding_env_json" ]]; then
+			onboarding_env_json='{}'
+		fi
+		for onboarding_var in "${ONBOARDING_API_WORKER_OPTIONAL_PUBLIC_VARS[@]}"; do
+			onboarding_value=$(jq -r --arg k "$onboarding_var" '.[$k] // empty' \
+				<<<"$onboarding_env_json") || return 1
+			if [[ -n "$onboarding_value" ]]; then
+				container_public_vars+=("$onboarding_var")
+			fi
+		done
 	fi
 	if [[ "$container_name" == "$WORKER_CONTAINER" ]]; then
 		container_public_vars+=("${WORKER_ONLY_PUBLIC_VARS[@]}")
@@ -764,7 +781,7 @@ runtime_contracts_json() {
 	local container_secret_vars=() container_public_vars=()
 	local contracts=()
 	for container in $CRITICAL_CONTAINERS; do
-		configure_workload_contract "$container"
+		configure_workload_contract "$container" || return 1
 		secret_names=$(printf '%s\n' "${container_secret_vars[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))') || return 1
 		public_names=$(printf '%s\n' "${container_public_vars[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))') || return 1
 		case "$container" in
@@ -936,7 +953,7 @@ collect_workload_state() {
 	[[ "$mode" == "safe" || "$mode" == "exact" ]] || return 1
 	local states=()
 	for container in $CRITICAL_CONTAINERS; do
-		configure_workload_contract "$container"
+		configure_workload_contract "$container" || return 1
 		secret_names_json=$(printf '%s\n' "${container_secret_vars[@]}" |
 			jq -Rsc 'split("\n") | map(select(length > 0))') || return 1
 		public_names_json=$(printf '%s\n' "${container_public_vars[@]}" |
@@ -1107,15 +1124,25 @@ verify_preserved_runtime() {
 		expected_revision=$(jq -er --arg name "$container" '.[] | select(.name == $name) | .latestReadyRevision' <<<"$WORKLOADS_BEFORE_JSON") || return 1
 		secrets=$(az containerapp secret list -n "$container" -g "$RESOURCE_GROUP" --show-values -o json) || return 1
 		# Values are consumed over stdin only and never included in evidence.
-		if ! printf '%s\n%s\n%s\n%s\n' "$ENV_JSON" "$contract" "$state" "$secrets" |
+		local evidence added
+		if ! evidence=$(printf '%s\n%s\n%s\n%s\n' "$ENV_JSON" "$contract" "$state" "$secrets" |
 			jq -sc --arg revision "$expected_revision" \
 			'{configuration:.[0],contract:.[1],state:.[2],secrets:.[3],expected_revision:$revision}' |
-			"$PYTHON_BIN" -I -S -B "$REPOSITORY_ROOT/scripts/staging_runtime_configuration.py" --check-workload; then
-			unset secrets
+			"$PYTHON_BIN" -I -S -B "$REPOSITORY_ROOT/scripts/staging_runtime_configuration.py" --check-workload); then
+			unset secrets evidence
 			echo "Staging runtime preservation failed for $container." >&2
 			return 1
 		fi
 		unset secrets
+		if ! added=$(printf '%s' "$evidence" | jq -er '.additive_public_keys | join(" ")'); then
+			unset evidence added
+			echo "Staging runtime preservation failed for $container." >&2
+			return 1
+		fi
+		if [[ -n "$added" ]]; then
+			echo "Preservation additive route will add plain public keys for $container: $added"
+		fi
+		unset evidence added
 	done
 }
 
@@ -1639,7 +1666,7 @@ initiate_deployment() {
 	local env_args=()
 	local remove_env_vars=()
 	local container_secret_vars=() container_public_vars=()
-	configure_workload_contract "$container_name"
+	configure_workload_contract "$container_name" || return 1
 	remove_env_vars+=("${LEGACY_PUBLIC_ENV_VARS[@]}")
 	remove_env_vars+=("${RETIRED_PUBLIC_ENV_VARS[@]}")
 
