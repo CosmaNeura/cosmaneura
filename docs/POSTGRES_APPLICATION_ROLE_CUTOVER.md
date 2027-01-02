@@ -209,6 +209,9 @@ cutover and must not be recreated as an operational dependency.
 
 If any step fails, the current step and all completed steps are pointed back to
 `database-url` in reverse order. The versioned secret is retained for diagnosis.
+Failures report a single stderr line `cutover_failed reason=<code>` (optional
+`cause=<code>` after apply/rollback) instead of stdout JSON; `deploy.sh`
+re-echoes only that reason line.
 
 After all four workloads are verified on v2, change only
 `DATABASE_URL_SECRET_NAME` to `database-url-v2`. The live guard makes the plan
