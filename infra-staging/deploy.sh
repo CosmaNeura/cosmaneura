@@ -1107,15 +1107,25 @@ verify_preserved_runtime() {
 		expected_revision=$(jq -er --arg name "$container" '.[] | select(.name == $name) | .latestReadyRevision' <<<"$WORKLOADS_BEFORE_JSON") || return 1
 		secrets=$(az containerapp secret list -n "$container" -g "$RESOURCE_GROUP" --show-values -o json) || return 1
 		# Values are consumed over stdin only and never included in evidence.
-		if ! printf '%s\n%s\n%s\n%s\n' "$ENV_JSON" "$contract" "$state" "$secrets" |
+		local evidence added
+		if ! evidence=$(printf '%s\n%s\n%s\n%s\n' "$ENV_JSON" "$contract" "$state" "$secrets" |
 			jq -sc --arg revision "$expected_revision" \
 			'{configuration:.[0],contract:.[1],state:.[2],secrets:.[3],expected_revision:$revision}' |
-			"$PYTHON_BIN" -I -S -B "$REPOSITORY_ROOT/scripts/staging_runtime_configuration.py" --check-workload; then
-			unset secrets
+			"$PYTHON_BIN" -I -S -B "$REPOSITORY_ROOT/scripts/staging_runtime_configuration.py" --check-workload); then
+			unset secrets evidence
 			echo "Staging runtime preservation failed for $container." >&2
 			return 1
 		fi
 		unset secrets
+		if ! added=$(printf '%s' "$evidence" | jq -er '.additive_public_keys | join(" ")'); then
+			unset evidence added
+			echo "Staging runtime preservation failed for $container." >&2
+			return 1
+		fi
+		if [[ -n "$added" ]]; then
+			echo "Preservation additive route added plain public keys for $container: $added"
+		fi
+		unset evidence added
 	done
 }
 
